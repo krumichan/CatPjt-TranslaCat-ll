@@ -234,6 +234,12 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         lease, now.plusMinutes(10), job.userId, job.job.id, now, job.attempts,
     ) == 1
 
+    override fun renew(job: AutoPracticeQueuedJob, now: LocalDateTime, lease: String): Boolean = execute(
+        """UPDATE language_learning_auto_practice_job SET next_attempt_at=?
+            WHERE user_id=? AND id=? AND state='CLAIMED' AND lease_token=? AND next_attempt_at>?""",
+        now.plusMinutes(10), job.userId, job.job.id, lease, now,
+    ) == 1
+
     override fun finish(
         job: AutoPracticeQueuedJob, lease: String, state: String, next: LocalDateTime,
         resourceId: String?, reason: String?,

@@ -9,7 +9,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 @Serializable
-internal enum class SpeakingSessionStatus { IN_PROGRESS, COMPLETED, EVALUATING, EVALUATED, EVALUATION_FAILED, EXPIRED }
+internal enum class SpeakingSessionStatus { PREPARED, IN_PROGRESS, COMPLETED, EVALUATING, EVALUATED, EVALUATION_FAILED, EXPIRED }
 @Serializable
 internal enum class SpeakingEvaluationStatus { NOT_REQUESTED, PENDING, EVALUATING, EVALUATED, INSUFFICIENT_EVIDENCE, FAILED }
 @Serializable
@@ -59,7 +59,12 @@ internal data class SpeakingSessionSnapshot(
     val learningProfile: JsonObject?,
     val resultKind: SpeakingResultKind,
     val resultPolicyVersion: String,
-)
+    val plannedDifficulty: String? = null,
+) {
+    /** 자동 계획의 한 문항은 별도로 준비하고 기존 따라 말하기 다섯 문항은 그대로 사용한다. */
+    val readAloudProblemCount: Int
+        get() = if (plannedDifficulty != null) 1 else SpeakingSessionPolicy.READ_ALOUD_DAILY_ITEM_COUNT
+}
 
 internal data class SpeakingSessionRecord(
     val id: Long = 0,

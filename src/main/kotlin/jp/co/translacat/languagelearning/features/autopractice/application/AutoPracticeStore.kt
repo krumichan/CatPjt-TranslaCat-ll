@@ -68,6 +68,9 @@ internal interface AutoPracticeTransaction {
     fun pending(now: LocalDateTime): List<AutoPracticeQueuedJob>
     fun waitForKeywords(job: AutoPracticeQueuedJob, now: LocalDateTime)
     fun claim(job: AutoPracticeQueuedJob, now: LocalDateTime, lease: String): Boolean
+
+    /** 같은 작업자가 다음 문항을 준비할 때만 재점유 대기시간을 연장한다. */
+    fun renew(job: AutoPracticeQueuedJob, now: LocalDateTime, lease: String): Boolean
     fun finish(
         job: AutoPracticeQueuedJob, lease: String, state: String,
         next: LocalDateTime, resourceId: String?, reason: String?,

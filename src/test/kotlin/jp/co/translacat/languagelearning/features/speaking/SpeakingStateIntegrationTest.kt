@@ -15,6 +15,58 @@ import kotlin.test.*
 class SpeakingStateIntegrationTest {
     private val clock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
 
+    /** 準備中の音読を所有者の通常取得と学習履歴から隠し、開いた後だけ録音を許可する。 */
+    @Test
+    fun preparedReadAloudIsOwnerScopedAndAllowsOnlyItsOnePreparedProblem() = LocalScratchMysql.use { db ->
+        DatabaseFactory(db.settings()).use { factory ->
+            runBlocking {
+                // 준비: 자동 생성으로 저장될 상태를 실제 DB에 둔다.
+                val work = work(factory)
+                val fixture = seed(work, 719)
+                val key = automaticSpeakingKey(28)
+                val prepared = work.write(719) {
+                    records.saveSession(fixture.copy(
+                        id = 0, createIdempotencyKey = key + "1", status = SpeakingSessionStatus.PREPARED,
+                        snapshot = fixture.snapshot.copy(plannedDifficulty = "STANDARD", maxTurns = 3),
+                    ))
+                }
+
+                // 검증: 자동 출제 내부 조회만 준비 원본을 볼 수 있고, 사용자와 예약 ID가 일치해야 한다.
+                assertNull(work.read { records.session(719, prepared.id) })
+                assertNull(work.read { records.sessionForOpening(720, prepared.id) })
+                assertTrue(work.read { records.plannedSessions(720, key).isEmpty() })
+                assertEquals(prepared.id, work.read { records.plannedSessions(719, key).single().id })
+                assertEquals(listOf(fixture.id), work.read {
+                    records.sessions(719, fixture.learningDate, fixture.learningDate).map { it.id }
+                })
+                assertEquals(5, fixture.snapshot.readAloudProblemCount)
+                assertEquals(1, prepared.snapshot.readAloudProblemCount)
+                assertEquals("SESSION_NOT_FOUND", assertFailsWith<SpeakingFailure> {
+                    SpeakingSessionState(work).submitProblem(719, prepared.id, 1)
+                }.code)
+                work.write(719) { records.saveSession(prepared.copy(status = SpeakingSessionStatus.IN_PROGRESS)) }
+                assertEquals("EVALUATION_FAILED", assertFailsWith<SpeakingFailure> {
+                    SpeakingSessionState(work).submitProblem(719, prepared.id, 2)
+                }.code)
+
+                // 有効な二回の発話で完了し、問題評価だけを一度予約する。
+                val turns = SpeakingTurnState(work)
+                repeat(2) { index ->
+                    val attempt = index + 1
+                    val grant = turns.grant(719, prepared.id, SpeakingUploadRequest(attempt, "planned-$attempt", 1, attempt))
+                    val claim = assertNotNull(turns.claim(719, prepared.id, grant.id, grant.uploadToken, false))
+                    assertTrue(turns.publish(claim, SpeakingTurnContent(4.0, "Synthetic script.", .9), null))
+                }
+                val state = SpeakingSessionState(work)
+                val submitted = state.submitProblem(719, prepared.id, 1)
+                assertEquals(submitted.id, state.submitProblem(719, prepared.id, 1).id)
+                assertEquals(SpeakingSessionStatus.COMPLETED, work.read { records.session(719, prepared.id)?.status })
+                assertNotNull(work.read { records.job(prepared.id, 1) })
+                assertNull(work.read { records.job(prepared.id, 0) })
+            }
+        }
+    }
+
     @Test
     fun `삭제 소유권은 신고 보관 연장과 직렬화되고 새 pool 회수 뒤 늦은 완료를 거부한다`() = LocalScratchMysql.use { db ->
         var old: SpeakingAudioDeleteClaim? = null

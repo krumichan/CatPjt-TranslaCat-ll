@@ -29,9 +29,11 @@ import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import java.util.concurrent.ConcurrentHashMap
 
 /** 새 프로바이더를 등록하지 않고 활성화된 각 영역의 기존 생성 작업에 예약을 보낸다. */
-internal suspend fun Application.configureAutoPractice() {
+internal suspend fun Application.configureAutoPractice(automaticSpeaking: AutoPracticePublisher? = null) {
     if (!loadInternalApiSettings().enabled || !dependencies.resolve<DatabaseSettings>().enabled) return
     val settings = dependencies.resolve<SettingsServiceOperations>()
     val keywords = dependencies.resolve<KeywordOperations>()
@@ -78,6 +80,9 @@ internal suspend fun Application.configureAutoPractice() {
                 ))
             }
         }
+        if (automaticSpeaking != null) {
+            AutoPracticeArea.entries.filter { it.isPreparedSpeaking }.forEach { put(it, automaticSpeaking) }
+        }
     }
     val store = JdbcAutoPracticeStore(runner) { user, now ->
         ExposedLearnerRepository {}.ensureAndLock(user, now).requireActive()
@@ -91,12 +96,29 @@ internal suspend fun Application.configureAutoPractice() {
     })
     routing { autoPracticeRoutes(service) }
 
+    // 음성 개시 실행은 별도 슬롯에 보내 다른 영역의 예약과 자정 판정을 지연시키지 않는다.
+    val speakingSlots = Semaphore(2)
+    val speakingJobs = ConcurrentHashMap.newKeySet<Long>()
     launch(CoroutineName("automatic-practice-scheduler")) {
         while (isActive) {
             try {
-                service.tick { failure ->
-                    environment.log.warn("Automatic practice item failed. type={}", failure.javaClass.simpleName)
-                }
+                service.tick(
+                    launchSpeaking = { jobId, run ->
+                        if (speakingSlots.tryAcquire()) {
+                            if (speakingJobs.add(jobId)) launch {
+                                try {
+                                    run()
+                                } finally {
+                                    speakingJobs.remove(jobId)
+                                    speakingSlots.release()
+                                }
+                            } else speakingSlots.release()
+                        }
+                    },
+                    onFailure = { failure ->
+                        environment.log.warn("Automatic practice item failed. type={}", failure.javaClass.simpleName)
+                    },
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -116,7 +138,8 @@ private class NativeAutoPracticePublisher(
     private val create: suspend (Long, AutoPracticeJob) -> AutoPracticeResource,
     private val readStatus: suspend (Long, Long) -> String,
 ) : AutoPracticePublisher {
-    override suspend fun enqueue(owner: Long, job: AutoPracticeJob): AutoPracticeResource = create(owner, job)
+    override suspend fun enqueue(owner: Long, job: AutoPracticeJob, checkLease: suspend () -> Unit): AutoPracticeResource =
+        create(owner, job)
 
     override suspend fun state(owner: Long, job: AutoPracticeJob): String =
         readStatus(owner, LearningPublicId.decode(checkNotNull(job.resourceId)))

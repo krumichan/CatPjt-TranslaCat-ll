@@ -83,6 +83,9 @@ class AutoPracticePersistenceIntegrationTest {
                         assertEquals(1L, job.job.planRevision)
                         assertTrue(claim(job, monday, "lease"))
                         assertFalse(claim(job, monday, "wrong"))
+                        assertFalse(renew(job, monday.plusMinutes(9), "wrong"))
+                        assertTrue(renew(job, monday.plusMinutes(9), "lease"))
+                        assertTrue(pending(monday.plusMinutes(10)).isEmpty())
                         finish(job, "wrong", "QUEUED", monday, "wrong", null)
                         finish(job, "lease", "QUEUED", monday, "resource", null)
                         assertEquals("resource", assignments(15, "ko", "ja", tuesday, tuesday).single().resourceId)
@@ -289,7 +292,7 @@ class AutoPracticePersistenceIntegrationTest {
         private val ready = mutableSetOf<Long>()
 
         /** 有償モデルの代わりに、実ストレージへネイティブセットと予約 ID を書く。 */
-        override suspend fun enqueue(owner: Long, job: AutoPracticeJob): AutoPracticeResource {
+        override suspend fun enqueue(owner: Long, job: AutoPracticeJob, checkLease: suspend () -> Unit): AutoPracticeResource {
             enqueues += owner to job.id
             val id = work.write(owner) {
                 records.scoped("ko", "ja").save(PracticeSet(

@@ -17,6 +17,9 @@ import kotlinx.serialization.Serializable
 @Serializable
 internal data class AutoPracticeLimitsRequest(val limits: Map<AutoPracticeArea, Int>)
 
+@Serializable
+internal data class AutoPracticeSessionResponse(val sessionId: Long)
+
 /** 사용자 플랜과 관리자 상한을 내부 인증에서 분리하며 준비 목록은 저장 데이터만 읽는다. */
 internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
     authenticate(INTERNAL_AUTH) {
@@ -26,6 +29,13 @@ internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
             }
             post("/manual") {
                 call.respond(service.prepareManually(call.owner().user.userId))
+            }
+            post("/jobs/{id}/start") {
+                val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: run {
+                    call.respond(HttpStatusCode.NotFound, InternalApiError("SESSION_NOT_FOUND", "회차를 찾을 수 없습니다."))
+                    return@post
+                }
+                call.respond(AutoPracticeSessionResponse(service.startPreparedSpeaking(call.owner().user.userId, id)))
             }
             post("/plans") {
                 call.respond(service.save(call.owner().user.userId, null, call.receive<AutoPracticePlanInput>()))

@@ -6,6 +6,7 @@ import jp.co.translacat.languagelearning.features.speaking.domain.ConversationSt
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingAudioRecord
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingFailure
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingSessionRecord
+import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingSessionStatus
 import jp.co.translacat.languagelearning.features.speaking.execution.SpeakingConversationExecution
 import jp.co.translacat.languagelearning.features.speaking.execution.SpeakingSpeechExecution
 import jp.co.translacat.languagelearning.features.speaking.execution.SpeakingStageFailure
@@ -23,12 +24,14 @@ internal data class SpeakingOpeningClaim(val session: SpeakingSessionRecord, val
 
 internal class SpeakingOpeningState(private val work: SpeakingUnitOfWork) {
     suspend fun claim(userId: Long, sessionId: Long): SpeakingOpeningClaim? = work.write(userId) {
-        val session = records.session(userId, sessionId) ?: throw SpeakingFailure("SESSION_NOT_FOUND")
+        val session = records.sessionForOpening(userId, sessionId) ?: throw SpeakingFailure("SESSION_NOT_FOUND")
         if (session.openingReady) return@write null
         if (session.openingState == "RUNNING" && session.openingLeaseAlive(nowUtc)) return@write null
-        val other = records.active(userId, session.snapshot.originLanguage, session.snapshot.learningLanguage)
-        if (other != null && other.id != sessionId && (other.active || other.openingLeaseAlive(nowUtc))) {
-            throw SpeakingFailure("SESSION_NOT_ACTIVE")
+        if (session.status != SpeakingSessionStatus.PREPARED) {
+            val other = records.active(userId, session.snapshot.originLanguage, session.snapshot.learningLanguage)
+            if (other != null && other.id != sessionId && (other.active || other.openingLeaseAlive(nowUtc))) {
+                throw SpeakingFailure("SESSION_NOT_ACTIVE")
+            }
         }
 
         // 기존 opening 최대 실행 예산 안에 소유권을 잡고 늦은 프로세스의 결과를 fence한다.
@@ -46,7 +49,7 @@ internal class SpeakingOpeningState(private val work: SpeakingUnitOfWork) {
 
     suspend fun publish(claim: SpeakingOpeningClaim, response: JsonObject, audio: SpeakingAudioRecord?): Boolean =
         work.write(claim.session.userId) {
-            val session = records.session(claim.session.userId, claim.session.id) ?: return@write false
+            val session = records.sessionForOpening(claim.session.userId, claim.session.id) ?: return@write false
             if (!owns(session, claim)) return@write false
             val conversation = response["conversation"] as? JsonObject
             val resolved = (conversation?.get("resolvedTopic") as? JsonPrimitive)?.contentOrNull
@@ -60,7 +63,7 @@ internal class SpeakingOpeningState(private val work: SpeakingUnitOfWork) {
             }
             val usage = (response["usage"] as? JsonObject) ?: JsonObject(emptyMap())
             val keywords = snapshot.selectedKeywords.map { it.getValue("canonicalKey").jsonPrimitive.content }
-            if (keywords.isNotEmpty()) GrowthProjector(
+            if (session.status != SpeakingSessionStatus.PREPARED && keywords.isNotEmpty()) GrowthProjector(
                 growth.scoped(snapshot.originLanguage, snapshot.learningLanguage),
             ).apply(
                 session.userId,
@@ -78,7 +81,7 @@ internal class SpeakingOpeningState(private val work: SpeakingUnitOfWork) {
         }
 
     suspend fun fail(claim: SpeakingOpeningClaim, code: String): Boolean = work.write(claim.session.userId) {
-        val session = records.session(claim.session.userId, claim.session.id) ?: return@write false
+        val session = records.sessionForOpening(claim.session.userId, claim.session.id) ?: return@write false
         if (!owns(session, claim)) return@write false
         records.saveSession(
             session.copy(
@@ -108,7 +111,8 @@ internal class SpeakingOpeningExecution(
         var claim: SpeakingOpeningClaim
         while (true) {
             val current =
-                work.read { records.session(session.userId, session.id) } ?: throw SpeakingFailure("SESSION_NOT_FOUND")
+                work.read { records.sessionForOpening(session.userId, session.id) }
+                    ?: throw SpeakingFailure("SESSION_NOT_FOUND")
             if (current.openingReady) return current
             val claimed = state.claim(session.userId, session.id)
             if (claimed != null) {
@@ -140,14 +144,18 @@ internal class SpeakingOpeningExecution(
                         )
                     }
                     audioStore.putOwned(claim.session.userId, audio.objectKey, synthesized.bytes, audio.contentType, accountWrites)
-                } catch (_: SpeakingStageFailure) {
+                } catch (failure: SpeakingStageFailure) {
+                    if (claim.session.status == SpeakingSessionStatus.PREPARED) throw failure
                     // 원본은 opening TTS 실패에서도 검증된 시작 문장을 제공한다.
                 }
+            }
+            if (claim.session.status == SpeakingSessionStatus.PREPARED && audio == null) {
+                throw SpeakingFailure("SPEAKING_PREPARATION_AUDIO_REQUIRED")
             }
             if (!state.publish(claim, JsonObject(response + ("usage" to usage)), audio)) {
                 throw SpeakingFailure("SESSION_NOT_ACTIVE")
             }
-            return checkNotNull(work.read { records.session(session.userId, session.id) })
+            return checkNotNull(work.read { records.sessionForOpening(session.userId, session.id) })
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable) { state.fail(claim, "EXECUTION_CANCELLED") }
             throw cancelled

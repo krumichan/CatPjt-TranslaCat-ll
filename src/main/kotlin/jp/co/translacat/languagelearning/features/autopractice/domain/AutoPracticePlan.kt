@@ -11,6 +11,7 @@ internal enum class AutoPracticeArea {
     LISTENING_DICTATION, LISTENING_COMPREHENSION, LISTENING_SUMMARY;
 
     val isWriting: Boolean get() = name.startsWith("WRITING_")
+    val isPreparedSpeaking: Boolean get() = this == SPEAKING_READ_ALOUD || this == SPEAKING_GUIDED
 }
 
 @Serializable
@@ -74,4 +75,5 @@ internal data class AutoPracticeWorkspace(
     val availableAreas: Set<AutoPracticeArea>,
     val jobs: List<AutoPracticeJob>,
     val manual: AutoPracticeManualOption? = null,
+    val speakingLimit: Int = 0,
 )

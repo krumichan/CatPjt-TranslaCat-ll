@@ -24,6 +24,10 @@ internal interface SpeakingRepository {
     fun topic(id: Long): SpeakingTopic?
     fun saveTopic(value: SpeakingTopic): SpeakingTopic
     fun session(userId: Long, sessionId: Long): SpeakingSessionRecord?
+    /** 개시 실행기만 이용하며 공개 전에 보관된 원본도 조회한다. */
+    fun sessionForOpening(userId: Long, sessionId: Long): SpeakingSessionRecord? = session(userId, sessionId)
+    /** 이미 시작한 연습도 포함해 같은 계획 회차에서 재생성하지 않도록 한다. */
+    fun plannedSessions(userId: Long, startKey: String): List<SpeakingSessionRecord> = emptyList()
     fun sessionByIdempotency(userId: Long, key: String): SpeakingSessionRecord?
     fun active(userId: Long): SpeakingSessionRecord?
     fun active(userId: Long, originLanguage: String, learningLanguage: String): SpeakingSessionRecord?

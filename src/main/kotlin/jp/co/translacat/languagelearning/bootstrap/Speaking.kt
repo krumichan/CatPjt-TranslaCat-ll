@@ -3,6 +3,7 @@ package jp.co.translacat.languagelearning.bootstrap
 import io.ktor.server.application.*
 import io.ktor.server.plugins.di.*
 import io.ktor.server.routing.*
+import jp.co.translacat.languagelearning.features.autopractice.application.AutoPracticePublisher
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordLearningFacts
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordOperations
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
@@ -30,11 +31,12 @@ import java.time.Duration
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 
-internal suspend fun Application.configureSpeaking() {
+/** 말하기의 기존 작업자와 공개 API를 초기화하고 자동 계획에서도 같은 개시 실행기를 사용한다. */
+internal suspend fun Application.configureSpeaking(): AutoPracticePublisher? {
     fun value(key: String) = environment.config.propertyOrNull(key)?.getString()
     fun required(key: String) =
         checkNotNull(value(key)?.takeIf(String::isNotBlank)) { "Missing Speaking configuration: $key" }
-    if (value("speaking.enabled")?.toBooleanStrictOrNull() != true) return
+    if (value("speaking.enabled")?.toBooleanStrictOrNull() != true) return null
     check(loadInternalApiSettings().enabled && dependencies.resolve<DatabaseSettings>().enabled)
 
     // 명시된 저장소와 공통 기술 HTTP만 연결한다. 기본 AWS credential chain이나 Python 업무 API는 사용하지 않는다.
@@ -96,10 +98,12 @@ internal suspend fun Application.configureSpeaking() {
         environment.log.warn("Speaking audio deletion failed. failureClass={}", failureClass)
     }
     val wake = Channel<Unit>(Channel.CONFLATED)
+    val opening = SpeakingOpeningExecution(
+        work, SpeakingOpeningState(work), conversation, speech, audioStore, accountWrites = accountWrites,
+    )
     routing {
         speakingRoutes(
-            context, SpeakingOpeningExecution(work, SpeakingOpeningState(work), conversation, speech, audioStore,
-                accountWrites = accountWrites),
+            context, opening,
             reads, sessions, turns, SpeakingTurnExecution(work, turns, sessions, conversation, speech, audioStore,
                 accountWrites = accountWrites),
             topics,
@@ -177,4 +181,5 @@ internal suspend fun Application.configureSpeaking() {
             }
         }
     }
+    return AutomaticSpeakingPublisher(context, opening, work)
 }

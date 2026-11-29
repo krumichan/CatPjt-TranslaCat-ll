@@ -4,6 +4,7 @@ import jp.co.translacat.languagelearning.features.autopractice.domain.*
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
 import jp.co.translacat.languagelearning.features.settings.domain.model.UserSettings
+import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingFailure
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
 import kotlinx.coroutines.CancellationException
 import java.time.Clock
@@ -18,13 +19,19 @@ import java.util.UUID
 /** 기존 학습 경로가 가진 저장·실행·판정 규칙을 유지하는 자동 생성 입구다. */
 internal interface AutoPracticePublisher {
     /** 네이티브 세트를 준비하며 같은 작업은 항상 같은 저장 원본을 반환한다. */
-    suspend fun enqueue(owner: Long, job: AutoPracticeJob): AutoPracticeResource
+    suspend fun enqueue(owner: Long, job: AutoPracticeJob, checkLease: suspend () -> Unit): AutoPracticeResource
 
     /** 화면 조회는 저장된 준비 상태만 읽는다. */
     suspend fun state(owner: Long, job: AutoPracticeJob): String
+
+    /** 준비와 학습 시작이 분리된 영역만 공개된 회차에서 네이티브 세션을 시작한다. */
+    suspend fun start(owner: Long, job: AutoPracticeJob): Long =
+        throw UnsupportedOperationException("No prepared session start for this area.")
 }
 
-internal data class AutoPracticeResource(val id: String, val usedExistingSet: Boolean = false)
+internal data class AutoPracticeResource(
+    val id: String, val usedExistingSet: Boolean = false, val ready: Boolean = false,
+)
 
 /** 설정 저장과 스케줄러는 같은 활성 플랜 및 관리자 한도를 사용한다. */
 internal class AutoPracticeService(
@@ -39,6 +46,7 @@ internal class AutoPracticeService(
         val user = settings.userSnapshot(owner).result.settings
         val admin = settings.adminPolicy()
         val listeningCap = listeningCap()
+        val speakingCap = if (admin.speakingEnabled) admin.dailySpeakingSessionLimit else 0
         val now = clock.instant()
         val zone = ZoneId.of(user.timezone)
         val today = now.atZone(zone).toLocalDate()
@@ -51,7 +59,9 @@ internal class AutoPracticeService(
                 ?.let { manualOption(owner, it, today, now, zone) }
             AutoPracticeWorkspace(
                 user.timezone, plans(owner), effectiveLimits(limits(), listeningCap),
-                admin.maxDailySentenceCount, publishers.keys, assignments, manual,
+                admin.maxDailySentenceCount,
+                publishers.keys.filterTo(mutableSetOf()) { !it.isPreparedSpeaking || admin.speakingEnabled },
+                assignments, manual, speakingCap,
             )
         }
         val jobs = view.jobs.map { job ->
@@ -70,11 +80,33 @@ internal class AutoPracticeService(
         return view.copy(jobs = jobs, manual = manual)
     }
 
+    /** 현재 계정·언어·공개일에 속한 말하기 회차만 사용할 수 있다. */
+    suspend fun startPreparedSpeaking(owner: Long, id: Long): Long {
+        val user = settings.userSnapshot(owner).result.settings
+        val now = clock.instant()
+        val today = now.atZone(ZoneId.of(user.timezone)).toLocalDate()
+        val reviewDays = settings.adminPolicy().reviewAvailableDays.coerceAtLeast(3)
+        val prepared = store.read { job(owner, id) }?.takeIf {
+            val date = LocalDate.parse(it.learningDate)
+            it.area.isPreparedSpeaking && it.resourceId != null && it.state in playableStates &&
+                ConfiguredLanguagePair(it.originLanguage, it.learningLanguage).matches(user.originLanguage, user.learningLanguage) &&
+                date in today.minusDays((reviewDays - 1).toLong())..today && AutoPracticePolicy.isVisible(it, now)
+        } ?: invalid("공개된 말하기 문제를 찾을 수 없습니다.")
+        val publisher = publishers[prepared.area] ?: invalid("현재 말하기 문제를 열 수 없습니다.")
+        return try {
+            publisher.start(owner, prepared)
+        } catch (failure: SpeakingFailure) {
+            throw LearningBusinessException(failure.code, "말하기 연습을 시작할 수 없습니다.")
+        }
+    }
+
     /** 手動と自動の両方が同じ日次予約と owner ロックを使う。 */
     suspend fun prepareManually(owner: Long): AutoPracticeWorkspace {
         val user = settings.userSnapshot(owner).result.settings
         val zone = ZoneId.of(user.timezone)
-        val writingCap = settings.adminPolicy().maxDailySentenceCount
+        val admin = settings.adminPolicy()
+        val writingCap = admin.maxDailySentenceCount
+        val speakingCap = if (admin.speakingEnabled) admin.dailySpeakingSessionLimit else 0
         val listeningCap = listeningCap()
         val now = clock.instant()
         val today = now.atZone(zone).toLocalDate()
@@ -86,7 +118,7 @@ internal class AutoPracticeService(
                 ?: invalid("현재 학습 언어의 활성 플랜이 필요합니다.")
             val plan = current.plan
             if (manualOption(owner, plan, today, now, zone) == null) return@writeOwner
-            if (!AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap) ||
+            if (!AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap, speakingCap) ||
                 plan.areas.keys.any { it !in publishers }
             ) invalid("활성 플랜의 문항 수와 유형을 확인해 주세요.")
 
@@ -117,12 +149,14 @@ internal class AutoPracticeService(
         val user = snapshot.result.settings
         val origin = user.originLanguage ?: invalid("모국어를 먼저 설정해 주세요.")
         val learning = user.learningLanguage ?: invalid("학습 언어를 먼저 설정해 주세요.")
-        val cap = settings.adminPolicy().maxDailySentenceCount
+        val admin = settings.adminPolicy()
+        val cap = admin.maxDailySentenceCount
+        val speakingCap = if (admin.speakingEnabled) admin.dailySpeakingSessionLimit else 0
         val listeningCap = listeningCap()
         val now = utc(clock.instant())
         val prepared = keywordsReady(owner, snapshot.learningDate)
         return store.writeOwner(owner, now) {
-            AutoPracticePolicy.validatePlan(input, effectiveLimits(limits(), listeningCap), cap)
+            AutoPracticePolicy.validatePlan(input, effectiveLimits(limits(), listeningCap), cap, speakingCap)
             if (input.areas.any { (area, quantity) -> quantity.total > 0 && area !in publishers }) {
                 invalid("이 환경에서 자동 생성할 수 없는 유형이 포함되어 있습니다.")
             }
@@ -178,15 +212,20 @@ internal class AutoPracticeService(
     }
 
     /** 제한된 수의 사용자와 작업만 처리하고 한 소유자의 실패로 다른 사용자 실행을 막지 않는다. */
-    suspend fun tick(onFailure: (Exception) -> Unit) {
+    suspend fun tick(
+        launchSpeaking: ((Long, suspend () -> Unit) -> Unit)? = null,
+        onFailure: (Exception) -> Unit,
+    ) {
         val now = clock.instant()
         val utcNow = utc(now)
         val duePlans = store.read { due(utcNow) }
-        val writingCap = settings.adminPolicy().maxDailySentenceCount
+        val admin = settings.adminPolicy()
+        val writingCap = admin.maxDailySentenceCount
+        val speakingCap = if (admin.speakingEnabled) admin.dailySpeakingSessionLimit else 0
         val listeningCap = listeningCap()
         for (plan in duePlans) {
             try {
-                schedule(plan, now, writingCap, listeningCap)
+                schedule(plan, now, writingCap, listeningCap, speakingCap)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -196,18 +235,24 @@ internal class AutoPracticeService(
             }
         }
         for (job in store.read { pending(utcNow) }) {
-            try {
-                dispatch(job, writingCap, listeningCap)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                onFailure(failure)
+            val execute: suspend () -> Unit = {
+                try {
+                    dispatch(job, writingCap, listeningCap, speakingCap)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    onFailure(failure)
+                }
             }
+            if (job.job.area.isPreparedSpeaking && launchSpeaking != null) launchSpeaking(job.job.id, execute)
+            else execute()
         }
     }
 
     /** 사용자 시각으로 배정일을 판단하고 자정 전에는 아직 오지 않은 답안을 추정하지 않는다. */
-    private suspend fun schedule(selected: AutoPracticeSavedPlan, now: Instant, writingCap: Int, listeningCap: Int) {
+    private suspend fun schedule(
+        selected: AutoPracticeSavedPlan, now: Instant, writingCap: Int, listeningCap: Int, speakingCap: Int,
+    ) {
         val owner = selected.userId
         val user = settings.userSnapshot(owner).result.settings
         val zone = ZoneId.of(user.timezone)
@@ -239,7 +284,7 @@ internal class AutoPracticeService(
             }
             val time = LocalTime.parse(plan.studyTime)
             val allowed = prepared &&
-                AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap)
+                AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap, speakingCap)
             keepManualRounds(owner, today.minusDays(1))
 
             // Due の自動予約より先に手動回を移す。再起動直後は昨日分の判定も回収する。
@@ -281,7 +326,7 @@ internal class AutoPracticeService(
     }
 
     /** 작업 예약 뒤 플랜·날짜·관리자 한도를 다시 확인하고, 모델 호출이 있는 영역 작업과 잠금을 분리한다. */
-    private suspend fun dispatch(queued: AutoPracticeQueuedJob, writingCap: Int, listeningCap: Int) {
+    private suspend fun dispatch(queued: AutoPracticeQueuedJob, writingCap: Int, listeningCap: Int, speakingCap: Int) {
         val owner = queued.userId
         val now = utc(clock.instant())
         val user = settings.userSnapshot(owner).result.settings
@@ -298,7 +343,7 @@ internal class AutoPracticeService(
                 changesLanguages(user, date) -> "LANGUAGE_CHANGED"
                 date.isBefore(localDate) -> "DAY_EXPIRED"
                 queued.attempts >= 3 -> "RETRY_LIMIT"
-                !AutoPracticePolicy.withinLimits(selected.areas, effectiveLimits(limits(), listeningCap), writingCap) ->
+                !AutoPracticePolicy.withinLimits(selected.areas, effectiveLimits(limits(), listeningCap), writingCap, speakingCap) ->
                     "LIMIT_CHANGED"
                 fresh.area !in publishers -> "AREA_UNAVAILABLE"
                 else -> null
@@ -317,23 +362,29 @@ internal class AutoPracticeService(
         try {
             // 一度開始したネイティブ生成は同じ日付と ID で再試行し、公開日だけ予約側で変更する。
             val source = job.copy(learningDate = job.requestedDate ?: job.learningDate)
-            val resource = publishers.getValue(job.area).enqueue(owner, source)
+            val resource = publishers.getValue(job.area).enqueue(owner, source) {
+                // 말하기는 예약 하나에 여러 음성을 순차 준비하므로 다음 모델 호출 전에 lease를 연장한다.
+                val owned = store.write { renew(queued, utc(clock.instant()), lease) }
+                check(owned) { "Automatic practice lease expired." }
+            }
             store.writeOwner(owner, utc(clock.instant())) {
-                if (resource.usedExistingSet && job.requestedDate != null) {
+                val readyBeforeCutoff = resource.ready && this.job(owner, job.id)?.rolloverAt
+                    ?.let { clock.instant() < Instant.parse(it) } == true
+                if ((resource.usedExistingSet || readyBeforeCutoff) && job.requestedDate != null) {
                     this.job(owner, job.id)?.takeIf { it.rolloverAt != null }?.let {
                         active(owner)?.plan?.takeIf { plan -> plan.id == job.planId }?.let { plan ->
                             settleManual(owner, plan, LocalDate.parse(job.requestedDate))
                         }
                     }
                 }
-                finish(queued, lease, "QUEUED", now, resource.id, null)
+                finish(queued, lease, if (resource.ready) "READY" else "QUEUED", now, resource.id, null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             val code = (failure as? LearningBusinessException)?.code ?: "PREPARATION_FAILED"
             val state = if (queued.attempts >= 2) "FAILED" else "PENDING"
-            store.write { finish(queued, lease, state, now.plusMinutes(2), null, code) }
+            store.write { finish(queued, lease, state, utc(clock.instant()).plusMinutes(2), null, code) }
         }
     }
 

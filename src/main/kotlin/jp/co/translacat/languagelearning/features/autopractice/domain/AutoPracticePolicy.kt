@@ -28,7 +28,9 @@ internal object AutoPracticePolicy {
         if (area.name.startsWith("READING_")) 5 else maxAreaLimit
 
     /** 사용자가 지정한 난이도 구성을 보존하고 허용 수량을 넘긴 플랜은 저장하지 않는다. */
-    fun validatePlan(input: AutoPracticePlanInput, limits: Map<AutoPracticeArea, Int>, writingLimit: Int) {
+    fun validatePlan(
+        input: AutoPracticePlanInput, limits: Map<AutoPracticeArea, Int>, writingLimit: Int, speakingLimit: Int = Int.MAX_VALUE,
+    ) {
         if (input.name.trim().length !in 1..100 || !timePattern.matches(input.studyTime)) {
             invalid("플랜 이름과 학습 예정 시각을 확인해 주세요.")
         }
@@ -37,7 +39,7 @@ internal object AutoPracticePolicy {
             invalid("자동 생성할 유형과 문항 수를 선택해 주세요.")
         }
         if (input.areas.values.any { it.easy < 0 || it.standard < 0 || it.hard < 0 } ||
-            !withinLimits(input.areas, limits, writingLimit)
+            !withinLimits(input.areas, limits, writingLimit, speakingLimit)
         ) {
             invalid("관리자 일일 최대 문항 수를 초과했습니다.")
         }
@@ -48,8 +50,10 @@ internal object AutoPracticePolicy {
         areas: Map<AutoPracticeArea, AutoPracticeQuantity>,
         limits: Map<AutoPracticeArea, Int>,
         writingLimit: Int,
+        speakingLimit: Int = Int.MAX_VALUE,
     ): Boolean = areas.all { (area, quantity) -> quantity.total in 0..limits.getValue(area).toLong() } &&
-        areas.filterKeys { it.isWriting }.values.sumOf { it.total } <= writingLimit
+        areas.filterKeys { it.isWriting }.values.sumOf { it.total } <= writingLimit &&
+        areas.filterKeys { it.isPreparedSpeaking }.values.sumOf { it.total } <= speakingLimit
 
     /** 자정을 넘는 준비도 예약 시각이 속한 현지 학습일의 회차다. */
     fun preparationStartsOn(learningDate: LocalDate, time: LocalTime, zone: ZoneId): Instant =
