@@ -44,7 +44,7 @@ internal class ExposedSpeakingRepository(private val guard: () -> Unit) : Speaki
     override fun session(userId: Long, sessionId: Long): SpeakingSessionRecord? {
         guard()
         return SpeakingSessions.selectAll()
-            .where { (SpeakingSessions.id eq sessionId) and (SpeakingSessions.userId eq userId) }
+            .where { (SpeakingSessions.id eq sessionId) and (SpeakingSessions.userId eq userId) and (SpeakingSessions.status neq SpeakingSessionStatus.PREPARED.name) }
             .singleOrNull()
             ?.let(::sessionRow)
     }
@@ -52,7 +52,7 @@ internal class ExposedSpeakingRepository(private val guard: () -> Unit) : Speaki
     override fun sessionByIdempotency(userId: Long, key: String): SpeakingSessionRecord? {
         guard()
         return SpeakingSessions.selectAll()
-            .where { (SpeakingSessions.userId eq userId) and (SpeakingSessions.idempotencyKey eq key) }
+            .where { (SpeakingSessions.userId eq userId) and (SpeakingSessions.idempotencyKey eq key) and (SpeakingSessions.status neq SpeakingSessionStatus.PREPARED.name) }
             .singleOrNull()
             ?.let(::sessionRow)
     }
@@ -90,7 +90,7 @@ internal class ExposedSpeakingRepository(private val guard: () -> Unit) : Speaki
         return SpeakingSessions.selectAll()
             .where {
                 (SpeakingSessions.userId eq userId) and (SpeakingSessions.learningDate greaterEq from) and
-                    (SpeakingSessions.learningDate lessEq to)
+                    (SpeakingSessions.learningDate lessEq to) and (SpeakingSessions.status neq SpeakingSessionStatus.PREPARED.name)
             }
             .orderBy(SpeakingSessions.learningDate to SortOrder.DESC, SpeakingSessions.id to SortOrder.DESC)
             .map(::sessionRow)

@@ -212,6 +212,51 @@ class AutoPracticePersistenceIntegrationTest {
         }
     }
 
+    /** 保存 JSON の再読込後も週・月の日付が自動予約の実行条件になる。 */
+    @Test
+    fun weeklyAndMonthEndPlansReserveTheirFirstRoundOnlyOnce() {
+        LocalScratchMysql.use { db ->
+            DatabaseFactory(db.settings()).use { factory ->
+                runBlocking {
+                    val runner = JdbcTransactionRunner(factory.database, 4)
+                    val store = JdbcAutoPracticeStore(runner) { owner, now ->
+                        ExposedLearnerRepository {}.ensureAndLock(owner, now).requireActive()
+                    }
+                    val clock = ScenarioClock(LocalDateTime.parse("2026-11-30T10:00:00"))
+                    val levels = LevelSessionService(ExposedLevelTestUnitOfWork(runner, clock), TestLevelContext())
+                    val area = AutoPracticeArea.READING_COMPREHENSION
+                    val publisher = TestPublisher(runner, clock)
+                    val service = AutoPracticeService(store, TestSettings(clock), mapOf(area to publisher), { _, _ -> true }, clock)
+                    val weekly = AutoPracticeSchedule(AutoPracticeRepeat.WEEKLY, weekdays = setOf(5))
+                    val monthEnd = AutoPracticeSchedule(AutoPracticeRepeat.MONTHLY, monthDays = setOf(31), includeLastDay = true)
+
+                    // 준비: 두 소유자의 최초 레벨과 반복 방식을 서로 독립적으로 저장한다.
+                    levels.selfSelect(51, "B2", "weekly-level")
+                    levels.selfSelect(52, "B2", "monthly-level")
+                    service.save(51, null, planInput("00:00", area).copy(schedule = weekly))
+                    service.save(52, null, planInput("00:00", area).copy(schedule = monthEnd))
+                    assertEquals(weekly, service.workspace(51).plans.single().schedule)
+                    assertEquals(monthEnd, service.workspace(52).plans.single().schedule)
+                    assertNull(service.workspace(51).manual?.rolloverAt)
+
+                    // 검증: 직전 자정 준비 창까지 대기하고 같은 임무를 두 번 처리하지 않는다.
+                    clock.at(LocalDateTime.parse("2026-12-03T20:59:00"))
+                    service.tick { throw it }
+                    assertTrue(publisher.enqueues.isEmpty())
+                    clock.at(LocalDateTime.parse("2026-12-03T21:00:00"))
+                    repeat(2) { service.tick { throw it } }
+                    assertEquals(listOf(51L), publisher.enqueues.map { it.first })
+                    assertEquals("2026-12-04", service.workspace(51).jobs.single().learningDate)
+
+                    clock.at(LocalDateTime.parse("2026-12-30T21:00:00"))
+                    repeat(2) { service.tick { throw it } }
+                    assertEquals(listOf(51L, 52L), publisher.enqueues.map { it.first })
+                    assertEquals("2026-12-31", service.workspace(52).jobs.single().learningDate)
+                }
+            }
+        }
+    }
+
     /** テストでは一種類だけ選び、生成回数と日付を個別に調べる。 */
     private fun planInput(time: String, area: AutoPracticeArea) =
         AutoPracticePlanInput("Practice", time, mapOf(area to AutoPracticeQuantity(standard = 1)), true)

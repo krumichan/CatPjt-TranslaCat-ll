@@ -419,6 +419,41 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    @Test
+    fun `롤백 실행기는 미공개 말하기를 숨기고 공개된 한 문제와 난이도를 유지한다`() = LocalScratchMysql.use { db ->
+        DatabaseFactory(db.settings()).use { factory ->
+            runBlocking {
+                val work = work(factory)
+                val active = seed(work, 719)
+                val pending = work.write(719) {
+                    records.saveSession(active.copy(
+                        id = 0,
+                        createIdempotencyKey = "prepared-rollback-proof",
+                        status = SpeakingSessionStatus.PREPARED,
+                        snapshot = active.snapshot.copy(plannedDifficulty = "STANDARD", maxTurns = 3),
+                    ))
+                }
+
+                // 준비 레코드는 공개 조회에서 사라지지만, 원래 사용자 세션은 읽을 수 있다.
+                work.read {
+                    assertNull(records.session(719, pending.id))
+                    assertNull(records.sessionByIdempotency(719, pending.createIdempotencyKey))
+                    assertEquals(listOf(active.id), records.sessions(719, pending.learningDate, pending.learningDate).map { it.id })
+                    assertEquals(5, assertNotNull(records.session(719, active.id)).snapshot.readAloudProblemCount)
+                }
+
+                // 앞 버전이 이미 공개한 레코드도 롤백한 실행기에서 기존 난이도와 분량을 유지한다.
+                work.write(719) { records.saveSession(pending.copy(status = SpeakingSessionStatus.IN_PROGRESS)) }
+                work.read {
+                    val published = assertNotNull(records.session(719, pending.id))
+                    assertEquals("STANDARD", published.snapshot.plannedDifficulty)
+                    assertEquals(1, published.snapshot.readAloudProblemCount)
+                    assertEquals(pending.id, records.sessionByIdempotency(719, pending.createIdempotencyKey)?.id)
+                }
+            }
+        }
+    }
+
     private fun work(factory: DatabaseFactory, at: Clock = clock) =
         ExposedSpeakingUnitOfWork(JdbcTransactionRunner(factory.database, 4), at)
 

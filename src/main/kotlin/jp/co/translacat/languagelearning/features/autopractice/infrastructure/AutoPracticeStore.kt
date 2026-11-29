@@ -213,7 +213,8 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
 
     override fun pending(now: LocalDateTime): List<AutoPracticeQueuedJob> = query(
         """SELECT * FROM language_learning_auto_practice_job
-            WHERE state IN ('PENDING','CLAIMED') AND next_attempt_at<=? ORDER BY next_attempt_at,id LIMIT 32""",
+            WHERE state IN ('PENDING','CLAIMED') AND next_attempt_at<=?
+            AND area NOT IN ('SPEAKING_READ_ALOUD','SPEAKING_GUIDED') ORDER BY next_attempt_at,id LIMIT 32""",
         now, row = ::queuedJob,
     )
 

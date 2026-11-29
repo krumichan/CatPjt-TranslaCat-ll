@@ -17,7 +17,8 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
         work.write(userId) {
             // 제출 응답 유실은 완료 후에도 재조회할 수 있지만 새 문제는 활성 세션에서만 제출한다.
             val stored = records.session(userId, sessionId) ?: throw SpeakingFailure("SESSION_NOT_FOUND")
-            if (stored.snapshot.practiceMode != SpeakingPracticeMode.READ_ALOUD || problemIndex !in 1..5) throw SpeakingFailure(
+            val problemCount = stored.snapshot.readAloudProblemCount
+            if (stored.snapshot.practiceMode != SpeakingPracticeMode.READ_ALOUD || problemIndex !in 1..problemCount) throw SpeakingFailure(
                 "EVALUATION_FAILED",
             )
             records.result(sessionId, problemIndex)?.let { return@write it }
@@ -34,7 +35,7 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
                     .toDouble() / included.size < .80) {
                 throw SpeakingFailure("EVALUATION_FAILED")
             }
-            if (problemIndex < 5 && attempts.none { !it.content.assistantText.isNullOrBlank() }) throw SpeakingFailure(
+            if (problemIndex < problemCount && attempts.none { !it.content.assistantText.isNullOrBlank() }) throw SpeakingFailure(
                 "EVALUATION_FAILED",
             )
 
@@ -55,7 +56,7 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
                 ),
             )
             if (enabled) enqueueSpeaking(session, problemIndex, speakingEvaluationRequest(session, problemIndex))
-            if (problemIndex == 5 && submitted.map { it.problemIndex }.toSet().size == 4) completeSpeaking(
+            if (problemIndex == problemCount && submitted.map { it.problemIndex }.toSet().size == problemCount - 1) completeSpeaking(
                 session, false,
             )
             checkNotNull(records.result(sessionId, problemIndex))
@@ -91,7 +92,10 @@ private fun SpeakingTransaction.completeSpeaking(session: SpeakingSessionRecord,
     )
 
     // 원본처럼 코칭은 공식 평가 상태로 표시하지 않고, 세션 완료·Activity·평가 intent만 원자적으로 저장한다.
-    val requested = enabled && !skip
+    // 자동 계획의 단일 음독은 위에서 문제 평가를 예약했다. 전체 세션 평가가 같은 시도를 중복 처리하지 않는다.
+    val plannedReadAloud = session.snapshot.practiceMode == SpeakingPracticeMode.READ_ALOUD &&
+        session.snapshot.plannedDifficulty != null
+    val requested = enabled && !skip && !plannedReadAloud
     val complete = records.saveSession(
         session.copy(
             status = SpeakingSessionStatus.COMPLETED,

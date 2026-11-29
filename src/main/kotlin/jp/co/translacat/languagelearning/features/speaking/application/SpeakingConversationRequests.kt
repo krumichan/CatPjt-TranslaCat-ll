@@ -35,7 +35,7 @@ internal fun SpeakingTransaction.speakingConversationRequest(
         put(
             "readAloudGenerateNextProblem",
             snapshot.practiceMode == SpeakingPracticeMode.READ_ALOUD &&
-                turn?.attemptIndex == 2 && turn.problemIndex != null && turn.problemIndex < 5,
+                turn?.attemptIndex == 2 && turn.problemIndex != null && turn.problemIndex < snapshot.readAloudProblemCount,
         )
         put("originLanguage", snapshot.originLanguage)
         put("learningLanguage", snapshot.learningLanguage)
@@ -50,7 +50,7 @@ internal fun SpeakingTransaction.speakingConversationRequest(
         )
         put("topicRecommendedStartMode", topic?.recommendedStartMode?.name?.let(::JsonPrimitive) ?: JsonNull)
         put("correctionMode", snapshot.correctionMode.name)
-        put("targetLevel", topic?.recommendedLevel?.let(::JsonPrimitive) ?: JsonNull)
+        put("targetLevel", (snapshot.plannedDifficulty ?: topic?.recommendedLevel)?.let(::JsonPrimitive) ?: JsonNull)
         put("learningProfileSummary", profile ?: JsonNull)
         put("selectedKeywords", JsonArray(snapshot.selectedKeywords))
         put("focusSignals", profile?.get("recommendedFocus") ?: JsonArray(emptyList()))

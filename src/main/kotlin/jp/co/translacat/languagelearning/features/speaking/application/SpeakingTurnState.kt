@@ -31,7 +31,7 @@ internal class SpeakingTurnState(private val work: SpeakingUnitOfWork) {
             if (request.idempotencyKey.isNullOrBlank() || request.turnIndex != expected || request.turnIndex > session.snapshot.maxTurns) {
                 throw SpeakingFailure("INVALID_TURN_ORDER")
             }
-            if (readAloud) validateSlot(sessionId, request, turns)
+            if (readAloud) validateSlot(session, request, turns)
             else if (request.problemIndex != null || request.attemptIndex != null) throw SpeakingFailure(
                 "INVALID_TURN_ORDER",
             )
@@ -284,13 +284,16 @@ internal class SpeakingTurnState(private val work: SpeakingUnitOfWork) {
     }
 
     private fun SpeakingTransaction.validateSlot(
-        sessionId: Long, request: SpeakingUploadRequest, turns: List<SpeakingTurnRecord>,
+        session: SpeakingSessionRecord, request: SpeakingUploadRequest, turns: List<SpeakingTurnRecord>,
     ) {
         val problem = request.problemIndex ?: throw SpeakingFailure("INVALID_TURN_ORDER")
         val attempt = request.attemptIndex ?: throw SpeakingFailure("INVALID_TURN_ORDER")
-        if (problem !in 1..5 || attempt !in 1..3) throw SpeakingFailure("INVALID_TURN_ORDER")
-        val submitted = records.results(sessionId).filter { it.problemIndex > 0 }.map { it.problemIndex }.toSet()
-        if (problem != (submitted.size + 1).coerceAtMost(5) || problem in submitted) throw SpeakingFailure(
+        val problemCount = session.snapshot.readAloudProblemCount
+        if (problem !in 1..problemCount || attempt !in 1..SpeakingSessionPolicy.READ_ALOUD_MAX_ATTEMPTS_PER_ITEM) {
+            throw SpeakingFailure("INVALID_TURN_ORDER")
+        }
+        val submitted = records.results(session.id).filter { it.problemIndex > 0 }.map { it.problemIndex }.toSet()
+        if (problem != (submitted.size + 1).coerceAtMost(problemCount) || problem in submitted) throw SpeakingFailure(
             "INVALID_TURN_ORDER",
         )
         if (turns.any { it.problemIndex == problem && it.attemptIndex == attempt }) throw SpeakingFailure(
