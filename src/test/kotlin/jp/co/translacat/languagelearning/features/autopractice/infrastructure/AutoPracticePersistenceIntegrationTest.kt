@@ -107,17 +107,30 @@ class AutoPracticePersistenceIntegrationTest {
                     }
                     val worker = TestPublisher(runner, time)
                     val area = AutoPracticeArea.READING_COMPREHENSION
-                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to worker), time)
+                    var keywordsReady = false
+                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to worker), { _, _ -> keywordsReady }, time)
                     val reading = PracticeReadService(ExposedPracticeUnitOfWork(runner, time), store)
 
                     // 18時の翌日分を自動準備する条件が成立していても、14時の手動回だけを使う。
                     LevelSessionService(ExposedLevelTestUnitOfWork(runner, time), TestLevelContext())
                         .selfSelect(20, "B2", "daytime-placement")
                     time.at(start.plusDays(1).atTime(14, 0))
+                    assertEquals("AUTO_PRACTICE_KEYWORDS_REQUIRED", assertFailsWith<LearningBusinessException> {
+                        service.save(20, null, planInput("18:00", area))
+                    }.code)
+                    keywordsReady = true
                     service.save(20, null, planInput("18:00", area))
                     val first = async { service.prepareManually(20) }
                     val duplicate = async { service.prepareManually(20) }
                     assertEquals(first.await().jobs.single().id, duplicate.await().jobs.single().id)
+                    keywordsReady = false
+                    service.tick { throw it }
+                    assertTrue(worker.enqueues.isEmpty())
+                    assertEquals("AUTO_PRACTICE_KEYWORDS_REQUIRED", assertFailsWith<LearningBusinessException> {
+                        service.prepareManually(20)
+                    }.code)
+                    keywordsReady = true
+                    time.at(start.plusDays(1).atTime(14, 1))
                     service.tick { throw it }
                     time.at(start.plusDays(1).atTime(15, 0))
                     service.tick { throw it }
@@ -175,7 +188,7 @@ class AutoPracticePersistenceIntegrationTest {
                         .selfSelect(23, "B2", "new-placement")
                     val worker = TestPublisher(runner, time)
                     val area = AutoPracticeArea.READING_COMPREHENSION
-                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to worker), time)
+                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to worker), { _, _ -> true }, time)
                     for (owner in listOf(22L, 23L)) {
                         service.save(owner, null, planInput("00:00", area))
                         service.prepareManually(owner)

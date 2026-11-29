@@ -66,6 +66,7 @@ internal interface AutoPracticeTransaction {
     fun keepManualRounds(user: Long, before: LocalDate? = null)
     fun assignments(user: Long, origin: String, learning: String, from: LocalDate, through: LocalDate): List<AutoPracticeJob>
     fun pending(now: LocalDateTime): List<AutoPracticeQueuedJob>
+    fun waitForKeywords(job: AutoPracticeQueuedJob, now: LocalDateTime)
     fun claim(job: AutoPracticeQueuedJob, now: LocalDateTime, lease: String): Boolean
     fun finish(
         job: AutoPracticeQueuedJob, lease: String, state: String,

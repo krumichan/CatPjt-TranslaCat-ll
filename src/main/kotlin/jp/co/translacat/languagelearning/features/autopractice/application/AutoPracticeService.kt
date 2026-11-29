@@ -31,6 +31,7 @@ internal class AutoPracticeService(
     private val store: AutoPracticeStore,
     private val settings: SettingsServiceOperations,
     private val publishers: Map<AutoPracticeArea, AutoPracticePublisher>,
+    private val keywordsReady: suspend (Long, LocalDate) -> Boolean,
     private val clock: Clock = Clock.systemUTC(),
 ) {
     /** 현재 언어의 최근 준비 분량을 기존 학습 상태에서 조회한다. 이월분의 배정일은 변경하지 않는다. */
@@ -65,7 +66,8 @@ internal class AutoPracticeService(
                 availableAt = job.availableAt ?: startOfDay.takeIf { it > readAt }?.toString(),
             )
         }
-        return view.copy(jobs = jobs)
+        val manual = view.manual?.takeIf { keywordsReady(owner, today) }
+        return view.copy(jobs = jobs, manual = manual)
     }
 
     /** 手動と自動の両方が同じ日次予約と owner ロックを使う。 */
@@ -77,6 +79,8 @@ internal class AutoPracticeService(
         val now = clock.instant()
         val today = now.atZone(zone).toLocalDate()
         val utcNow = utc(now)
+        if (!user.configured) invalid("기본 학습 설정을 먼저 저장해 주세요.")
+        if (!keywordsReady(owner, today)) missingKeywords()
         store.writeOwner(owner, utcNow) {
             val current = active(owner)?.takeIf { pair(it.plan).matches(user.originLanguage, user.learningLanguage) }
                 ?: invalid("현재 학습 언어의 활성 플랜이 필요합니다.")
@@ -107,12 +111,14 @@ internal class AutoPracticeService(
 
     /** 활성화는 사용자 잠금 안에서 기존 활성 플랜과 교체한다. */
     suspend fun save(owner: Long, id: String?, input: AutoPracticePlanInput): AutoPracticePlan {
-        val user = settings.userSnapshot(owner).result.settings
+        val snapshot = settings.userSnapshot(owner)
+        val user = snapshot.result.settings
         val origin = user.originLanguage ?: invalid("모국어를 먼저 설정해 주세요.")
         val learning = user.learningLanguage ?: invalid("학습 언어를 먼저 설정해 주세요.")
         val cap = settings.adminPolicy().maxDailySentenceCount
         val listeningCap = listeningCap()
         val now = utc(clock.instant())
+        val prepared = keywordsReady(owner, snapshot.learningDate)
         return store.writeOwner(owner, now) {
             AutoPracticePolicy.validatePlan(input, effectiveLimits(limits(), listeningCap), cap)
             if (input.areas.any { (area, quantity) -> quantity.total > 0 && area !in publishers }) {
@@ -126,6 +132,12 @@ internal class AutoPracticeService(
             if (previous != null && !pair(previous.plan).matches(origin, learning)) {
                 invalid("현재 학습 언어쌍의 학습 플랜만 수정할 수 있습니다.")
             }
+            // 키워드가 없더라도 현재 계획을 끄는 조작은 허용한다.
+            val disabling = previous?.plan?.let {
+                it.enabled && !input.enabled && input.name.trim() == it.name &&
+                    input.studyTime == it.studyTime && input.areas == it.areas
+            } == true
+            if (!prepared && !disabling) missingKeywords()
             val value = AutoPracticePlan(
                 id ?: UUID.randomUUID().toString(), (previous?.plan?.revision ?: 0L) + 1L, input.name.trim(),
                 input.studyTime, input.areas.filterValues { it.total > 0 }, origin, learning, input.enabled,
@@ -196,6 +208,8 @@ internal class AutoPracticeService(
         val zone = ZoneId.of(user.timezone)
         val today = now.atZone(zone).toLocalDate()
         val utcNow = utc(now)
+        // 공통 설정의 현재 유효 키워드는 별도 owner 트랜잭션으로 확인한다.
+        val prepared = user.configured && keywordsReady(owner, today)
         store.writeOwner(owner, utcNow) {
             val current = active(owner)?.takeIf {
                 it.plan.id == selected.plan.id && it.plan.revision == selected.plan.revision
@@ -218,7 +232,8 @@ internal class AutoPracticeService(
                 return@writeOwner
             }
             val time = LocalTime.parse(plan.studyTime)
-            val allowed = AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap)
+            val allowed = prepared &&
+                AutoPracticePolicy.withinLimits(plan.areas, effectiveLimits(limits(), listeningCap), writingCap)
             keepManualRounds(owner, today.minusDays(1))
 
             // Due の自動予約より先に手動回を移す。再起動直後は昨日分の判定も回収する。
@@ -247,7 +262,8 @@ internal class AutoPracticeService(
             val todayWindow = AutoPracticePolicy.preparationStartsOn(today, time, zone)
             val tomorrowWindow = AutoPracticePolicy.preparationStartsOn(today.plusDays(1), time, zone)
             val watchLateSubmission = if (tomorrowWindow <= now) now.plusSeconds(60) else tomorrowWindow
-            val next = listOf(midnight, todayWindow, watchLateSubmission).filter { it > now }.min()
+            val next = if (prepared) listOf(midnight, todayWindow, watchLateSubmission).filter { it > now }.min()
+            else minOf(midnight, now.plusSeconds(60))
             defer(owner, plan.id, utc(next))
         }
     }
@@ -257,23 +273,29 @@ internal class AutoPracticeService(
         val owner = queued.userId
         val now = utc(clock.instant())
         val user = settings.userSnapshot(owner).result.settings
+        val localDate = now.toInstant(ZoneOffset.UTC).atZone(ZoneId.of(user.timezone)).toLocalDate()
+        val prepared = user.configured && keywordsReady(owner, localDate)
         val lease = UUID.randomUUID().toString()
         val job = store.writeOwner(owner, now) {
             val selected = active(owner)?.plan
-            if (!claim(queued, now, lease)) return@writeOwner null
-            val fresh = checkNotNull(this.job(owner, queued.job.id))
+            val fresh = this.job(owner, queued.job.id) ?: return@writeOwner null
             val date = LocalDate.parse(fresh.learningDate)
             val reason = when {
                 selected == null || selected.id != fresh.planId || selected.revision != fresh.planRevision -> "PLAN_CHANGED"
                 !pair(selected).matches(user.originLanguage, user.learningLanguage) -> "LANGUAGE_CHANGED"
                 changesLanguages(user, date) -> "LANGUAGE_CHANGED"
-                date.isBefore(now.atOffset(ZoneOffset.UTC).atZoneSameInstant(ZoneId.of(user.timezone)).toLocalDate()) -> "DAY_EXPIRED"
+                date.isBefore(localDate) -> "DAY_EXPIRED"
                 queued.attempts >= 3 -> "RETRY_LIMIT"
                 !AutoPracticePolicy.withinLimits(selected.areas, effectiveLimits(limits(), listeningCap), writingCap) ->
                     "LIMIT_CHANGED"
                 fresh.area !in publishers -> "AREA_UNAVAILABLE"
                 else -> null
             }
+            if (reason == null && !prepared) {
+                waitForKeywords(queued, now)
+                return@writeOwner null
+            }
+            if (!claim(queued, now, lease)) return@writeOwner null
             if (reason == null) fresh else {
                 finish(queued, lease, "BLOCKED", now, null, reason)
                 null
@@ -369,6 +391,11 @@ internal class AutoPracticeService(
 
     private fun invalid(message: String): Nothing =
         throw LearningBusinessException("LANGUAGE_LEARNING_SETTING_INVALID", message)
+
+    /** Web AI와 마찬가지로 실제 출제에 쓸 키워드가 준비되어야 한다. */
+    private fun missingKeywords(): Nothing = throw LearningBusinessException(
+        "AUTO_PRACTICE_KEYWORDS_REQUIRED", "현재 학습에 사용할 키워드를 한 개 이상 먼저 설정해 주세요.",
+    )
 
     private companion object {
         val playableStates = setOf("READY", "PARTIAL", "COMPLETED")

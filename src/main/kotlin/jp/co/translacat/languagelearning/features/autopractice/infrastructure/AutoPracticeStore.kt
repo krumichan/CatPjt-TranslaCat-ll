@@ -217,6 +217,16 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         now, row = ::queuedJob,
     )
 
+    /** 키워드 준비 대기는 생성 시도 횟수를 차감하지 않고, 살아 있는 lease에는 손대지 않는다. */
+    override fun waitForKeywords(job: AutoPracticeQueuedJob, now: LocalDateTime) {
+        execute(
+            """UPDATE language_learning_auto_practice_job
+                SET state='PENDING',lease_token=NULL,next_attempt_at=?
+                WHERE user_id=? AND id=? AND state IN ('PENDING','CLAIMED') AND next_attempt_at<=? AND attempts=?""",
+            now.plusMinutes(1), job.userId, job.job.id, now, job.attempts,
+        )
+    }
+
     /** 여러 실행기 중 조건에 맞는 한 작업만 점유하고 만료 시 같은 native 식별자로 재시도한다. */
     override fun claim(job: AutoPracticeQueuedJob, now: LocalDateTime, lease: String): Boolean = execute(
         """UPDATE language_learning_auto_practice_job SET state='CLAIMED',lease_token=?,next_attempt_at=?,attempts=attempts+1

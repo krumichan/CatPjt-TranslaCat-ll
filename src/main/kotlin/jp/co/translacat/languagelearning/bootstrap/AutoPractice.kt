@@ -86,7 +86,9 @@ internal suspend fun Application.configureAutoPractice() {
         provide<AutoPracticeAccess> { AutoPracticeAccess(store) }
         provide<AutoPracticePublication> { store }
     }
-    val service = AutoPracticeService(store, settings, publishers)
+    val service = AutoPracticeService(store, settings, publishers, keywordsReady = { owner, date ->
+        keywords.candidates(owner, facts.hasStartedLearning(owner), date).isNotEmpty()
+    })
     routing { autoPracticeRoutes(service) }
 
     launch(CoroutineName("automatic-practice-scheduler")) {
