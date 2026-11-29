@@ -91,17 +91,19 @@ internal class AutoPracticeService(
             ) invalid("활성 플랜의 문항 수와 유형을 확인해 주세요.")
 
             // 夜間に翌日の条件を満たす場合も、同じ手動要求として一度だけ予約する。
-            val cutoff = AutoPracticePolicy.rolloverAt(today, LocalTime.parse(plan.studyTime), zone)
             val tomorrow = today.plusDays(1)
+            val cutoff = rolloverAt(plan, today, zone)
             val first = localPlacement(owner, plan, zone)
             val activated = checkNotNull(current.activatedAt).toInstant(ZoneOffset.UTC).atZone(zone).toLocalDate()
-            if (AutoPracticePolicy.shouldPause(today, activated, first, answeredDates(owner, plan, today, zone, now))) {
+            val from = AutoPracticePolicy.activityLookback(today, activated, first, plan.schedule)
+            val answered = answeredDates(owner, plan, from, zone, now)
+            if (AutoPracticePolicy.shouldPause(today, activated, first, answered, plan.schedule)) {
                 keepManualRounds(owner)
                 writePlan(owner, paused(plan, "INACTIVITY"), null, null, true)
                 return@writeOwner
             }
             val offerTomorrow = cutoff != null && now >= cutoff && !changesLanguages(user, tomorrow) &&
-                eligible(owner, plan, tomorrow, zone, now)
+                eligible(owner, plan, tomorrow, first, activated, zone, now)
             reserve(owner, plan, today, utcNow, manual = true, rolloverAt = cutoff?.takeIf { it > now || offerTomorrow }?.let(::utc))
             if (offerTomorrow) settleManual(owner, plan, today, utc(tomorrow.atStartOfDay(zone).toInstant()))
             defer(owner, plan.id, utcNow)
@@ -135,12 +137,13 @@ internal class AutoPracticeService(
             // 키워드가 없더라도 현재 계획을 끄는 조작은 허용한다.
             val disabling = previous?.plan?.let {
                 it.enabled && !input.enabled && input.name.trim() == it.name &&
-                    input.studyTime == it.studyTime && input.areas == it.areas
+                    input.studyTime == it.studyTime && input.areas == it.areas && input.schedule == it.schedule
             } == true
             if (!prepared && !disabling) missingKeywords()
             val value = AutoPracticePlan(
                 id ?: UUID.randomUUID().toString(), (previous?.plan?.revision ?: 0L) + 1L, input.name.trim(),
                 input.studyTime, input.areas.filterValues { it.total > 0 }, origin, learning, input.enabled,
+                schedule = input.schedule,
             )
 
             // 새 활성 플랜을 쓰기 전에 현재 활성 슬롯을 비우고 기존 준비 분량은 그대로 둔다.
@@ -150,7 +153,9 @@ internal class AutoPracticeService(
                     writePlan(owner, paused(current.plan, "REPLACED"), null, null, update = true)
                 }
             }
-            val activatedAt = if (value.enabled) previous?.activatedAt ?: now else null
+            val activatedAt = if (value.enabled) {
+                previous?.takeIf { it.plan.schedule == value.schedule }?.activatedAt ?: now
+            } else null
             writePlan(owner, value, activatedAt, now.takeIf { value.enabled }, update = previous != null)
             value
         }
@@ -222,11 +227,12 @@ internal class AutoPracticeService(
             }
 
             val first = localPlacement(owner, plan, zone)
-            val answered = answeredDates(owner, plan, today, zone, now)
             val activated = checkNotNull(current.activatedAt).atOffset(ZoneOffset.UTC).atZoneSameInstant(zone).toLocalDate()
+            val from = AutoPracticePolicy.activityLookback(today, activated, first, plan.schedule)
+            val answered = answeredDates(owner, plan, from, zone, now)
 
-            // 이월분은 native 원본에 둔다. 이틀 동안 답안이 없을 때 현재 플랜만 끈다.
-            if (AutoPracticePolicy.shouldPause(today, activated, first, answered)) {
+            // 이월분은 원본에 둔다. 매주·매월 계획의 휴식일은 미응시 회차로 세지 않는다.
+            if (AutoPracticePolicy.shouldPause(today, activated, first, answered, plan.schedule)) {
                 keepManualRounds(owner)
                 writePlan(owner, paused(plan, "INACTIVITY"), null, null, true)
                 return@writeOwner
@@ -245,12 +251,14 @@ internal class AutoPracticeService(
                     val move = allowed && !changesLanguages(user, target) &&
                         round.all { it.planId == plan.id && it.planRevision == plan.revision } &&
                         round.any { it.state !in setOf("FAILED", "BLOCKED") } &&
-                        dailyRound(owner, plan, target).isEmpty() && eligible(owner, plan, target, zone, cutoff)
+                        dailyRound(owner, plan, target).isEmpty() &&
+                        eligible(owner, plan, target, first, activated, zone, cutoff)
                     settleManual(owner, plan, date, target.atStartOfDay(zone).toInstant().takeIf { move }?.let(::utc))
                 }
             }
             if (allowed) {
-                AutoPracticePolicy.dueDates(now, zone, time, first, answered).filter { !changesLanguages(user, it) }
+                AutoPracticePolicy.dueDates(now, zone, time, first, answered, plan.schedule, activated)
+                    .filter { !changesLanguages(user, it) }
                     .forEach { date ->
                         if (manualRound(owner, plan, date).isEmpty() &&
                             dailyRound(owner, plan, date).none { it.requestedDate != null }
@@ -262,7 +270,11 @@ internal class AutoPracticeService(
             val todayWindow = AutoPracticePolicy.preparationStartsOn(today, time, zone)
             val tomorrowWindow = AutoPracticePolicy.preparationStartsOn(today.plusDays(1), time, zone)
             val watchLateSubmission = if (tomorrowWindow <= now) now.plusSeconds(60) else tomorrowWindow
-            val next = if (prepared) listOf(midnight, todayWindow, watchLateSubmission).filter { it > now }.min()
+            val next = if (prepared) listOfNotNull(
+                midnight,
+                todayWindow.takeIf { plan.schedule.includes(today) },
+                watchLateSubmission.takeIf { plan.schedule.includes(today.plusDays(1)) },
+            ).filter { it > now }.min()
             else minOf(midnight, now.plusSeconds(60))
             defer(owner, plan.id, utc(next))
         }
@@ -332,10 +344,16 @@ internal class AutoPracticeService(
         if (dailyRound(owner, plan, today).isNotEmpty() || manualRound(owner, plan, today).isNotEmpty() ||
             placement(owner, plan.originLanguage, plan.learningLanguage) == null
         ) return null
-        val cutoff = AutoPracticePolicy.rolloverAt(today, LocalTime.parse(plan.studyTime), zone)
+        val cutoff = rolloverAt(plan, today, zone)
         if (cutoff != null && now >= cutoff && dailyRound(owner, plan, today.plusDays(1)).isNotEmpty()) return null
         return AutoPracticeManualOption(today.toString(), cutoff?.takeIf { it > now }?.toString())
     }
+
+    /** 翌日が計画の学習日である場合だけ、その回の準備開始時刻を通知する。 */
+    private fun rolloverAt(plan: AutoPracticePlan, today: LocalDate, zone: ZoneId): Instant? =
+        if (plan.schedule.includes(today.plusDays(1))) {
+            AutoPracticePolicy.rolloverAt(today, LocalTime.parse(plan.studyTime), zone)
+        } else null
 
     /** 日付衝突は現在の計画 ID に関係なく同じ言語対の回を優先する。 */
     private fun AutoPracticeTransaction.dailyRound(owner: Long, plan: AutoPracticePlan, date: LocalDate) =
@@ -343,11 +361,12 @@ internal class AutoPracticeService(
 
     /** カットオフ後に届いた回答が、すでに作った当日回を遡って動かさないようにする。 */
     private fun AutoPracticeTransaction.eligible(
-        owner: Long, plan: AutoPracticePlan, date: LocalDate, zone: ZoneId, latest: Instant,
+        owner: Long, plan: AutoPracticePlan, date: LocalDate, first: LocalDate?, activated: LocalDate,
+        zone: ZoneId, latest: Instant,
     ): Boolean {
-        val first = localPlacement(owner, plan, zone) ?: return false
-        val preceding = date.minusDays(1)
-        return date == first.plusDays(1) || date.isAfter(first) && submissions(
+        if (first == null || !AutoPracticePolicy.isScheduledDate(date, first, activated, plan.schedule)) return false
+        val preceding = AutoPracticePolicy.activityStart(date, first, activated, plan.schedule) ?: return true
+        return submissions(
             owner, plan.originLanguage, plan.learningLanguage,
             utc(preceding.atStartOfDay(zone).toInstant()), utc(latest.plusNanos(1_000)),
         ).isNotEmpty()
@@ -358,12 +377,12 @@ internal class AutoPracticeService(
         placement(owner, plan.originLanguage, plan.learningLanguage)
             ?.toInstant(ZoneOffset.UTC)?.atZone(zone)?.toLocalDate()
 
-    /** 確定した回答時刻から当日と直前二日間の活動を集計する。 */
+    /** 確定した回答時刻から、計画に必要な期間の活動を学習者の暦日で集計する。 */
     private fun AutoPracticeTransaction.answeredDates(
-        owner: Long, plan: AutoPracticePlan, today: LocalDate, zone: ZoneId, now: Instant,
+        owner: Long, plan: AutoPracticePlan, from: LocalDate, zone: ZoneId, now: Instant,
     ): Set<LocalDate> = submissions(
         owner, plan.originLanguage, plan.learningLanguage,
-        utc(today.minusDays(2).atStartOfDay(zone).toInstant()), utc(now.plusNanos(1_000)),
+        utc(from.atStartOfDay(zone).toInstant()), utc(now.plusNanos(1_000)),
     ).mapTo(mutableSetOf()) { it.toInstant(ZoneOffset.UTC).atZone(zone).toLocalDate() }
 
     // Listening 세트의 기존 운영 상한도 함께 확인한다. 준비하지 않는 환경에는 조회가 필요 없다.

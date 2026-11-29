@@ -32,6 +32,7 @@ internal object AutoPracticePolicy {
         if (input.name.trim().length !in 1..100 || !timePattern.matches(input.studyTime)) {
             invalid("플랜 이름과 학습 예정 시각을 확인해 주세요.")
         }
+        if (!input.schedule.isValid()) invalid("선택한 반복 방식의 요일과 날짜를 확인해 주세요.")
         if (input.areas.isEmpty() || input.areas.values.none { it.total > 0 }) {
             invalid("자동 생성할 유형과 문항 수를 선택해 주세요.")
         }
@@ -70,14 +71,42 @@ internal object AutoPracticePolicy {
         time: LocalTime,
         placementDate: LocalDate?,
         answeredDates: Set<LocalDate>,
+        schedule: AutoPracticeSchedule = AutoPracticeSchedule(),
+        activatedDate: LocalDate = LocalDate.MIN,
     ): List<LocalDate> {
         val today = now.atZone(zone).toLocalDate()
         if (placementDate == null) return emptyList()
         return listOf(today, today.plusDays(1)).filter { date ->
-            date.isAfter(placementDate) &&
+            isScheduledDate(date, placementDate, activatedDate, schedule) &&
                 !now.isBefore(preparationStartsOn(date, time, zone)) &&
-                (date == placementDate.plusDays(1) || date.minusDays(1) in answeredDates)
+                activityStart(date, placementDate, activatedDate, schedule)?.let { from ->
+                    answeredDates.any { it >= from && it < date }
+                } != false
         }
+    }
+
+    /** 첫 레벨 확정 이후에만 자동 배정하며 매주·매월은 해당 반복의 활성 기간을 적용한다. */
+    fun isScheduledDate(
+        date: LocalDate, placement: LocalDate, activated: LocalDate, schedule: AutoPracticeSchedule,
+    ): Boolean = date.isAfter(placement) && schedule.includes(date) &&
+        (schedule.repeat == AutoPracticeRepeat.DAILY || date >= activated)
+
+    /** 첫 회차는 바로 준비하고 이후에는 직전 예정일 이후의 풀이로 다음 회차를 판단한다. */
+    fun activityStart(
+        date: LocalDate, placement: LocalDate, activated: LocalDate, schedule: AutoPracticeSchedule,
+    ): LocalDate? = if (schedule.repeat == AutoPracticeRepeat.DAILY) {
+        date.minusDays(1).takeIf { date != placement.plusDays(1) }
+    } else {
+        schedule.completedBefore(date, maxOf(activated, placement.plusDays(1)), 1).firstOrNull()
+    }
+
+    /** 장기 반복에서도 최근 두 예정일과 오늘의 풀이를 포함하도록 조회 시작일을 정한다. */
+    fun activityLookback(
+        today: LocalDate, activated: LocalDate, placement: LocalDate?, schedule: AutoPracticeSchedule,
+    ): LocalDate {
+        if (placement == null || schedule.repeat == AutoPracticeRepeat.DAILY) return today.minusDays(2)
+        val from = maxOf(activated, placement.plusDays(1))
+        return schedule.completedBefore(today, from, 2).lastOrNull() ?: from.coerceAtMost(today)
     }
 
     /** 첫 분량을 받을 기회를 보존하고, 두 학습일이 모두 종료된 뒤에만 자동으로 끈다. */
@@ -86,9 +115,14 @@ internal object AutoPracticePolicy {
         activatedDate: LocalDate,
         placementDate: LocalDate?,
         answeredDates: Set<LocalDate>,
+        schedule: AutoPracticeSchedule = AutoPracticeSchedule(),
     ): Boolean {
         if (placementDate == null) return false
         val observedFrom = maxOf(activatedDate, placementDate.plusDays(1))
+        if (schedule.repeat != AutoPracticeRepeat.DAILY) {
+            val completed = schedule.completedBefore(today, observedFrom, 2)
+            return completed.size == 2 && answeredDates.none { it >= completed.last() && it < today }
+        }
         return !today.minusDays(2).isBefore(observedFrom) &&
             today.minusDays(1) !in answeredDates && today.minusDays(2) !in answeredDates
     }

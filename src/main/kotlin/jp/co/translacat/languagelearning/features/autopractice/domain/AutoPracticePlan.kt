@@ -26,6 +26,7 @@ internal data class AutoPracticePlanInput(
     val areas: Map<AutoPracticeArea, AutoPracticeQuantity>,
     val enabled: Boolean = false,
     val revision: Long? = null,
+    val schedule: AutoPracticeSchedule = AutoPracticeSchedule(),
 )
 
 @Serializable
@@ -39,6 +40,7 @@ internal data class AutoPracticePlan(
     val learningLanguage: String,
     val enabled: Boolean,
     val pauseReason: String? = null,
+    val schedule: AutoPracticeSchedule = AutoPracticeSchedule(),
 )
 
 /** 배정일과 실제 생성 시각을 분리하고, 동일 학습일·유형의 작업에 고정 식별자를 부여한다. */
