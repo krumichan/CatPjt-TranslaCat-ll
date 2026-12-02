@@ -185,7 +185,7 @@ class WritingHttpDatabaseIntegrationTest {
 
                         // 실행: 현재 문항 revision을 넣어 답변을 제출하고 평가 완료를 기다린다.
                         work.write(622) {
-                            growth.saveProfile(
+                            growth.scoped("ko", "en").saveProfile(
                                 GrowthProfile(
                                     622, state = "ACTIVE",
                                     createdAt = nowUtc, updatedAt = nowUtc,
@@ -242,7 +242,7 @@ class WritingHttpDatabaseIntegrationTest {
                                 .getValue("attempts").jsonArray.single().jsonObject
                                 .getValue("evaluationStatus").jsonPrimitive.content,
                         )
-                        assertEquals(1, work.read { growth.profile(622)?.evaluationCount })
+                        assertEquals(1, work.read { growth.scoped("ko", "en").profile(622)?.evaluationCount })
 
                         // 실행: 다른 사용자의 미응답 READY 문항은 동기 재생성 후에만 교체한다.
                         val seed = JsonObject(
@@ -1074,10 +1074,10 @@ class WritingHttpDatabaseIntegrationTest {
                             .getValue("evaluationFailureMessage").jsonPrimitive.content,
                     )
                     work.read {
-                        assertEquals(1, growth.profile(707)?.evaluationCount)
-                        assertEquals(49.0, growth.profile(707)?.meaningScore)
-                        assertEquals(0, growth.profile(808)?.evaluationCount)
-                        assertEquals(0, growth.profile(909)?.evaluationCount)
+                        assertEquals(1, growth.scoped("ko", "en").profile(707)?.evaluationCount)
+                        assertEquals(49.0, growth.scoped("ko", "en").profile(707)?.meaningScore)
+                        assertEquals(0, growth.scoped("ko", "en").profile(808)?.evaluationCount)
+                        assertEquals(0, growth.scoped("ko", "en").profile(909)?.evaluationCount)
                     }
                 }
             }
@@ -1087,9 +1087,9 @@ class WritingHttpDatabaseIntegrationTest {
             val work = ExposedWritingSetUnitOfWork(JdbcTransactionRunner(restarted.database, 4), clock)
             runBlocking {
                 work.read {
-                    assertEquals(1, growth.profile(707)?.evaluationCount)
-                    assertEquals(0, growth.profile(808)?.evaluationCount)
-                    assertEquals(0, growth.profile(909)?.evaluationCount)
+                    assertEquals(1, growth.scoped("ko", "en").profile(707)?.evaluationCount)
+                    assertEquals(0, growth.scoped("ko", "en").profile(808)?.evaluationCount)
+                    assertEquals(0, growth.scoped("ko", "en").profile(909)?.evaluationCount)
                 }
             }
         }
@@ -1142,7 +1142,7 @@ class WritingHttpDatabaseIntegrationTest {
         )
         val item = work.read { items.list(userId, set.id).single() }
         work.write(userId) {
-            growth.saveProfile(GrowthProfile(userId, state = "ACTIVE", createdAt = nowUtc, updatedAt = nowUtc))
+            growth.scoped("ko", "en").saveProfile(GrowthProfile(userId, state = "ACTIVE", createdAt = nowUtc, updatedAt = nowUtc))
         }
         val answer = WritingAnswerState(work).submit(userId, item.id, answerText, null, date, 7, true)
         return set.id to answer.id
