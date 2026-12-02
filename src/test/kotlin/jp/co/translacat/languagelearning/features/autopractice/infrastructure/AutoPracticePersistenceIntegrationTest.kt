@@ -261,6 +261,60 @@ class AutoPracticePersistenceIntegrationTest {
     }
 
     /** テストでは一種類だけ選び、生成回数と日付を個別に調べる。 */
+    /** B5 構造問題は最初の配信で拒否理由を記録し、同じ条件で再試行しない。 */
+    @Test
+    fun structureThatRequiresB5IsBlockedBeforeAnotherAttempt() {
+        LocalScratchMysql.use { db ->
+            DatabaseFactory(db.settings()).use { factory ->
+                runBlocking {
+                    val runner = JdbcTransactionRunner(factory.database, 4)
+                    val date = LocalDate.of(2026, 12, 2)
+                    val time = ScenarioClock(date.atTime(10, 0))
+                    val store = JdbcAutoPracticeStore(runner, time) { owner, now ->
+                        ExposedLearnerRepository {}.ensureAndLock(owner, now).requireActive()
+                    }
+                    val area = AutoPracticeArea.READING_STRUCTURE
+                    var enqueues = 0
+                    val publisher = object : AutoPracticePublisher {
+                        override suspend fun enqueue(
+                            owner: Long,
+                            job: AutoPracticeJob,
+                            checkLease: suspend () -> Unit,
+                        ): AutoPracticeResource {
+                            enqueues++
+                            assertEquals(AutoPracticeQuantity(standard = 1, hard = 1), job.quantity)
+                            PracticePolicy.requireNewLearning(
+                                PracticeDomain.READING, "STRUCTURE", 4,
+                                listOf(PracticeDifficulty.CURRENT, PracticeDifficulty.CHALLENGE),
+                            )
+                            error("A B5 structure set must not be created.")
+                        }
+
+                        override suspend fun state(owner: Long, job: AutoPracticeJob): String =
+                            error("A blocked job has no native set.")
+                    }
+                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to publisher), { _, _ -> true }, time)
+                    LevelSessionService(ExposedLevelTestUnitOfWork(runner, time), TestLevelContext())
+                        .selfSelect(61, "B3", "structure-policy-placement")
+                    service.save(61, null, planInput("18:00", area).copy(
+                        areas = mapOf(area to AutoPracticeQuantity(standard = 1, hard = 1)),
+                    ))
+                    service.prepareManually(61)
+
+                    // 実際の予約を配信し、再試行時刻を過ぎた後でも一度しか呼ばれないことを確認する。
+                    service.tick { throw it }
+                    time.at(date.atTime(10, 5))
+                    service.tick { throw it }
+                    val job = service.workspace(61).jobs.single()
+                    assertEquals(1, enqueues)
+                    assertEquals("BLOCKED", job.state)
+                    assertEquals(PracticePolicy.B5_STRUCTURE_DEFERRED, job.reason)
+                    assertNull(job.resourceId)
+                }
+            }
+        }
+    }
+
     private fun planInput(time: String, area: AutoPracticeArea) =
         AutoPracticePlanInput("Practice", time, mapOf(area to AutoPracticeQuantity(standard = 1)), true)
 

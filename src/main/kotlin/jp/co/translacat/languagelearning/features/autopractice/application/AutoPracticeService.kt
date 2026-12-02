@@ -1,12 +1,15 @@
 package jp.co.translacat.languagelearning.features.autopractice.application
 
 import jp.co.translacat.languagelearning.features.autopractice.domain.*
+import jp.co.translacat.languagelearning.features.practice.domain.PracticeFailure
+import jp.co.translacat.languagelearning.features.practice.domain.PracticePolicy
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
 import jp.co.translacat.languagelearning.features.settings.domain.model.UserSettings
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingFailure
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
 import kotlinx.coroutines.CancellationException
+import org.slf4j.LoggerFactory
 import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
@@ -41,6 +44,8 @@ internal class AutoPracticeService(
     private val keywordsReady: suspend (Long, LocalDate) -> Boolean,
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    private val logger = LoggerFactory.getLogger(AutoPracticeService::class.java)
+
     /** 현재 언어의 최근 준비 분량을 기존 학습 상태에서 조회한다. 이월분의 배정일은 변경하지 않는다. */
     suspend fun workspace(owner: Long): AutoPracticeWorkspace {
         val user = settings.userSnapshot(owner).result.settings
@@ -382,9 +387,25 @@ internal class AutoPracticeService(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            val code = (failure as? LearningBusinessException)?.code ?: "PREPARATION_FAILED"
-            val state = if (queued.attempts >= 2) "FAILED" else "PENDING"
-            store.write { finish(queued, lease, state, utc(clock.instant()).plusMinutes(2), null, code) }
+            val code = when (failure) {
+                is PracticeFailure -> failure.code
+                is LearningBusinessException -> failure.code
+                else -> "PREPARATION_FAILED"
+            }
+
+            // 정해진 난이도 제한은 같은 입력으로 풀리지 않는다. 정책 코드와 단계만 남긴다.
+            val state = when {
+                code == PracticePolicy.B5_STRUCTURE_DEFERRED -> "BLOCKED"
+                queued.attempts >= 2 -> "FAILED"
+                else -> "PENDING"
+            }
+            val failedAt = utc(clock.instant())
+            val next = if (state == "PENDING") failedAt.plusMinutes(2) else failedAt
+            logger.warn(
+                "Automatic practice preparation rejected. area={} state={} code={} type={}",
+                job.area, state, code, failure.javaClass.simpleName,
+            )
+            store.write { finish(queued, lease, state, next, null, code) }
         }
     }
 
