@@ -3,8 +3,11 @@ package jp.co.translacat.languagelearning.features.listening.application
 import jp.co.translacat.languagelearning.features.autopractice.application.AutoPracticePublication
 import jp.co.translacat.languagelearning.features.autopractice.application.autoPracticeReference
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningSetState
+import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningDuration
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.ZoneOffset
@@ -13,6 +16,7 @@ internal class ListeningGenerationService(
     private val work: ListeningUnitOfWork, private val settings: SettingsServiceOperations,
     private val publication: AutoPracticePublication? = null,
 ) {
+    /** 비어 있는 문항이나 음성 길이 검증에서 탈락한 문항만 같은 세트에 다시 준비한다. */
     suspend fun retryGeneration(userId: Long, setId: Long): ListeningSetState {
         val policy = settings.listeningPolicy()
         return work.write(userId) {
@@ -20,25 +24,41 @@ internal class ListeningGenerationService(
             requireOpen(set)
             if (hasActiveJob(userId, setId, "GENERATE")) return@write set
             if (set.status !in setOf("FAILED", "PARTIAL") || set.generationFailure == null) invalid()
-            val missing =
-                (1..set.targetItemCount).firstOrNull { index -> set.items.none { it.index == index } } ?: invalid()
+            val missing = (1..set.targetItemCount).firstOrNull { index -> set.items.none { it.index == index } }
+            val replacement = if (missing == null) set.items.firstOrNull { item ->
+                item.status == "NOT_EVALUABLE" && item.audioId == null &&
+                    item.errorCode in setOf("AUDIO_TOO_SHORT", "AUDIO_TOO_LONG")
+            } else null
+            val index = missing ?: replacement?.index ?: invalid()
+            if (replacement != null && set.items.size >= policy.hardItemLimit) invalid()
 
-            // 누락된 논리 문항만 기존 수동 상한 안에서 재개한다. 게시한 문항·답변은 건드리지 않는다.
+            // 재시도는 기존 문항별 수동 상한과 키를 사용한다. 같은 요청이 와도 게시한 문항은 유지한다.
             for (retry in 1..policy.manualRetryLimit) {
-                val key = "listening:set:$setId:generate:item:$missing:manual:$retry"
+                val key = "listening:set:$setId:generate:item:$index:manual:$retry"
                 if (jobForKey(userId, key) != null) continue
                 enqueue(
                     userId, setId, "GENERATE", key,
                     buildJsonObject {
-                        put("logicalItemIndex", missing)
+                        put("logicalItemIndex", index)
                         put("manualRetryAttempt", retry)
-                        put("replacementSequence", 0)
+                        put("replacementSequence", replacement?.let { it.replacementSequence + 1 } ?: 0)
+                        if (replacement != null) {
+                            put("replacementForItemId", replacement.id)
+                            put("durationCorrection", ListeningDuration.correctionPayload(
+                                replacement.content.getValue("sourceText"), replacement.audioDurationMs,
+                                checkNotNull(replacement.errorCode),
+                            ))
+                        }
                     },
                 )
+                val items = if (replacement == null) set.items else set.items.map { item ->
+                    if (item.id != replacement.id) item
+                    else item.copy(content = JsonObject(item.content + ("qualityCorrectionCount" to JsonPrimitive(1))))
+                }
                 return@write updateSet(
                     set.copy(
-                        status = if (set.items.isEmpty()) "GENERATING" else "PARTIAL",
-                        generationFailure = null, generationRetries = retry,
+                        status = if (items.isEmpty()) "GENERATING" else "PARTIAL",
+                        items = items, generationFailure = null, generationRetries = retry,
                     ),
                 )
             }

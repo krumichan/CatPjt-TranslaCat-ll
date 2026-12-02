@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.round
 
 internal data class ListeningDurationDemand(val minimum: Double, val maximum: Double) {
@@ -32,14 +33,39 @@ internal object ListeningDuration {
         return ListeningDurationDemand(minimum, maximum)
     }
 
+    /** 실패 코드와 실측만 전달한다. 예전에 실측을 저장하지 않은 문항은 실패 코드만 사용한다. */
+    fun correctionPayload(source: JsonElement, measuredMillis: Int?, failureCode: String) = buildJsonObject {
+        put("previousSourceText", source)
+        measuredMillis?.takeIf { it > 0 }?.let { put("previousMeasuredSeconds", it / 1000.0) }
+        put("previousDurationFailure", failureCode)
+        put("qualityCorrectionCount", 1)
+    }
+
+    /** 너무 짧았던 음성의 교체 후보는 기존 글자 수를 유지할 수 없다. */
     fun correctionFloor(request: JsonObject): Int? {
         val correction = request["durationCorrection"] as? JsonObject ?: return null
-        val previous = correction.getValue("previousMeasuredSeconds").jsonPrimitive.double
+        val previous = (correction["previousMeasuredSeconds"] as? JsonPrimitive)?.doubleOrNull
         val minimum = demand(request).minimum
-        if (previous <= 0 || previous >= minimum) return null
+        if (previous == null && correction["previousDurationFailure"]?.jsonPrimitive?.content != "AUDIO_TOO_SHORT") return null
+        if (previous != null && (previous <= 0 || previous >= minimum)) return null
         val source = correction.getValue("previousSourceText").jsonPrimitive.content.trim()
         val length = source.codePointCount(0, source.length)
-        return maxOf(length + 1, ceil(length * minimum / previous).toInt())
+        val ratio = previous?.let { minimum / it } ?: 1.2
+        return maxOf(length + 1, ceil(length * ratio).toInt())
+    }
+
+    /** 너무 길었던 교체 후보를 범위 중앙에 가깝게 계획하되 WAV 길이 기준은 그대로 적용한다. */
+    fun correctionCeiling(request: JsonObject): Int? {
+        val correction = request["durationCorrection"] as? JsonObject ?: return null
+        val previous = (correction["previousMeasuredSeconds"] as? JsonPrimitive)?.doubleOrNull
+        val demand = demand(request)
+        if (previous == null && correction["previousDurationFailure"]?.jsonPrimitive?.content != "AUDIO_TOO_LONG") return null
+        if (previous != null && previous <= demand.maximum) return null
+        val source = correction.getValue("previousSourceText").jsonPrimitive.content.trim()
+        val length = source.codePointCount(0, source.length)
+        val target = (demand.minimum + demand.maximum) / 2
+        val ratio = previous?.let { target / it } ?: 0.8
+        return floor(length * ratio).toInt().coerceAtLeast(1)
     }
 
     fun guidance(request: JsonObject): JsonObject {
@@ -57,6 +83,17 @@ internal object ListeningDuration {
                         put("direction", "EXPAND_MEANINGFUL_CONTENT")
                         put("minimumSourceCharacters", minimum)
                         put("basis", "previous measured NORMAL audio rate and unchanged minimum duration")
+                        put("notAudioAcceptance", true)
+                    },
+                )
+            }
+            correctionCeiling(request)?.let { maximum ->
+                put(
+                    "durationCorrectionPlanning",
+                    buildJsonObject {
+                        put("direction", "SHORTEN_WITHOUT_LOSING_REQUIRED_CONTENT")
+                        put("maximumSourceCharacters", maximum)
+                        put("basis", "shorter source target; final NORMAL audio remains the authority")
                         put("notAudioAcceptance", true)
                     },
                 )

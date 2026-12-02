@@ -43,11 +43,12 @@ internal class ListeningSessionService(
                 return@write synchronize(existing, set, policy)
             }
 
-            // 진행 중 세션은 만료 여부를 확인하고 새 공식 시도가 기존 세트 이력을 중복하지 않게 한다.
+            // 같은 언어·유형의 공식 세션만 충돌한다. 다른 유형의 진행과 답안은 보존한다.
             previous.filter { it.status == "IN_PROGRESS" }.forEach { active ->
-                // 다른 언어의 진행 상태는 보존하고 같은 언어쌍의 공식 세션만 새 시작과 충돌한다.
                 val source = set(userId, active.setId) ?: return@forEach
-                if (!pair.matches(source.originLanguage, source.learningLanguage)) return@forEach
+                if (source.learningMode != set.learningMode || !pair.matches(source.originLanguage, source.learningLanguage)) {
+                    return@forEach
+                }
                 if (expired(active, policy)) updateSession(
                     active.copy(status = "ABANDONED", lastActivityAt = nowUtc.toString()),
                 )
@@ -85,12 +86,14 @@ internal class ListeningSessionService(
         val pair = ConfiguredLanguagePair(origin, learning)
         return work.write(userId) {
             // 자동 재개만 현재 설정에 제한한다. 명시 session ID의 조회·재개는 원래 언어로 계속 허용한다.
-            val active = sessions(userId).firstOrNull {
-                it.status == "IN_PROGRESS" && set(userId, it.setId)?.let { source ->
-                    pair.matches(source.originLanguage, source.learningLanguage)
-                } == true
-            } ?: return@write null
-            synchronize(active, checkNotNull(set(userId, active.setId)), policy).takeIf { it.status == "IN_PROGRESS" }
+            val candidates = sessions(userId).filter { it.status == "IN_PROGRESS" }.sortedByDescending { it.lastActivityAt }
+            for (active in candidates) {
+                val source = set(userId, active.setId) ?: continue
+                if (!pair.matches(source.originLanguage, source.learningLanguage)) continue
+                val available = synchronize(active, source, policy)
+                if (available.status == "IN_PROGRESS") return@write available
+            }
+            null
         }
     }
 

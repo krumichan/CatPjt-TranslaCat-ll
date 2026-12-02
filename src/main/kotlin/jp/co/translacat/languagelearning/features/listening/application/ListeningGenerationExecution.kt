@@ -187,8 +187,10 @@ internal class ListeningGenerationExecution(
             ).text
         ) return null
         val trimmed = source.trim()
-        if (ListeningDuration.correctionFloor(request)
-                ?.let { trimmed.codePointCount(0, trimmed.length) < it } == true
+        // 교체 후보의 방향을 확인한 뒤에만 실제 음성 합성을 맡긴다.
+        val codePoints = trimmed.codePointCount(0, trimmed.length)
+        if (ListeningDuration.correctionFloor(request)?.let { codePoints < it } == true ||
+            ListeningDuration.correctionCeiling(request)?.let { codePoints > it } == true
         ) return null
         return JsonObject(
             item + mapOf(

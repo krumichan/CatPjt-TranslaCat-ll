@@ -237,6 +237,7 @@ internal class ListeningGenerationWorker(
                 ) < policy.hardItemLimit
                 val failed = latest.copy(
                     status = "NOT_EVALUABLE", errorCode = durationFailure,
+                    audioDurationMs = (seconds * 1000).roundToInt(),
                     content = if (canCorrect) JsonObject(
                         latest.content + ("qualityCorrectionCount" to JsonPrimitive(1)),
                     ) else latest.content,
@@ -251,11 +252,7 @@ internal class ListeningGenerationWorker(
                 )
                 if (canCorrect) enqueueReplacement(
                     current, failed,
-                    buildJsonObject {
-                        put("previousSourceText", latest.content.getValue("sourceText"))
-                        put("previousMeasuredSeconds", seconds)
-                        put("qualityCorrectionCount", 1)
-                    },
+                    ListeningDuration.correctionPayload(latest.content.getValue("sourceText"), failed.audioDurationMs, durationFailure),
                 )
                 return@write
             }

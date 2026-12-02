@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.listening.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.listening.application.ListeningGenerationService
 import jp.co.translacat.languagelearning.features.listening.application.ListeningSessionService
 import jp.co.translacat.languagelearning.features.listening.application.ListeningTransaction
 import jp.co.translacat.languagelearning.features.listening.domain.model.*
@@ -17,6 +18,8 @@ import jp.co.translacat.languagelearning.support.LocalScratchMysql
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.security.MessageDigest
 import java.time.Clock
 import java.time.Instant
@@ -29,7 +32,9 @@ class ListeningStateIntegrationTestLanguageScope {
     private val date = LocalDate.parse("2026-10-16")
     private val dictationTasks = listOf(ListeningTaskType.DICTATION, ListeningTaskType.INTERPRETATION)
 
-    private fun ListeningTransaction.readySet(language: String, learningDate: LocalDate = date): ListeningSetState {
+    private fun ListeningTransaction.readySet(
+        language: String, learningDate: LocalDate = date, mode: String = "DICTATION",
+    ): ListeningSetState {
         val setId = allocateId()
         val itemId = allocateId()
         val audioId = allocateId()
@@ -38,7 +43,7 @@ class ListeningStateIntegrationTestLanguageScope {
         insertAudio(ListeningAudioState(audioId, 904, itemId, 0, "audio/wav", checksum, bytes,
             nowUtc.plusDays(1), null))
         val value = ListeningSetState(
-            setId, 904, learningDate.toString(), "ko", language, "DICTATION", "MY_LEVEL", 1,
+            setId, 904, learningDate.toString(), "ko", language, mode, "MY_LEVEL", 1,
             buildJsonObject { put("originLanguage", "ko"); put("learningLanguage", language) }, status = "READY",
             items = listOf(ListeningItemState(itemId, 1, buildJsonObject {
                 put("sourceText", if (language == "en") "I will visit the park." else "公園に行きます。")
@@ -62,7 +67,7 @@ class ListeningStateIntegrationTestLanguageScope {
                 val repository = ExposedUserSettingsRepository { }
                 val created = repository.create(NewUserSettings(904, 5, 5, 1, nowUtc))
                 repository.save(created.copy(originLanguage = "ko", learningLanguage = "ja"))
-                listOf(readySet("ja"), readySet("en"), readySet("en", date.minusDays(1)))
+                listOf(readySet("ja"), readySet("en"), readySet("en", date.minusDays(1)), readySet("en", mode = "SUMMARY"))
             }
             val service = ListeningSessionService(work, settings)
             val japanese = service.create(904, sets[0].id, dictationTasks, "ja-session")
@@ -85,12 +90,55 @@ class ListeningStateIntegrationTestLanguageScope {
             assertEquals(japanese.setId, service.get(904, japanese.id).setId)
             assertEquals(japanese.id, service.resume(904, japanese.id).id)
             assertEquals(english.id, service.active(904)?.id)
+
+            // 준비된 핵심 정리는 같은 언어의 받아쓰기 진행을 바꾸지 않고 개별 시작·재개한다.
+            val summary = service.create(904, sets[3].id, listOf(ListeningTaskType.SUMMARY), "en-summary-session")
+            assertEquals(listOf(ListeningTaskType.SUMMARY), summary.selectedTaskTypes)
+            assertEquals(summary.id, service.resume(904, summary.id).id)
+            assertEquals("IN_PROGRESS", service.get(904, english.id).status)
+            assertEquals(summary.id, service.active(904)?.id)
             work.write(904) {
                 val repository = ExposedUserSettingsRepository { }
                 repository.save(checkNotNull(repository.findForUser(904)).copy(learningLanguage = "ja"))
             }
             assertEquals(japanese.id, service.active(904)?.id)
-            assertEquals(2, work.read { sessions(904).size })
+            assertEquals(3, work.read { sessions(904).size })
+        } }
+    }
+
+    /** 준비된 음성은 보존하고 길이 실패 문항만 한 번 예약한다. */
+    @Test
+    fun legacyDurationFailureRetriesOnlyItsLogicalItem() = LocalScratchMysql.use { db ->
+        DatabaseFactory(db.settings()).use { factory -> runBlocking {
+            val runner = JdbcTransactionRunner(factory.database, 4)
+            val work = ExposedListeningUnitOfWork(runner, clock)
+            val settings = DefaultSettingsServiceOperations(
+                ExposedSettingsUnitOfWork(runner, clock), ExposedSettingsReadQueries(runner),
+                GetAdminSettings(ExposedAdminSettingsUnitOfWork(runner)), clock,
+            )
+            val original = work.write(904) {
+                val ready = readySet("ja")
+                updateSet(ready.copy(
+                    status = "PARTIAL", targetItemCount = 2, generationFailure = "AUDIO_TOO_LONG",
+                    items = ready.items + ListeningItemState(
+                        allocateId(), 2, buildJsonObject { put("sourceText", "古い長文です。") },
+                        status = "NOT_EVALUABLE", replacementSequence = 1, errorCode = "AUDIO_TOO_LONG",
+                    ),
+                ))
+            }
+            val service = ListeningGenerationService(work, settings)
+
+            // 실행·검증: 레거시에는 실측 시간이 없어도 재준비를 예약하며 같은 버튼을 두 번 눌러도 한 건이다.
+            val first = service.retryGeneration(904, original.id)
+            assertEquals(first.revision, service.retryGeneration(904, original.id).revision)
+            val queued = work.read { recoverable(10).single() }
+            assertEquals(original.items.first(), first.items.first())
+            assertNull(first.generationFailure)
+            assertEquals("2", queued.payload.getValue("logicalItemIndex").jsonPrimitive.content)
+            assertEquals("2", queued.payload.getValue("replacementSequence").jsonPrimitive.content)
+            val correction = queued.payload.getValue("durationCorrection").jsonObject
+            assertEquals("AUDIO_TOO_LONG", correction.getValue("previousDurationFailure").jsonPrimitive.content)
+            assertFalse("previousMeasuredSeconds" in correction)
         } }
     }
 }

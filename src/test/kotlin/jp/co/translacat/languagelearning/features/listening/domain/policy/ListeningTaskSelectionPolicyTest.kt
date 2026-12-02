@@ -1,5 +1,9 @@
 package jp.co.translacat.languagelearning.features.listening.domain.policy
 
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningTaskType
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningTaskType.*
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
@@ -8,6 +12,20 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class ListeningTaskSelectionPolicyTest {
+    /** 길이를 초과한 음성은 실측 비율로 줄이며, 구버전 문항도 사유만으로 짧게 다시 만든다. */
+    @kotlin.test.Test
+    fun longAudioCorrectionPlansShorterSourceWithoutChangingTheAudioLimit() {
+        val source = JsonPrimitive("あ".repeat(100))
+        fun request(measured: Int?) = buildJsonObject {
+            put("setContext", buildJsonObject { put("difficulty", "CHALLENGE") })
+            put("durationCorrection", ListeningDuration.correctionPayload(source, measured, "AUDIO_TOO_LONG"))
+        }
+
+        kotlin.test.assertEquals(56, ListeningDuration.correctionCeiling(request(40_000)))
+        kotlin.test.assertEquals(80, ListeningDuration.correctionCeiling(request(null)))
+        kotlin.test.assertEquals(30.0, ListeningDuration.demand(request(40_000)).maximum)
+    }
+
     @Test
     fun `32개 모든 조합에서 BE의 8개 허용 집합만 통과한다`() {
         val expected = setOf(
