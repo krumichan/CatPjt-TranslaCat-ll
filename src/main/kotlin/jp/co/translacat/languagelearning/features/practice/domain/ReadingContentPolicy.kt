@@ -22,6 +22,15 @@ internal object ReadingContentPolicy {
         if (demand.getValue("crossParagraphDependencyRequired").jsonPrimitive.boolean &&
             Regex("\\r?\\n\\s*\\r?\\n").split(text).count { it.isNotBlank() } < 2
         ) invalid("Use at least two paragraphs when the passage requires cross-paragraph evidence.")
+
+        // 문맥 추론은 지문을 여기서 고정한다. 이후 슬롯 실패는 이 문자열과 문장 ID를 바꾸지 않는다.
+        if (request.mode == "CONTEXT_INFERENCE") {
+            if (body.keys != setOf("passageId", "passageText")) invalid("Return only passageId and passageText.")
+            val sentences = ReadingSemantics.evidence(id, text)
+            if (sentences.size < 2) invalid("Provide multiple sentences with distinct contextual cues.")
+            return ReadingPassage(id, text, emptyList(), sentences)
+        }
+
         val plans = (body["questionPlans"] as? JsonArray)
             ?.map { it as? JsonObject ?: invalid("Return one questionPlans object per planned question.") }
             ?: invalid("Return a questionPlans array.")
@@ -46,7 +55,7 @@ internal object ReadingContentPolicy {
             }
         }
 
-        // B1와 문맥 추론은 기존의 숨은 추론 계획 coverage와 실제 단서 결합까지 검사한다.
+        // B1은 기존의 숨은 추론 계획과 실제 단서 결합을 검사한다.
         if (request.mode == "COMPREHENSION" && request.complexityBand == 1) {
             val clue = body.string("inferenceClueQuote").trim()
             val inference = body.string("unstatedInference").trim()
@@ -55,24 +64,6 @@ internal object ReadingContentPolicy {
                 )
             ) invalid()
             language(request.learningLanguage, listOf(inference))
-        }
-        if (request.mode == "CONTEXT_INFERENCE") {
-            val inferences = (body["inferencePlans"] as? JsonArray)
-                ?.map { it as? JsonObject ?: invalid("Return an inferencePlans object for each planned question.") }
-                ?: invalid("Return an inferencePlans array.")
-            if (inferences.map { it.integer("questionOrder") } != slots.map { it.globalOrder }) {
-                invalid("Match the inferencePlans orders and count exactly to plannedQuestionSlots.")
-            }
-            val clues = mutableSetOf<String>()
-            val conclusions = mutableSetOf<String>()
-            inferences.forEach { item ->
-                val clue = item.string("clueQuote").trim()
-                val inference = item.string("unstatedInference").trim()
-                if (clue.isEmpty() || inference.isEmpty() || clue !in text || !clues.add(normalized(clue)) ||
-                    !conclusions.add(normalized(inference)) || normalized(inference) in normalized(text)
-                ) invalid("Each inference plan needs a different exact passage quote and a different unstated conclusion.")
-                passageLanguage(request.learningLanguage, inference)
-            }
         }
         return ReadingPassage(id, text, plans)
     }
@@ -106,7 +97,8 @@ internal object ReadingContentPolicy {
             ) invalid()
             language(request.learningLanguage, listOf(inference))
         }
-        val fields = raw.filterKeys { it !in setOf("inferenceClueQuote", "unstatedInference") }.toMutableMap()
+        val bound = if (request.mode == "CONTEXT_INFERENCE") ReadingInferenceWire.bindCandidate(raw, passage) else raw
+        val fields = bound.filterKeys { it !in setOf("inferenceClueQuote", "unstatedInference") }.toMutableMap()
         fields["difficulty"] = JsonPrimitive(slot.difficulty.name)
         fields["complexityBand"] = JsonPrimitive(slot.complexityBand)
         fields["skillTag"] = JsonPrimitive(slot.skillTag)

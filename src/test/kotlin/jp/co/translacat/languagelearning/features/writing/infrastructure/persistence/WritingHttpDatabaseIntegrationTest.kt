@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.support.withWritingReviewFixtures
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.client.request.*
@@ -83,7 +84,7 @@ class WritingHttpDatabaseIntegrationTest {
                     val ids = ArrayDeque(listOf("synthetic-candidate", "synthetic-regenerate-review"))
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                         regeneration = WritingRegenerationState(work),
                     )
                     testApplication {
@@ -361,7 +362,7 @@ class WritingHttpDatabaseIntegrationTest {
                 HttpModelExecution(url, "synthetic-local-model-key").use { model ->
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), candidateId = { "synthetic-candidate" },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { "synthetic-candidate" },
                     )
                     val recovery = WritingGenerationRecovery(state, worker)
 
@@ -407,7 +408,7 @@ class WritingHttpDatabaseIntegrationTest {
                         )
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { "synthetic-candidate" },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { "synthetic-candidate" },
                         )
 
                         // 실행: 실제 범용 HTTP의 일시적 실패 뒤 다음 기존 생성 시도를 사용한다.
@@ -469,7 +470,7 @@ class WritingHttpDatabaseIntegrationTest {
                         val revision = WritingItemRevision.of(original)
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), regeneration = WritingRegenerationState(work),
+                            WritingReviewExecution(model.withWritingReviewFixtures()), regeneration = WritingRegenerationState(work),
                         )
 
                         // 실행: 정상 형식의 Provider 거부를 받은 재생성은 교체를 실행하지 않는다.
@@ -544,7 +545,7 @@ class WritingHttpDatabaseIntegrationTest {
                         val ids = ArrayDeque(listOf("synthetic-regenerate-review"))
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                             regeneration = WritingRegenerationState(work),
                         )
 
@@ -599,7 +600,7 @@ class WritingHttpDatabaseIntegrationTest {
                         )
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                         )
 
                         // 실행: 일반 검증과 인접 band 재검증 뒤 기존 예산의 방향 생성으로 진행한다.
@@ -657,7 +658,7 @@ class WritingHttpDatabaseIntegrationTest {
                         )
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                             sourceRecovery = WritingSourceRecoveryExecution(model),
                         )
 
@@ -713,7 +714,7 @@ class WritingHttpDatabaseIntegrationTest {
                         )
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                             sourceRecovery = WritingSourceRecoveryExecution(model),
                         )
 
@@ -770,7 +771,7 @@ class WritingHttpDatabaseIntegrationTest {
                         )
                         val worker = WritingGenerationWorker(
                             state, work, WritingGenerationExecution(model),
-                            WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                            WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                             sourceRecovery = WritingSourceRecoveryExecution(model),
                         )
 
@@ -826,7 +827,7 @@ class WritingHttpDatabaseIntegrationTest {
                     val ids = ArrayDeque(listOf("synthetic-note", "synthetic-note-review"))
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                         note = WritingNoteLocalizationExecution(model),
                     )
                     val result = worker.process(610, set.id, request)
@@ -871,7 +872,7 @@ class WritingHttpDatabaseIntegrationTest {
                     val ids = ArrayDeque(listOf("synthetic-repair-original", "synthetic-repair-revised"))
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                     )
                     val result = worker.process(611, set.id, request)
                     assertEquals(null, result.failureCode)
@@ -912,7 +913,7 @@ class WritingHttpDatabaseIntegrationTest {
                     val ids = ArrayDeque(listOf("synthetic-repair-original", "synthetic-repaired-malformed"))
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), candidateId = { ids.removeFirst() },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), candidateId = { ids.removeFirst() },
                     )
                     val failed = worker.process(612, set.id, request)
                     assertEquals("VERIFIER_SCHEMA_INVALID", failed.failureCode)
@@ -946,7 +947,7 @@ class WritingHttpDatabaseIntegrationTest {
                 HttpModelExecution(url, "synthetic-local-model-key").use { model ->
                     val worker = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model), clock, candidateId = { "synthetic-candidate" },
+                        WritingReviewExecution(model.withWritingReviewFixtures()), clock, candidateId = { "synthetic-candidate" },
                     )
                     runBlocking {
                         val set = state.getOrCreate(

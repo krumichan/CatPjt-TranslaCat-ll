@@ -54,13 +54,15 @@ internal object ReadingSemantics {
             if (id.isNullOrBlank() || text.isNullOrBlank() || (passages[id] != null && passages[id] != text)) invalid()
             passages[id] = text
         }
-        val spans = passages.flatMap { (id, text) ->
-            Regex("[^。！？.!?\\r\\n]+[。！？.!?]?").findAll(text).map { it.value.trim() }.filter(String::isNotEmpty)
-                .mapIndexed { index, value -> ReadingEvidenceSpan("$id:s${index + 1}", id, value) }.toList()
-        }
+        val spans = passages.flatMap { (id, text) -> evidence(id, text) }
         if (spans.isEmpty()) invalid()
         return spans
     }
+
+    /** 고정된 지문으로부터 생성·검증이 공유하는 문장 ID를 부여한다. */
+    fun evidence(id: String, text: String): List<ReadingEvidenceSpan> =
+        Regex("[^。！？.!?\\r\\n]+[。！？.!?]?").findAll(text).map { it.value.trim() }.filter(String::isNotEmpty)
+            .mapIndexed { index, value -> ReadingEvidenceSpan("$id:s${index + 1}", id, value) }.toList()
 
     fun parse(raw: JsonElement, questions: List<PracticeQuestionContent>, mode: String): List<ReadingVerdict> {
         // schema 구조와 coverage 오류는 문항 품질 거부와 구분해서 처리한다.

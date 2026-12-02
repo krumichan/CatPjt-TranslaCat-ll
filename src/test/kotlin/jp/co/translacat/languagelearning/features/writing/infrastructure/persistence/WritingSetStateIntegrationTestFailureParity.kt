@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.support.withWritingReviewFixtures
 import jp.co.translacat.languagelearning.features.writing.application.*
 import jp.co.translacat.languagelearning.features.writing.domain.model.*
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
@@ -84,7 +85,7 @@ class WritingSetStateIntegrationTestFailureParity {
 
                     // 실행: 합성 Provider만 교체하고 실제 worker·독립 판정·MySQL 게시를 거친다.
                     val result = WritingGenerationWorker(
-                        state, work, WritingGenerationExecution(model), WritingReviewExecution(model),
+                        state, work, WritingGenerationExecution(model), WritingReviewExecution(model.withWritingReviewFixtures()),
                     ).process(userId, set.id, request)
 
                     // 검증: 둘째 시도 뒤 방향을 바꾸며, 끝까지 틀린 난이도는 저장하지 않는다.
@@ -249,7 +250,7 @@ class WritingSetStateIntegrationTestFailureParity {
                     // 실행: 모델 출력만 고정하고 실제 생성 worker·검증·상태 게시를 통과한다.
                     val result = WritingGenerationWorker(
                         state, work, WritingGenerationExecution(model),
-                        WritingReviewExecution(model),
+                        WritingReviewExecution(model.withWritingReviewFixtures()),
                     ).process(userId, set.id, request)
 
                     // 검증: 생성 거부와 필수 검증 실패의 호출 수·HTTP 코드·기존 오류 코드를 대조한다.

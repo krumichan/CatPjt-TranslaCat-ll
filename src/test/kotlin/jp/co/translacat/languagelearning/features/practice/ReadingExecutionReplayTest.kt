@@ -8,6 +8,7 @@ import jp.co.translacat.languagelearning.features.practice.domain.PracticeQuesti
 import jp.co.translacat.languagelearning.features.practice.domain.PracticeSet
 import jp.co.translacat.languagelearning.features.practice.domain.ReadingRequest
 import jp.co.translacat.languagelearning.features.practice.domain.ReadingPrompts
+import jp.co.translacat.languagelearning.features.practice.domain.ReadingSemantics
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionResult
 import kotlinx.coroutines.runBlocking
@@ -19,7 +20,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ReadingExecutionReplayTest {
-    /** 같은 지문의 실제 슬롯을 프롬프트 두 곳에 전달하는지 모든 자동 계획 수량에서 확인한다. */
+    /** 지문에 필요한 단서 수는 실제 배정에서 정하며 모델에 계획 객체를 요구하지 않는다. */
     @Test
     fun scheduledInferenceUsesOneSlotListForEachPassage() {
         // 준비: 다섯 문항까지 1번 지문과 2번 지문으로 나누는 기존 규칙을 사용한다.
@@ -31,9 +32,8 @@ class ReadingExecutionReplayTest {
             for (first in passages) {
                 val expected = (first..minOf(if (first == 1) 3 else 5, count)).toList()
                 val data = payload(ReadingPrompts.passage(request, first, emptyList())).jsonObject
-                val guidance = data.getValue("upcomingInferenceRequirement").jsonObject
-                assertEquals(expected, guidance.getValue("samePassageQuestionOrders").jsonArray.map { it.jsonPrimitive.int })
-                assertEquals(expected.size, guidance.getValue("distinctUnstatedJudgmentCount").jsonPrimitive.int)
+                assertNull(data["upcomingInferenceRequirement"])
+                assertEquals(expected.size, data.getValue("distinctUnstatedJudgmentCount").jsonPrimitive.int)
                 assertEquals(expected, data.getValue("plannedQuestionSlots").jsonArray.map {
                     it.jsonObject.getValue("globalOrder").jsonPrimitive.int
                 })
@@ -41,7 +41,7 @@ class ReadingExecutionReplayTest {
         }
     }
 
-    /** 예전 세 문항 응답은 거부하고 이후 두 문항이 검증·해설을 모두 통과하는지 확인한다. */
+    /** 잘못된 근거 ID와 약한 오답을 각각 해당 슬롯과 보기 단계에서만 복구한다. */
     @Test
     fun twoQuestionInferenceRepairsAnOversizedPassage() = runBlocking {
         // 준비: 기존 통과 fixture의 처음 두 문항과 검증 결과를 같은 두 슬롯으로 자른다.
@@ -53,11 +53,23 @@ class ReadingExecutionReplayTest {
                 request.getValue("previousQuestions").jsonArray.isEmpty()
         }
         val outputs = fixture.getValue("calls").jsonArray.map { it.jsonObject.getValue("output").jsonObject }
-        val oversized = limitedArray(outputs[0], "questionPlans")
-        val valid = limitedArray(oversized, "inferencePlans")
+        val passage = fixedPassage(outputs.first())
+        val questions = fixedCandidates(outputs[1], passage).getValue("questions").jsonArray
+        val badId = JsonObject(questions[1].jsonObject + ("evidenceSentenceIds" to JsonArray(listOf(JsonPrimitive("p9:s1")))))
+        val verdicts = outputs[3].getValue("verdicts").jsonArray.take(2)
+        val weak = JsonObject(verdicts.first().jsonObject + ("distractorsPlausible" to JsonPrimitive(false)))
+        val original = questions.first().jsonObject
+        val correct = original.getValue("correctAnswer").jsonArray.single()
+        val wrong = original.getValue("options").jsonArray.filter { it.jsonObject["key"] != correct }
+        val repair = buildJsonObject {
+            put("wrongOptions", JsonArray(wrong.mapIndexed { index, option ->
+                JsonObject(option.jsonObject + ("text" to JsonPrimitive("A different wrong choice ${index + 1}.")))
+            }))
+        }
         val responses = listOf(
-            oversized, valid, outputs[1],
-            limitedArray(outputs[3], "verdicts"), limitedArray(outputs[4], "explanations"),
+            passage, wrap("questions", listOf(original, badId)), wrap("verdicts", listOf(weak)),
+            repair, wrap("questions", listOf(questions[1])), wrap("verdicts", verdicts),
+            limitedArray(outputs[4], "explanations"),
         )
         val request = scheduledInference(2)
         val set = PracticeSet(
@@ -67,30 +79,28 @@ class ReadingExecutionReplayTest {
         )
         var index = 0
         val provider = ModelExecutionPort { command ->
-            if (index < 2) {
+            if (index in setOf(1, 4)) {
                 val data = payload(command.messages.single().content).jsonObject
-                val fields = checkNotNull(command.responseSchema).getValue("properties").jsonObject
-                for ((name, orderField) in listOf("questionPlans" to "globalOrder", "inferencePlans" to "questionOrder")) {
-                    val field = fields.getValue(name).jsonObject
-                    assertEquals(2, field.getValue("minItems").jsonPrimitive.int)
-                    assertEquals(2, field.getValue("maxItems").jsonPrimitive.int)
-                    val order = field.getValue("items").jsonObject.getValue("properties").jsonObject
-                        .getValue(orderField).jsonObject
-                    assertEquals(listOf(1, 2), order.getValue("enum").jsonArray.map { it.jsonPrimitive.int })
-                }
-                if (index == 0) assertNull(data["passageRetryFeedback"])
-                else assertEquals(
-                    "Match the inferencePlans orders and count exactly to plannedQuestionSlots.",
-                    data.getValue("passageRetryFeedback").jsonPrimitive.content,
+                assertEquals(passage, data["fixedPassage"])
+                assertEquals(
+                    if (index == 1) listOf(1, 2) else listOf(2),
+                    data.getValue("candidateSlots").jsonArray.map { it.jsonObject.getValue("order").jsonPrimitive.int },
                 )
             }
+            if (index == 3) assertEquals("practice_repair", command.schemaName)
             ModelExecutionResult(responses[index++], 0, 0, "synthetic", "scheduled-reading")
         }
 
-        // 실행·검증: 복구에 지문 호출 한 번만 추가되며 검증된 두 문항만 반환한다.
+        // 실행·검증: 지문, 질문과 정답을 보존하며 잘못된 오답과 두 번째 슬롯만 교체한다.
         val result = ReadingGenerationExecution(provider).generate(PracticeGenerationClaim(set, "case", 1, emptyList()))
         assertEquals(responses.size, index)
         assertEquals(listOf(1, 2), result.questions.map { it.order })
+        assertEquals(original.getValue("prompt").jsonPrimitive.content, result.questions.first().prompt)
+        assertEquals(correct.jsonPrimitive.content, result.questions.first().correctAnswer.single())
+        assertEquals(passage.getValue("passageText").jsonPrimitive.content, result.questions.first().passageText)
+        assertEquals("A different wrong choice 1.", result.questions.first().options.first {
+            it.key != correct.jsonPrimitive.content
+        }.text)
     }
 
     /** 자동 플랜은 기존 세트의 첫 두 난이도 슬롯을 그대로 재생할 수 있다. */
@@ -102,6 +112,25 @@ class ReadingExecutionReplayTest {
     /** 합성 재생에서 같은 지문의 앞 두 슬롯에 해당하는 행만 이용한다. */
     private fun limitedArray(value: JsonObject, field: String): JsonObject =
         JsonObject(value + (field to JsonArray(value.getValue(field).jsonArray.take(2))))
+
+    private fun wrap(field: String, items: List<JsonElement>) = JsonObject(mapOf(field to JsonArray(items)))
+
+    private fun fixedPassage(raw: JsonObject) = JsonObject(raw.filterKeys { it in setOf("passageId", "passageText") })
+
+    /** 원본 fixture의 근거 문장을 새 전송 계약의 서버 ID로 연결한다. */
+    private fun fixedCandidates(raw: JsonObject, passage: JsonObject): JsonObject {
+        val spans = ReadingSemantics.evidence(
+            passage.getValue("passageId").jsonPrimitive.content, passage.getValue("passageText").jsonPrimitive.content,
+        )
+        val fields = setOf("order", "prompt", "options", "correctAnswer", "explanationLearning", "vocabularyCandidates")
+        return wrap("questions", raw.getValue("questions").jsonArray.map {
+            val question = it.jsonObject
+            val text = question.getValue("evidenceText").jsonPrimitive.content
+            val id = spans.single { span -> span.text == text }.id
+            JsonObject(question.filterKeys { key -> key in fields } +
+                ("evidenceSentenceIds" to JsonArray(listOf(JsonPrimitive(id)))))
+        })
+    }
 
     @Test
     fun `원본 Python의 실제 업무 경로와 prompt schema 결과 호출 수를 대조한다`() = runBlocking {
@@ -130,12 +159,36 @@ class ReadingExecutionReplayTest {
                 val expected = calls[index++]
                 assertEquals(expected.getValue("tier").jsonPrimitive.content, command.tier.name)
                 assertEquals(expected.getValue("maxOutputTokens").jsonPrimitive.int, command.maxOutputTokens)
-                assertEquals<JsonElement?>(expected.getValue("schema"), command.responseSchema)
                 val expectedPrompt = expected.getValue("prompt").jsonPrimitive.content
                 val actualPrompt = command.messages.single().content
-                assertEquals(prefix(expectedPrompt), prefix(actualPrompt))
-                assertEquals(payload(expectedPrompt), payload(actualPrompt))
-                ModelExecutionResult(expected.getValue("output"), 0, 0, "synthetic", "synthetic")
+                val raw = expected.getValue("output").jsonObject
+                val context = request.mode == "CONTEXT_INFERENCE"
+                // 문맥 추론의 바뀐 전송 경로도 결과와 기존 후속 검증은 그대로 대조한다.
+                val output = when {
+                    context && "passageText" in raw -> fixedPassage(raw).also {
+                        val fields = checkNotNull(command.responseSchema).getValue("properties").jsonObject
+                        assertEquals(setOf("passageId", "passageText"), fields.keys)
+                    }
+                    context && "questions" in raw -> {
+                        val data = payload(actualPrompt).jsonObject
+                        val passage = fixedPassage(calls.first().getValue("output").jsonObject)
+                        assertEquals(passage, data["fixedPassage"])
+                        assertEquals(
+                            payload(expectedPrompt).jsonObject.getValue("candidateSlots").jsonArray.map {
+                                it.jsonObject["order"]
+                            },
+                            data.getValue("candidateSlots").jsonArray.map { it.jsonObject["order"] },
+                        )
+                        fixedCandidates(raw, passage)
+                    }
+                    else -> {
+                        assertEquals<JsonElement?>(expected.getValue("schema"), command.responseSchema)
+                        assertEquals(prefix(expectedPrompt), prefix(actualPrompt))
+                        assertEquals(payload(expectedPrompt), payload(actualPrompt))
+                        raw
+                    }
+                }
+                ModelExecutionResult(output, 0, 0, "synthetic", "synthetic")
             }
             val set = PracticeSet(
                 1, 101, LocalDate.parse("2026-09-26"), PracticeDomain.READING,

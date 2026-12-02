@@ -18,7 +18,12 @@ internal data class ReadingRequest(
     val autoPracticeJobId: Long? = null,
 )
 
-internal data class ReadingPassage(val id: String, val text: String, val plans: List<JsonObject>)
+internal data class ReadingPassage(
+    val id: String,
+    val text: String,
+    val plans: List<JsonObject>,
+    val sentences: List<ReadingEvidenceSpan> = emptyList(),
+)
 
 internal object ReadingPrompts {
     private val json = Json { encodeDefaults = true }
@@ -37,15 +42,11 @@ internal object ReadingPrompts {
         val payload = template.getValue("payload").jsonObject.toMutableMap()
         val passageSlots = slots(request, firstOrder)
 
-        // 자동 플랜에서 지문당 문항 수가 달라지면 추론 단서의 번호와 개수도 같은 배정을 따른다.
-        val inferenceRequirement = payload["upcomingInferenceRequirement"] as? JsonObject
-        if (request.mode == "CONTEXT_INFERENCE" && request.scheduledDifficulties != null && inferenceRequirement != null) {
-            payload["upcomingInferenceRequirement"] = JsonObject(
-                inferenceRequirement + mapOf(
-                    "samePassageQuestionOrders" to JsonArray(passageSlots.map { JsonPrimitive(it.globalOrder) }),
-                    "distinctUnstatedJudgmentCount" to JsonPrimitive(passageSlots.size),
-                ),
-            )
+        // 문맥 추론은 문항 계획을 모델에 함께 요청하지 않는다. 필요한 단서 수는 배정으로부터 확정한다.
+        if (request.mode == "CONTEXT_INFERENCE") {
+            payload.remove("questionPlanContract")
+            payload.remove("upcomingInferenceRequirement")
+            payload["distinctUnstatedJudgmentCount"] = JsonPrimitive(passageSlots.size)
         }
         retryFeedback?.let { payload["passageRetryFeedback"] = JsonPrimitive(it) }
 
@@ -91,6 +92,7 @@ internal object ReadingPrompts {
         }\n</practice-data>"
     }
 
+    /** 실패한 슬롯만 전달하고, 문맥 추론은 지문과 근거 ID를 한 번만 제공한다. */
     fun candidates(
         request: ReadingRequest, firstOrder: Int, passage: ReadingPassage, selected: List<ReadingSlot>,
         previous: List<PracticeQuestionContent>, feedback: Map<Int, String>,
@@ -106,6 +108,18 @@ internal object ReadingPrompts {
             put("weakSignals", strings(request.weakSignals))
             put("recentMistakes", strings(request.recentMistakes))
             put("generationDate", request.generationDate)
+            if (request.mode == "CONTEXT_INFERENCE") {
+                put("fixedPassage", buildJsonObject {
+                    put("passageId", passage.id)
+                    put("passageText", passage.text)
+                })
+                put("readingEvidenceSpans", JsonArray(passage.sentences.map { span ->
+                    buildJsonObject {
+                        put("id", span.id)
+                        put("text", span.text)
+                    }
+                }))
+            }
             put(
                 "candidateSlots",
                 JsonArray(
@@ -115,22 +129,19 @@ internal object ReadingPrompts {
                             put("difficulty", slot.difficulty.name)
                             put("complexityBand", slot.complexityBand)
                             put("skillTag", slot.skillTag)
-                            put("passageId", passage.id)
-                            put("passageText", passage.text)
                             put("reviewTarget", false)
                             put(
                                 "difficultyRecipe",
                                 ReadingAssets.questionRecipe(request.mode, slot.complexityBand, slot.skillTag),
                             )
-                            put(
-                                "currentQuestionPlan",
-                                passage.plans.single {
-                                    it.getValue(
-                                        "globalOrder",
-                                    ).jsonPrimitive.int == slot.globalOrder
-                                },
-                            )
-                            put("samePassageQuestionPlans", JsonArray(passage.plans))
+                            if (request.mode != "CONTEXT_INFERENCE") {
+                                put("passageId", passage.id)
+                                put("passageText", passage.text)
+                                put("currentQuestionPlan", passage.plans.single {
+                                    it.getValue("globalOrder").jsonPrimitive.int == slot.globalOrder
+                                })
+                                put("samePassageQuestionPlans", JsonArray(passage.plans))
+                            }
                             if (request.mode in setOf("STRUCTURE", "CONTEXT_INFERENCE")) {
                                 put(
                                     "samePassageTaskPosition",

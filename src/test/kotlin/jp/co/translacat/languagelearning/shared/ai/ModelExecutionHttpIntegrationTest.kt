@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.shared.ai
 
+import jp.co.translacat.languagelearning.support.withWritingReviewFixtures
 import jp.co.translacat.languagelearning.features.writing.application.WritingEvaluationExecution
 import jp.co.translacat.languagelearning.features.writing.application.WritingGenerationExecution
 import jp.co.translacat.languagelearning.features.writing.application.WritingNoteLocalizationExecution
@@ -73,7 +74,7 @@ class ModelExecutionHttpIntegrationTest {
             }
             assertEquals(emptyMap(), repairedBatch.rejections)
             assertEquals(revised, repairedBatch.drafts.single())
-            val execution = WritingReviewExecution(client)
+            val execution = WritingReviewExecution(client.withWritingReviewFixtures())
             val accepted = runBlocking {
                 execution.assess(
                     request, repairedBatch.drafts.single(), "synthetic-repaired", Instant.now().plusSeconds(15), plan,
@@ -126,7 +127,7 @@ class ModelExecutionHttpIntegrationTest {
         // 실행: 실제 HTTP와 typed parser를 거치며, 구 fixture의 양성 판정을 재사용하지 않는다.
         HttpModelExecution(url, "synthetic-local-model-key").use { client ->
             val result = runBlocking {
-                WritingReviewExecution(client).assess(
+                WritingReviewExecution(client.withWritingReviewFixtures()).assess(
                     request, revised, "synthetic-repaired", Instant.now().plusSeconds(15), plan,
                 )
             }
@@ -194,7 +195,7 @@ class ModelExecutionHttpIntegrationTest {
         val request = baseline.getValue("request").jsonObject
         val draft = WritingCandidatePolicy.parse(baseline.getValue("draft").jsonObject)
         HttpModelExecution(url, "synthetic-local-model-key").use { client ->
-            val execution = WritingReviewExecution(client)
+            val execution = WritingReviewExecution(client.withWritingReviewFixtures())
             val success = runBlocking {
                 execution.assess(
                     request, draft, "synthetic-candidate", Instant.now().plusSeconds(15),

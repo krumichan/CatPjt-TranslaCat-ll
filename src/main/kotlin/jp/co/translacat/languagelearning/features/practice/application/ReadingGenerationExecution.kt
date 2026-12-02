@@ -39,6 +39,7 @@ internal class ReadingGenerationExecution(
         private var calls = 0
         private var lastFailure: RuntimeException? = null
         private val slots = ReadingPrompts.slots(request, claim.firstOrder)
+        private val fixedInference = request.mode == "CONTEXT_INFERENCE"
 
         /** 지문 후보에 배정 수를 반영하고 같은 검증 오류에는 다음 호출에서 고칠 항목을 알려준다. */
         suspend fun passage(): ReadingPassage {
@@ -47,8 +48,9 @@ internal class ReadingGenerationExecution(
                 request.mode == "CONTEXT_INFERENCE" -> "passage-context"
                 else -> "passage-default"
             }
-            val schema = passageSchema(schemaName)
-            val scheduledInference = schemaName == "passage-context" && request.scheduledDifficulties != null
+            val schema = if (fixedInference) {
+                ReadingInferenceWire.passageSchema(if (claim.firstOrder == 1) "p1" else "p2")
+            } else ReadingAssets.schema(schemaName)
             var retryFeedback: String? = null
 
             // 기존 세 번의 상한을 유지하며 검증에서 탈락한 경우에만 구체적 수정 사유를 전달한다.
@@ -61,43 +63,21 @@ internal class ReadingGenerationExecution(
                     )
                     ReadingContentPolicy.passage(request, claim.firstOrder, raw)
                 }?.let { return it }
-                if (scheduledInference) {
+                if (fixedInference) {
                     val failure = lastFailure as? PracticeFailure
                     if (failure != null) {
-                        retryFeedback = failure.policyReason ?: "Return all required passage and plan fields in the requested schema."
+                        retryFeedback = failure.policyReason ?: "Return the assigned passageId and a valid passageText."
                     }
                 }
             }
-            if (scheduledInference) org.slf4j.LoggerFactory.getLogger(ReadingGenerationExecution::class.java).warn(
-                "Scheduled reading passage failed. mode={} slots={} check={}",
+            if (fixedInference) org.slf4j.LoggerFactory.getLogger(ReadingGenerationExecution::class.java).warn(
+                "Context inference passage failed. mode={} slots={} check={}",
                 request.mode, slots.size, retryFeedback ?: "MODEL_EXECUTION",
             )
             exhausted("READING_PASSAGE_EXHAUSTED")
         }
 
-        /** 자동 문맥 추론에 한해 두 배열의 길이와 응답 문항 번호를 지문의 실제 슬롯으로 제한한다. */
-        private fun passageSchema(schemaName: String): JsonObject {
-            val schema = ReadingAssets.schema(schemaName)
-            if (schemaName != "passage-context" || request.scheduledDifficulties == null) return schema
-            val fields = schema.getValue("properties").jsonObject.toMutableMap()
-            val orders = JsonArray(slots.map { JsonPrimitive(it.globalOrder) })
-            for ((name, orderField) in listOf("inferencePlans" to "questionOrder", "questionPlans" to "globalOrder")) {
-                val array = fields.getValue(name).jsonObject
-                val items = array.getValue("items").jsonObject
-                val properties = items.getValue("properties").jsonObject
-                val order = JsonObject(properties.getValue(orderField).jsonObject + ("enum" to orders))
-                val boundedFields = JsonObject(properties + (orderField to order))
-                fields[name] = JsonObject(
-                    array + mapOf(
-                        "minItems" to JsonPrimitive(slots.size),
-                        "maxItems" to JsonPrimitive(slots.size),
-                        "items" to JsonObject(items + ("properties" to boundedFields)),
-                    ),
-                )
-            }
-            return JsonObject(schema + ("properties" to JsonObject(fields)))
-        }
-
+        /** 검증된 문항은 유지하고 지문은 고정한 채 거부된 슬롯이나 오답만 다시 생성한다. */
         suspend fun questions(passage: ReadingPassage): List<PracticeQuestionContent> {
             val accepted = sortedMapOf<Int, PracticeQuestionContent>()
             val verified = mutableSetOf<Int>()
@@ -117,15 +97,18 @@ internal class ReadingGenerationExecution(
                         generationAttempts[it.globalOrder] = generationAttempts.getValue(it.globalOrder) + 1
                     }
                     val response = attempt {
-                        val schema =
+                        val schemaName =
                             if (request.mode == "COMPREHENSION" && request.complexityBand == 1) "candidate-b1" else "candidate"
+                        val schema = if (fixedInference) ReadingInferenceWire.candidateSchema(
+                            batch.map { it.globalOrder - claim.firstOrder + 1 }, passage.sentences,
+                        ) else ReadingAssets.schema(schemaName)
                         call(
-                            "generation", schema,
+                            "generation", schemaName,
                             ReadingPrompts.candidates(
                                 request, claim.firstOrder, passage, batch,
                                 claim.previous + accepted.values, feedback,
                             ),
-                            generationTier,
+                            generationTier, schema,
                         ).jsonObject.getValue("questions").jsonArray
                     }
                     batch.forEach { slot ->
@@ -277,10 +260,15 @@ internal class ReadingGenerationExecution(
                 )
             ) 2048 else 4096
             calls++
+            val instructions = ReadingAssets.system(stage) + when {
+                fixedInference && stage == "passage" -> "\n" + ReadingInferenceWire.passageInstruction
+                fixedInference && stage == "generation" -> "\n" + ReadingInferenceWire.questionInstruction
+                else -> ""
+            }
             return model.execute(
                 ModelExecutionCommand(
                     traceId = "practice-${claim.set.id}-${claim.firstOrder}-$calls",
-                    instructions = ReadingAssets.system(stage),
+                    instructions = instructions,
                     messages = listOf(ModelMessage("user", prompt)), tier = tier, maxOutputTokens = maxTokens,
                     deadlineUtc = callDeadline, responseSchema = schema,
                     schemaName = "practice_$schemaName".replace('-', '_'),

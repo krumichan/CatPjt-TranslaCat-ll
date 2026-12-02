@@ -1,7 +1,9 @@
 package jp.co.translacat.languagelearning.features.writing.application
 
+import jp.co.translacat.languagelearning.support.withWritingReviewFixtures
 import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingCandidatePolicy
 import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingSourceRecovery
+import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingReviewProtocolException
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionResult
@@ -39,7 +41,7 @@ class WritingReviewExecutionRetryTest {
             calls++
             ModelExecutionResult(if (calls == 1) invalid else valid, 7, 2, "synthetic", "synthetic")
         }
-        val execution = WritingReviewExecution(model)
+        val execution = WritingReviewExecution(model.withWritingReviewFixtures())
         val request = golden.getValue("request").jsonObject
         val draft = WritingCandidatePolicy.parse(golden.getValue("localized").jsonObject)
         val evidence = WritingSourceRecovery.Evidence(
@@ -63,6 +65,45 @@ class WritingReviewExecutionRetryTest {
             seen,
         )
         assertEquals("PASS", result.review.sourcePreservation?.status)
+    }
+
+    @Test
+    fun `번역 검증은 중복 목록과 알 수 없는 근거 키를 승인하지 않는다`() = runBlocking {
+        // 준비: 실제 번역 검증 스키마에서 O1은 값 하나만 가진다.
+        val request = golden.getValue("request").jsonObject
+        val draft = WritingCandidatePolicy.parse(golden.getValue("localized").jsonObject)
+        val valid = golden.getValue("reviewOutput").jsonObject
+        val selections = listOf(
+            JsonArray(listOf(JsonPrimitive("O1"), JsonPrimitive("O1"))),
+            buildJsonObject { put("O1", true); put("N1", false) },
+            buildJsonObject { put("O1", "true") },
+        )
+        val schemaChecks = mutableListOf<JsonElement>()
+        for (selection in selections) {
+            val execution = WritingReviewExecution(ModelExecutionPort { command ->
+                val schema = checkNotNull(command.responseSchema).getValue("properties").jsonObject
+                    .getValue("difficultyEvidenceSegmentIds")
+                schemaChecks += schema
+                ModelExecutionResult(
+                    JsonObject(valid + ("difficultyEvidenceSegmentIds" to selection)), 7, 2, "synthetic", "synthetic",
+                )
+            })
+            val source = WritingSourceRecovery.Evidence(
+                golden.getValue("draft").jsonObject.getValue("originText").jsonPrimitive.content,
+                golden.getValue("itemHash").jsonPrimitive.content,
+            )
+
+            // 실행·검증: 기존 두 번 한도 안에서 구조가 잘못된 응답은 항상 거부한다.
+            assertEquals("EVIDENCE_SELECTION_INVALID", assertFailsWith<WritingReviewProtocolException> {
+                execution.assess(request, draft, "bad-evidence", Instant.now().plusSeconds(30), sourceRecovery = source)
+            }.code)
+        }
+        assertEquals(6, schemaChecks.size)
+        for (schema in schemaChecks.map { it.jsonObject }) {
+            assertEquals(JsonPrimitive("object"), schema["type"])
+            assertEquals(JsonArray(listOf(JsonPrimitive("O1"))), schema["required"])
+            assertEquals(JsonPrimitive(false), schema["additionalProperties"])
+        }
     }
 
     @Test

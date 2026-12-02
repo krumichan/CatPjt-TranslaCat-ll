@@ -30,10 +30,7 @@ Mode guidance:
   specific argument function that integrates multiple paragraphs and leaves other functions
   to later slots. Do not satisfy B5 through a single-paragraph factual lookup.
 - CONTEXT_INFERENCE: a coherent text with enough contextual cues for reference resolution, implied meaning,
-  writer intent/attitude, logical relations and next-development inference. Supply an
-  inferencePlans entry for each upcoming question order, with a different exact
-  clueQuote from passageText and an unstatedInference that is not written there.
-  Do not explicitly explain each answer in the passage with a "because" clause.
-  The plans are internal passage-generation evidence, not learner-visible content.
+  writer intent/attitude, logical relations and next-development inference. Include distinct cue combinations
+  for the server's requested number of judgments. Keep those conclusions unstated in the passage.
 
 Do not include questions, answers, translations, vocabulary lists, or commentary. Return only the schema fields.
