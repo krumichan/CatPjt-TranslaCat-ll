@@ -115,9 +115,10 @@ class GrowthPersistenceIntegrationTestLanguageScope {
         // 준비: 이전 schema에 실제 완료 원본과 귀속 불명 숙련도를 넣는다.
         LocalScratchMysql.use { db ->
             val settings = db.settings()
-            Flyway.configure().dataSource(settings.jdbcUrl, settings.username, settings.password)
+            val migrations = Flyway.configure().dataSource(settings.jdbcUrl, settings.username, settings.password)
                 .locations("classpath:db/migration").schemas(db.name).defaultSchema(db.name)
-                .createSchemas(false).cleanDisabled(true).target("038").load().migrate()
+                .createSchemas(false).cleanDisabled(true)
+            migrations.target("038").load().migrate()
             sql(db, "INSERT INTO language_learning_learner VALUES(123,'ACTIVE',1,'2026-10-16 01:00:00','2026-10-16 01:00:00')")
             val completion = "d0e049ee-5a52-41e3-a4eb-988f821cc2e1"
             sql(db, """
@@ -150,10 +151,10 @@ class GrowthPersistenceIntegrationTestLanguageScope {
                  '{"originLanguage":"KO","learningLanguage":"JA"}',0,
                  '2026-10-16 01:00:00','2026-10-16 01:00:00')
             """.trimIndent())
+            // 실행: 이 검사가 맡는 V039만 적용한 뒤 현재 버전의 후속 이행과 재시작을 검증한다.
+            assertEquals(1, migrations.target("039").load().migrate().migrationsExecuted)
             DatabaseFactory(settings).use { factory ->
                 val work = ExposedGrowthUnitOfWork(JdbcTransactionRunner(factory.database, 4))
-                // 실행: 새 migration은 별도 버전으로 적용하고 이전 checksum은 Flyway가 검증한다.
-                assertEquals(1, factory.migrationReport.migrationsExecuted)
                 runBlocking {
                     work.read {
                         assertEquals(85.0, records.scoped("ko", "ja").profile(123)!!.baseLevelScore)
