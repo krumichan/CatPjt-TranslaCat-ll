@@ -182,7 +182,8 @@ internal class WritingGenerationWorker(
             var sourceRecoveryUsed = false
             var sourceRecoveryMode = false
             var sourceExhausted = false
-            val difficultyControl = WritingDifficultyRecovery(targetBand)
+            val useRemainingDifficultyRounds = set.writingType == WritingType.TRANSLATION
+            val difficultyControl = WritingDifficultyRecovery(targetBand, useRemainingDifficultyRounds)
             var slotPublished = false
             var failureStage = "GENERATION"
             suspend fun publish(item: NewWritingItem): Boolean {
@@ -504,9 +505,10 @@ internal class WritingGenerationWorker(
                             }
                         }
                     }
-                    // 최종 검증의 확정 불일치 두 건만 남은 생성 시도 한 차례로 수렴시킨다.
-                    if (difficultyControl.selectAfterRound(attempt, attemptLimit))
+                    // 번역은 확정 불일치가 이어져도 슬롯당 네 번의 기존 한도 안에서 새 검증 방향을 반영한다.
+                    if (difficultyControl.selectAfterRound(attempt, attemptLimit) && !useRemainingDifficultyRounds) {
                         attemptLimit = minOf(attemptLimit, attempt + 1)
+                    }
                     if (slotPublished || fallback == null && state.find(
                             userId, setId,
                         )?.generationToken != claim.token

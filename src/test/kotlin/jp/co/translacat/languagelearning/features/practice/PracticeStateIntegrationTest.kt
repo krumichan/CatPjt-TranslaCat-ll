@@ -9,6 +9,7 @@ import jp.co.translacat.languagelearning.support.LocalScratchMysql
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import java.time.*
 import kotlin.test.*
 
@@ -115,11 +116,25 @@ class PracticeStateIntegrationTest {
         }
     }
 
+    /** 실제 게시·재시도가 읽는 요청 형식으로 기존 읽기 세트를 준비한다. */
     private suspend fun seed(work: PracticeUnitOfWork, userId: Long) = work.write(userId) {
+        val date = LocalDate.parse("2026-09-26")
+        val request = ReadingRequest(
+            requestId = "reading-state-$userId",
+            mode = "COMPREHENSION",
+            originLanguage = "ko",
+            learningLanguage = "en",
+            complexityBand = 3,
+            selectedKeywords = emptyList(),
+            weakSignals = emptyList(),
+            recentMistakes = emptyList(),
+            generationDate = date.toString(),
+        )
         records.save(
             PracticeSet(
-                0, userId, LocalDate.parse("2026-09-26"), PracticeDomain.READING,
-                "COMPREHENSION", 3, 5, "{}", startedAt = nowUtc,
+                0, userId, date, PracticeDomain.READING,
+                request.mode, request.complexityBand, 5, Json.encodeToString(ReadingRequest.serializer(), request),
+                startedAt = nowUtc,
             ),
         )
     }

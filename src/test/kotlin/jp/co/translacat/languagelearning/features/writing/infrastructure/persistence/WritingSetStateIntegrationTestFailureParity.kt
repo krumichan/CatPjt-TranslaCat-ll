@@ -14,6 +14,90 @@ import java.time.LocalDate
 import kotlin.test.*
 
 class WritingSetStateIntegrationTestFailureParity {
+    /** 번역 난이도 보정이 빗나가도 네 번 이내에서 새 방향을 반영하고 검증된 문항만 게시한다. */
+    @Test
+    fun translationCanRecoverAfterTheFirstDirectionalAttemptMisses() = LocalScratchMysql.use { db ->
+        // 준비: 기존 검증 계약에 맞는 번역 후보와 독립 검증 서식을 사용한다.
+        val fixture = Json.parseToJsonElement(checkNotNull(
+            javaClass.getResourceAsStream("/contracts/writing-failure-python-golden.json"),
+        ).bufferedReader().use { it.readText() }).jsonObject
+        val draft = fixture.getValue("draft").jsonObject
+        val template = Json.parseToJsonElement(checkNotNull(
+            javaClass.getResourceAsStream("/contracts/writing-acceptance-python-golden.json"),
+        ).bufferedReader().use { it.readText() }).jsonObject.getValue("cases").jsonArray.first().jsonObject
+            .getValue("review").jsonObject
+        val texts = listOf(
+            "약속 시간이 앞당겨지면 지하철을 타기 전에 친구에게 알려 주세요.",
+            "기차가 오후에 도착하면 다음 날 아침으로 회의 시간을 바꿀게요.",
+            "비가 올 경우 예약한 체험을 미루기 전에 강사에게 연락해 주세요.",
+            "병원 접수가 일찍 끝난다면 약속을 다음 주로 옮기는 게 좋겠어요.",
+            "수업이 끝나는 시간이 바뀌면 오늘 저녁까지 안내문을 수정해 주세요.",
+            "새 일정을 정하기 전에 가족이 모두 참석할 수 있는 날을 확인할게요.",
+            "미술관이 임시 휴관하면 예매한 관람 일정을 금요일로 변경해 주세요.",
+            "출발 시간이 늦춰졌다면 택시를 부르기 전에 손님에게 먼저 알려 주세요.",
+        )
+        val today = LocalDate.parse("2026-09-26")
+        DatabaseFactory(db.settings()).use { database ->
+            val work = ExposedWritingSetUnitOfWork(JdbcTransactionRunner(database.database, 4))
+            runBlocking {
+                for (recovers in listOf(true, false)) {
+                    val userId = if (recovers) 970L else 971L
+                    val request = JsonObject(fixture.getValue("request").jsonObject +
+                        ("requestId" to JsonPrimitive("translation-retarget-$userId")))
+                    val state = WritingGenerationState(work)
+                    val set = state.getOrCreate(NewWritingSet(
+                        userId, today, WritingType.TRANSLATION, "translation-retarget-$userId", 1, request.toString(),
+                    ))
+                    val directions = mutableListOf<String?>()
+                    val model = ModelExecutionPort { command ->
+                        val prompt = command.messages.single().content
+                        val output = if (command.schemaName == "writing_candidate_batch") {
+                            val data = Json.parseToJsonElement(
+                                prompt.substringAfter("<learning-data>\n").substringBefore("\n</learning-data>"),
+                            ).jsonObject
+                            val direction = (data["difficultyRecovery"] as? JsonObject)
+                                ?.get("direction")?.jsonPrimitive?.contentOrNull
+                            if (direction != null) assertContains(prompt, "Apply the server-selected difficulty recovery")
+                            val candidates = texts.drop(directions.size * 2).take(2).map { text ->
+                                JsonObject(draft + ("originText" to JsonPrimitive(text)))
+                            }
+                            directions += direction
+                            buildJsonObject { put("items", JsonArray(candidates)) }
+                        } else {
+                            val data = Json.parseToJsonElement(
+                                prompt.substringAfter("<writing-review-data>\n").substringBefore("\n</writing-review-data>"),
+                            ).jsonObject
+                            val band = when {
+                                directions.size == 1 -> 2
+                                directions.size == 3 && recovers -> 3
+                                else -> 4
+                            }
+                            JsonObject(template + mapOf(
+                                "candidateId" to data.getValue("candidateId"),
+                                "contentHash" to data.getValue("contentHash"),
+                                "observedWritingType" to JsonPrimitive("TRANSLATION"),
+                                "estimatedBand" to JsonPrimitive(band),
+                            ))
+                        }
+                        ModelExecutionResult(output, 0, 0, "synthetic", "translation-retarget")
+                    }
+
+                    // 실행: 합성 Provider만 교체하고 실제 worker·독립 판정·MySQL 게시를 거친다.
+                    val result = WritingGenerationWorker(
+                        state, work, WritingGenerationExecution(model), WritingReviewExecution(model),
+                    ).process(userId, set.id, request)
+
+                    // 검증: 둘째 시도 뒤 방향을 바꾸며, 끝까지 틀린 난이도는 저장하지 않는다.
+                    val expected = listOf(null, "INCREASE_PRODUCTION_DEMAND", "DECREASE_PRODUCTION_DEMAND")
+                    assertEquals(if (recovers) expected else expected + "DECREASE_PRODUCTION_DEMAND", directions)
+                    assertEquals(if (recovers) 3 else 4, result.generationCalls)
+                    assertEquals(if (recovers) 1 else 0, work.read { items.count(userId, set.id) })
+                    assertEquals(if (recovers) null else "WRITING_GENERATION_VALIDATION_EXHAUSTED", result.failureCode)
+                }
+            }
+        }
+    }
+
     @Test
     fun `원본 평가의 열한 실패는 두 번 시도와 실패 답변 보존 의미를 유지한다`() = LocalScratchMysql.use { db ->
         // 준비: 원본 Python 평가 함수를 직접 실행한 오류 골든과 실제 저장소를 연결한다.

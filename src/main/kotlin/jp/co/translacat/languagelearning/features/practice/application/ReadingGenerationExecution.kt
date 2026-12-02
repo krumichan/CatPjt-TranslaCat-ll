@@ -40,22 +40,62 @@ internal class ReadingGenerationExecution(
         private var lastFailure: RuntimeException? = null
         private val slots = ReadingPrompts.slots(request, claim.firstOrder)
 
+        /** 지문 후보에 배정 수를 반영하고 같은 검증 오류에는 다음 호출에서 고칠 항목을 알려준다. */
         suspend fun passage(): ReadingPassage {
+            val schemaName = when {
+                request.mode == "COMPREHENSION" && request.complexityBand == 1 -> "passage-b1"
+                request.mode == "CONTEXT_INFERENCE" -> "passage-context"
+                else -> "passage-default"
+            }
+            val schema = passageSchema(schemaName)
+            val scheduledInference = schemaName == "passage-context" && request.scheduledDifficulties != null
+            var retryFeedback: String? = null
+
+            // 기존 세 번의 상한을 유지하며 검증에서 탈락한 경우에만 구체적 수정 사유를 전달한다.
             repeat(3) {
-                val schema = when {
-                    request.mode == "COMPREHENSION" && request.complexityBand == 1 -> "passage-b1"
-                    request.mode == "CONTEXT_INFERENCE" -> "passage-context"
-                    else -> "passage-default"
-                }
                 attempt {
                     val raw = call(
-                        "passage", schema, ReadingPrompts.passage(request, claim.firstOrder, claim.previous),
-                        generationTier,
+                        "passage", schemaName,
+                        ReadingPrompts.passage(request, claim.firstOrder, claim.previous, retryFeedback),
+                        generationTier, schema,
                     )
                     ReadingContentPolicy.passage(request, claim.firstOrder, raw)
                 }?.let { return it }
+                if (scheduledInference) {
+                    val failure = lastFailure as? PracticeFailure
+                    if (failure != null) {
+                        retryFeedback = failure.policyReason ?: "Return all required passage and plan fields in the requested schema."
+                    }
+                }
             }
+            if (scheduledInference) org.slf4j.LoggerFactory.getLogger(ReadingGenerationExecution::class.java).warn(
+                "Scheduled reading passage failed. mode={} slots={} check={}",
+                request.mode, slots.size, retryFeedback ?: "MODEL_EXECUTION",
+            )
             exhausted("READING_PASSAGE_EXHAUSTED")
+        }
+
+        /** 자동 문맥 추론에 한해 두 배열의 길이와 응답 문항 번호를 지문의 실제 슬롯으로 제한한다. */
+        private fun passageSchema(schemaName: String): JsonObject {
+            val schema = ReadingAssets.schema(schemaName)
+            if (schemaName != "passage-context" || request.scheduledDifficulties == null) return schema
+            val fields = schema.getValue("properties").jsonObject.toMutableMap()
+            val orders = JsonArray(slots.map { JsonPrimitive(it.globalOrder) })
+            for ((name, orderField) in listOf("inferencePlans" to "questionOrder", "questionPlans" to "globalOrder")) {
+                val array = fields.getValue(name).jsonObject
+                val items = array.getValue("items").jsonObject
+                val properties = items.getValue("properties").jsonObject
+                val order = JsonObject(properties.getValue(orderField).jsonObject + ("enum" to orders))
+                val boundedFields = JsonObject(properties + (orderField to order))
+                fields[name] = JsonObject(
+                    array + mapOf(
+                        "minItems" to JsonPrimitive(slots.size),
+                        "maxItems" to JsonPrimitive(slots.size),
+                        "items" to JsonObject(items + ("properties" to boundedFields)),
+                    ),
+                )
+            }
+            return JsonObject(schema + ("properties" to JsonObject(fields)))
         }
 
         suspend fun questions(passage: ReadingPassage): List<PracticeQuestionContent> {

@@ -25,10 +25,31 @@ internal object ReadingPrompts {
     private fun strings(values: List<String>) = JsonArray(values.map(::JsonPrimitive))
     private fun wrapped(prefix: String, payload: JsonObject) = "$prefix\n<practice-data>\n$payload\n</practice-data>"
 
-    fun passage(request: ReadingRequest, firstOrder: Int, previous: List<PracticeQuestionContent>): String {
+    /** 지문의 추론 단서 요구와 문항 계획을 같은 배정으로 만들고, 재시도에는 직전 검증 사유를 전달한다. */
+    fun passage(
+        request: ReadingRequest,
+        firstOrder: Int,
+        previous: List<PracticeQuestionContent>,
+        retryFeedback: String? = null,
+    ): String {
         val number = if (firstOrder == 1) 1 else 2
         val template = ReadingAssets.template("passage:${request.mode}:${request.complexityBand}:$number")
         val payload = template.getValue("payload").jsonObject.toMutableMap()
+        val passageSlots = slots(request, firstOrder)
+
+        // 자동 플랜에서 지문당 문항 수가 달라지면 추론 단서의 번호와 개수도 같은 배정을 따른다.
+        val inferenceRequirement = payload["upcomingInferenceRequirement"] as? JsonObject
+        if (request.mode == "CONTEXT_INFERENCE" && request.scheduledDifficulties != null && inferenceRequirement != null) {
+            payload["upcomingInferenceRequirement"] = JsonObject(
+                inferenceRequirement + mapOf(
+                    "samePassageQuestionOrders" to JsonArray(passageSlots.map { JsonPrimitive(it.globalOrder) }),
+                    "distinctUnstatedJudgmentCount" to JsonPrimitive(passageSlots.size),
+                ),
+            )
+        }
+        retryFeedback?.let { payload["passageRetryFeedback"] = JsonPrimitive(it) }
+
+        // 문항별 난이도와 유형은 원본 요청으로부터 서버가 확정한 값을 전달한다.
         payload.putAll(
             buildJsonObject {
                 put("requestId", request.requestId)
@@ -47,7 +68,7 @@ internal object ReadingPrompts {
                 put(
                     "plannedQuestionSlots",
                     JsonArray(
-                        slots(request, firstOrder).map { slot ->
+                        passageSlots.map { slot ->
                             buildJsonObject {
                                 put("globalOrder", slot.globalOrder)
                                 put("skillTag", slot.skillTag)

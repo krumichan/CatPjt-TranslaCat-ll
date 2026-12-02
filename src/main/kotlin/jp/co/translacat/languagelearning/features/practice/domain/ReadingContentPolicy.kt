@@ -6,22 +6,29 @@ import java.text.Normalizer
 internal object ReadingContentPolicy {
     private val json = Json { encodeDefaults = true }
 
+    /** 지문을 게시 후보로 검증하며 재생성에는 응답 원문 없이 고정된 거부 사유만 반환한다. */
     fun passage(request: ReadingRequest, firstOrder: Int, raw: JsonElement): ReadingPassage {
-        val body = raw as? JsonObject ?: invalid()
+        val body = raw as? JsonObject ?: invalid("Return a passage object in the required schema.")
         val id = body.string("passageId")
         val text = body.string("passageText").trim()
-        if (id != (if (firstOrder == 1) "p1" else "p2") || text.isBlank()) invalid()
-        language(request.learningLanguage, listOf(text))
+        if (id != (if (firstOrder == 1) "p1" else "p2") || text.isBlank()) {
+            invalid("Return the requested passageId and a non-blank passageText.")
+        }
+        passageLanguage(request.learningLanguage, text)
 
         // 표면 길이를 새 난이도 기준으로 쓰지 않고 기존 문단 간 의존 조건만 유지한다.
         val demand =
             ReadingAssets.passageRecipe(request.mode, request.complexityBand).getValue("passageDemand").jsonObject
         if (demand.getValue("crossParagraphDependencyRequired").jsonPrimitive.boolean &&
             Regex("\\r?\\n\\s*\\r?\\n").split(text).count { it.isNotBlank() } < 2
-        ) invalid()
-        val plans = (body["questionPlans"] as? JsonArray)?.map { it as? JsonObject ?: invalid() } ?: invalid()
+        ) invalid("Use at least two paragraphs when the passage requires cross-paragraph evidence.")
+        val plans = (body["questionPlans"] as? JsonArray)
+            ?.map { it as? JsonObject ?: invalid("Return one questionPlans object per planned question.") }
+            ?: invalid("Return a questionPlans array.")
         val slots = ReadingPrompts.slots(request, firstOrder)
-        if (plans.map { it.integer("globalOrder") } != slots.map { it.globalOrder }) invalid()
+        if (plans.map { it.integer("globalOrder") } != slots.map { it.globalOrder }) {
+            invalid("Match the questionPlans orders and count exactly to plannedQuestionSlots.")
+        }
         val focuses = mutableSetOf<String>()
         plans.zip(slots).forEach { (plan, slot) ->
             val clue = plan.string("clueQuote")
@@ -29,11 +36,13 @@ internal object ReadingContentPolicy {
             if (plan.string("skillTag") != slot.skillTag || plan.string("difficulty") != slot.difficulty.name ||
                 plan.integer("complexityBand") != slot.complexityBand || clue.isBlank() || clue !in text ||
                 focus.isBlank() || !focuses.add(focus)
-            ) invalid()
+            ) invalid("Preserve each slot's skill, difficulty and band. Quote its exact passage clue and use a distinct focus.")
             if (slot.skillTag in setOf("INFERENCE", "CONTEXT_INFERENCE")) {
                 val inference = plan.string("unstatedInference").trim()
-                if (inference.isEmpty() || normalized(inference) in normalized(text)) invalid()
-                language(request.learningLanguage, listOf(inference))
+                if (inference.isEmpty() || normalized(inference) in normalized(text)) {
+                    invalid("Each inference must be non-blank and unstated in the passage.")
+                }
+                passageLanguage(request.learningLanguage, inference)
             }
         }
 
@@ -48,8 +57,12 @@ internal object ReadingContentPolicy {
             language(request.learningLanguage, listOf(inference))
         }
         if (request.mode == "CONTEXT_INFERENCE") {
-            val inferences = (body["inferencePlans"] as? JsonArray)?.map { it.jsonObject } ?: invalid()
-            if (inferences.map { it.integer("questionOrder") } != slots.map { it.globalOrder }) invalid()
+            val inferences = (body["inferencePlans"] as? JsonArray)
+                ?.map { it as? JsonObject ?: invalid("Return an inferencePlans object for each planned question.") }
+                ?: invalid("Return an inferencePlans array.")
+            if (inferences.map { it.integer("questionOrder") } != slots.map { it.globalOrder }) {
+                invalid("Match the inferencePlans orders and count exactly to plannedQuestionSlots.")
+            }
             val clues = mutableSetOf<String>()
             val conclusions = mutableSetOf<String>()
             inferences.forEach { item ->
@@ -57,11 +70,20 @@ internal object ReadingContentPolicy {
                 val inference = item.string("unstatedInference").trim()
                 if (clue.isEmpty() || inference.isEmpty() || clue !in text || !clues.add(normalized(clue)) ||
                     !conclusions.add(normalized(inference)) || normalized(inference) in normalized(text)
-                ) invalid()
-                language(request.learningLanguage, listOf(inference))
+                ) invalid("Each inference plan needs a different exact passage quote and a different unstated conclusion.")
+                passageLanguage(request.learningLanguage, inference)
             }
         }
         return ReadingPassage(id, text, plans)
+    }
+
+    /** 지문과 추론은 같은 학습 언어 기준으로 검사하며 재시도 사유에 입력 내용을 포함하지 않는다. */
+    private fun passageLanguage(learningLanguage: String, text: String) {
+        try {
+            language(learningLanguage, listOf(text))
+        } catch (failure: PracticeFailure) {
+            throw PracticeFailure(failure.code, failure.status, "Use only the requested learning language.")
+        }
     }
 
     fun candidate(

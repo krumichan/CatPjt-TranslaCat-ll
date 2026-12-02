@@ -45,4 +45,24 @@ class WritingDifficultyRecoveryTest {
         assertNull(mixed.payload())
         assertNull(final.payload())
     }
+
+    /** 번역 후보가 앞선 보정으로 반대쪽에 치우치면 새 독립 검증으로 다음 방향을 고른다. */
+    @Test
+    fun translationRetargetsUsingOnlyNewVerifiedEvidence() {
+        // 준비·실행: 목표 B3에서 아래쪽 거부 둘을 받은 다음, 새 시도의 위쪽 거부 둘을 기록한다.
+        val recovery = WritingDifficultyRecovery(3, useRemainingRounds = true)
+        repeat(2) { recovery.record(2, "ASSESSED", "VERIFIED_BAND_MISMATCH", 1) }
+        assertTrue(recovery.selectAfterRound(1, 4))
+        assertEquals("INCREASE_PRODUCTION_DEMAND", recovery.direction)
+        repeat(2) { recovery.record(4, "ASSESSED", "VERIFIED_BAND_MISMATCH", 2) }
+        assertTrue(recovery.selectAfterRound(2, 4))
+
+        // 검증: 다음 호출에는 새 관측만 적용하고 서로 반대인 관측이 모이면 방향을 재사용하지 않는다.
+        assertEquals("DECREASE_PRODUCTION_DEMAND", recovery.direction)
+        assertEquals(Json.parseToJsonElement("""{"4":2}"""), recovery.payload()?.get("observedBandCounts"))
+        recovery.record(2, "ASSESSED", "VERIFIED_BAND_MISMATCH", 3)
+        recovery.record(4, "ASSESSED", "VERIFIED_BAND_MISMATCH", 3)
+        assertFalse(recovery.selectAfterRound(3, 4))
+        assertNull(recovery.payload())
+    }
 }

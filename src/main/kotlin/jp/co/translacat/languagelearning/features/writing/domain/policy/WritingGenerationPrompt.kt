@@ -111,8 +111,25 @@ internal object WritingGenerationPrompt {
             $payloadJson
             </learning-data>
         """.trimIndent()
-        if (retained.isEmpty()) return frame
-        return frame.replace("<learning-data>", """
+        // 번역 난이도 복구는 원문에 반드시 드러나는 의미 관계 한 곳을 목표에 맞게 조정한다.
+        val adjustedFrame = if (writingType == WritingType.TRANSLATION &&
+            difficultyRecovery?.get("policyVersion") == JsonPrimitive("writing-translation-difficulty-control-v2")
+        ) {
+            val correction = when (difficultyRecovery["direction"]?.jsonPrimitive?.content) {
+                "INCREASE_PRODUCTION_DEMAND" ->
+                    "Realize a missing meaning relation from the selected blueprint that a correct translation must preserve."
+                "DECREASE_PRODUCTION_DEMAND" ->
+                    "Remove an extra meaning relation outside the selected blueprint while preserving its required relations."
+                else -> error("WRITING_TRANSLATION_DIFFICULTY_DIRECTION_INVALID")
+            }
+            frame.replace(
+                "<learning-data>",
+                "Apply the server-selected difficulty recovery to each candidate's visible source. $correction " +
+                    "Give two different situations that both need the selected target-band relations.\n\n<learning-data>",
+            )
+        } else frame
+        if (retained.isEmpty()) return adjustedFrame
+        return adjustedFrame.replace("<learning-data>", """
             Compare each candidate with EVERY R-numbered retainedCurrentWritingTasks entry before choosing it.
             Use the visible content, providedFacts, requiredIntents and responseConstraints to identify the
             core facts, communicative purpose and minimum production required for a valid answer.
