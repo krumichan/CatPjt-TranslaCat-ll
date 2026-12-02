@@ -1,0 +1,133 @@
+name: Prepared practice recovery LL synthetic HTTP comparison
+
+on:
+  push:
+    branches: [ci/learning-practice-recovery-20261202-http-compare]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: synthetic-ci-only
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3c0fdd2f78f7ee3aaaaba27a613579b5e2908051
+          persist-credentials: false
+      - name: Verify exact source and deployment contracts
+        run: |
+          test "$(git rev-parse HEAD)" = "3c0fdd2f78f7ee3aaaaba27a613579b5e2908051"
+          python3 -m unittest discover -s deploy/oci/tests -v
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: krumichan/CatPjt-TranslaCat-ai
+          ref: dda506d97cafb326c9d705cf9d029ff129c9b75e
+          path: .candidate-ai-fixture
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a8b01073114adf70a99a63358c5f81ffe534d2b8
+          path: .ll-http-baseline
+          persist-credentials: false
+      - name: Prepare the existing synthetic model HTTP service
+        run: |
+          test "$(git -C .candidate-ai-fixture rev-parse HEAD)" = dda506d97cafb326c9d705cf9d029ff129c9b75e
+          test -s .candidate-ai-fixture/tests/fixtures/model_execution_replay.jsonl
+          test -s .candidate-ai-fixture/tests/fixtures/writing_cutover_provider.json
+          docker build -t local/ll-synthetic-ai:$GITHUB_RUN_ID .candidate-ai-fixture
+      - name: Verify writing and model execution HTTP integration
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_TEST_AI_URL: http://127.0.0.1:18765
+        run: |
+          name="ll-synthetic-ai-$GITHUB_RUN_ID"
+          mkdir -p test-results
+          trap 'docker logs --tail 250 "$name" > test-results/synthetic-ai-comparison.log 2>&1; docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --publish 127.0.0.1:18765:8000 --mount "type=bind,source=$PWD/.candidate-ai-fixture,target=/fixture,readonly" --workdir /fixture --env TRANSLACAT_TEST_MODEL_EXECUTION=1 --env TRANSLACAT_TEST_RUNTIME_DIRECTORY=/tmp/ll-ci-synthetic --env NOVEL_AUTH_ENVIRONMENT=Development --env NOVEL_SERVER_API_KEY=synthetic-ci-novel-key --env SERVER_API_KEY=synthetic-local-model-key --entrypoint python local/ll-synthetic-ai:$GITHUB_RUN_ID -m uvicorn scripts.synthetic_model_server:app --host 0.0.0.0 --port 8000
+          mkdir -p test-results
+          ready=0
+          for attempt in $(seq 1 45); do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:18765/ >/dev/null; then ready=1; break; fi
+            if [ "$(docker inspect --format '{{.State.Status}}' "$name")" != running ]; then break; fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            docker inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' "$name" | tee test-results/synthetic-ai-state.log
+            docker logs --tail 60 "$name" > test-results/synthetic-ai-startup.log 2>&1
+            cat test-results/synthetic-ai-startup.log
+            exit 1
+          fi
+          test "$(docker exec "$name" python -c 'import os; print(os.environ["TRANSLACAT_TEST_MODEL_EXECUTION"])')" = 1
+          test "$(git -C .ll-http-baseline rev-parse HEAD)" = a8b01073114adf70a99a63358c5f81ffe534d2b8
+          chmod +x gradlew .ll-http-baseline/gradlew
+          (
+            cd .ll-http-baseline
+            ./gradlew --no-daemon --max-workers=1 --continue writingHttpDatabaseIntegrationTest --tests '*WritingHttpDatabaseIntegrationTest*' aiHttpIntegrationTest --tests '*ModelExecutionHttpIntegrationTest*'
+          ) || echo 'Baseline reported HTTP test failures; compare the retained JUnit evidence.'
+          mkdir -p test-results/baseline-http
+          cp -r .ll-http-baseline/build/test-results/writingHttpDatabaseIntegrationTest test-results/baseline-http/writing
+          cp -r .ll-http-baseline/build/test-results/aiHttpIntegrationTest test-results/baseline-http/model
+          ./gradlew --no-daemon --max-workers=1 --continue writingHttpDatabaseIntegrationTest --tests '*WritingHttpDatabaseIntegrationTest*' aiHttpIntegrationTest --tests '*ModelExecutionHttpIntegrationTest*' || echo 'Candidate reported HTTP test failures; compare the retained JUnit evidence.'
+          mkdir -p test-results/candidate-http
+          cp -r build/test-results/writingHttpDatabaseIntegrationTest test-results/candidate-http/writing
+          cp -r build/test-results/aiHttpIntegrationTest test-results/candidate-http/model
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          def collect(scope, group):
+              root = Path("test-results") / f"{scope}-http" / group
+              tests = {}
+              for report in root.glob("TEST-*.xml"):
+                  for case in ElementTree.parse(report).iter("testcase"):
+                      key = (case.get("classname"), case.get("name"))
+                      assert key not in tests, key
+                      tests[key] = [(child.tag, child.get("type"), child.get("message"))
+                                    for child in case if child.tag in {"failure", "error", "skipped"}]
+              assert tests, (scope, group)
+              return tests
+
+          details = {}
+          for group in ("writing", "model"):
+              old = collect("baseline", group)
+              new = collect("candidate", group)
+              assert old.keys() == new.keys(), (group, sorted(old.keys() - new.keys()), sorted(new.keys() - old.keys()))
+              old_failures = [[key, reasons] for key, reasons in old.items() if reasons]
+              new_failures = [[key, reasons] for key, reasons in new.items() if reasons]
+              differences = [[key, reasons, old[key]] for key, reasons in new.items()
+                             if reasons and reasons != old[key]]
+              details[group] = {"testCount": len(old), "baselineFailures": old_failures,
+                                "candidateFailures": new_failures, "newFailures": differences}
+          Path("test-results/http-comparison.json").write_text(json.dumps(details, ensure_ascii=False, indent=2))
+          print(json.dumps(details, ensure_ascii=False))
+          assert all(not row["newFailures"] for row in details.values()), "Review differing failure evidence before release"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ll-prepared-practice-http-comparison
+          path: |
+            test-results/
+            build/test-results/
