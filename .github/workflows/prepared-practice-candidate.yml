@@ -1,0 +1,191 @@
+name: Prepared practice recovery LL candidate verification
+
+on:
+  push:
+    branches: [ci/learning-practice-recovery-20261202-r2]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: synthetic-ci-only
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3c0fdd2f78f7ee3aaaaba27a613579b5e2908051
+          persist-credentials: false
+      - name: Verify exact source and deployment contracts
+        run: |
+          test "$(git rev-parse HEAD)" = "3c0fdd2f78f7ee3aaaaba27a613579b5e2908051"
+          python3 -m unittest discover -s deploy/oci/tests -v
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a8b01073114adf70a99a63358c5f81ffe534d2b8
+          path: .ll-baseline
+          persist-credentials: false
+      - name: Reproduce the two reported MySQL failures on exact operating source
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_DELETION_TEST_OUTPUT_DIR: ${{ runner.temp }}/ll-deletion-baseline-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          test "$(git -C .ll-baseline rev-parse HEAD)" = a8b01073114adf70a99a63358c5f81ffe534d2b8
+          mkdir -p -- "$LL_DELETION_TEST_OUTPUT_DIR" test-results
+          baseline_status=0
+          (
+            cd .ll-baseline
+            chmod +x gradlew
+            ./gradlew --no-daemon --max-workers=1 databaseIntegrationTest \
+              --tests '*AccountDeletionPersistenceIntegrationTest*' \\
+              --tests '*GrowthPersistenceIntegrationTestLanguageScope*'
+          ) || baseline_status=$?
+          cp -r .ll-baseline/build/test-results/databaseIntegrationTest test-results/baseline-database
+          printf '%s\n' "$baseline_status" > test-results/baseline-database.exit
+      - name: Run all persistence integration tests on isolated MySQL
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_DELETION_TEST_OUTPUT_DIR: ${{ runner.temp }}/ll-deletion-all-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          mkdir -p -- "$LL_DELETION_TEST_OUTPUT_DIR"
+          chmod +x gradlew
+          candidate_status=0
+          ./gradlew --no-daemon --max-workers=1 databaseIntegrationTest || candidate_status=$?
+          mkdir -p test-results
+          cp -r build/test-results/databaseIntegrationTest test-results/level-database
+          printf '%s\n' "$candidate_status" > test-results/candidate-database.exit
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          root = Path("test-results")
+
+          def examine(directory, status_file):
+              reports = list((root / directory).glob("TEST-*.xml"))
+              assert reports, (directory, "test reports missing")
+              outcomes = {}
+              for path in reports:
+                  for test in ElementTree.parse(path).iter("testcase"):
+                      key = test.attrib["classname"], test.attrib["name"]
+                      issues = tuple((node.tag, node.get("type"), node.get("message"))
+                                     for node in test if node.tag in {"failure", "error", "skipped"})
+                      assert key not in outcomes, key
+                      outcomes[key] = issues
+              failures = {key: issues for key, issues in outcomes.items()
+                          if any(item[0] != "skipped" for item in issues)}
+              exit_status = int((root / status_file).read_text())
+              assert (exit_status == 0) == (not failures), (directory, exit_status, failures)
+              assert not any(item[0] == "skipped" for issues in outcomes.values() for item in issues)
+              print(f"{directory}: {len(outcomes)} tests, {len(failures)} failures")
+              return outcomes, failures
+
+          baseline_tests, old = examine("baseline-database", "baseline-database.exit")
+          candidate_tests, new = examine("level-database", "candidate-database.exit")
+          assert len(candidate_tests) >= 214 and baseline_tests.keys() <= candidate_tests.keys()
+          target_suites = {"AccountDeletionPersistenceIntegrationTest", "GrowthPersistenceIntegrationTestLanguageScope"}
+          assert target_suites <= {name.rsplit(".", 1)[-1] for name, _ in baseline_tests}
+          original_known_suite = "GrowthPersistenceIntegrationTestLanguageScope"
+          for (name, title), signature in old.items():
+              assert name.rsplit(".", 1)[-1] == original_known_suite and "V038" in title, (name, title, signature)
+              assert all(item[0] == "failure" and item[1] == "java.lang.AssertionError" for item in signature), signature
+          unexpected = {key: signature for key, signature in new.items() if old.get(key) != signature}
+          result = {"baselineTests": len(baseline_tests), "candidateTests": len(candidate_tests),
+                    "matchingBaselineFailures": [[list(key), issues] for key, issues in new.items()
+                                                 if old.get(key) == issues],
+                    "unexpectedFailures": [[list(key), issues] for key, issues in unexpected.items()]}
+          (root / "mysql-differential.json").write_text(json.dumps(result, ensure_ascii=False))
+          print(json.dumps(result, ensure_ascii=False))
+          assert not new, new
+          PY
+      - name: Run the existing mandatory persistence regressions
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_TEST_AI_URL: http://127.0.0.1:9
+          LL_DELETION_TEST_OUTPUT_DIR: ${{ runner.temp }}/ll-deletion-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          mkdir -p -- "$LL_DELETION_TEST_OUTPUT_DIR"
+          ./gradlew --no-daemon --max-workers=1 \
+            databaseIntegrationTest --tests '*CuratedWritingStoreIntegrationTest*' \
+              --tests '*GrowthPersistenceIntegrationTestEvidenceCollation*' \
+              --tests '*AccountDeletionPersistenceIntegrationTest*' \
+            writingHttpDatabaseIntegrationTest --tests '*CuratedWritingHttpDatabaseIntegrationTest*'
+          cp -r build/test-results/databaseIntegrationTest test-results/persistence
+          cp -r build/test-results/writingHttpDatabaseIntegrationTest test-results/http-database
+      - name: Compile, run all unit tests, and build the actual runtime image
+        run: |
+          docker build --platform linux/amd64 --target tested -f deploy/oci/Dockerfile -t local/level-tested:3c0fdd2f78f7ee3aaaaba27a613579b5e2908051 .
+          container="level-unit-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker create --name "$container" local/level-tested:3c0fdd2f78f7ee3aaaaba27a613579b5e2908051
+          docker cp "$container:/source/build/test-results/test" test-results/unit
+          docker rm "$container"
+          trap - EXIT
+          docker build --platform linux/amd64 --target runtime -f deploy/oci/Dockerfile -t local/level-runtime:3c0fdd2f78f7ee3aaaaba27a613579b5e2908051 .
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: krumichan/CatPjt-TranslaCat-ai
+          ref: dda506d97cafb326c9d705cf9d029ff129c9b75e
+          path: .candidate-ai-fixture
+          persist-credentials: false
+      - name: Prepare the existing synthetic model HTTP service
+        run: |
+          test "$(git -C .candidate-ai-fixture rev-parse HEAD)" = dda506d97cafb326c9d705cf9d029ff129c9b75e
+          test -s .candidate-ai-fixture/tests/fixtures/model_execution_replay.jsonl
+          test -s .candidate-ai-fixture/tests/fixtures/writing_cutover_provider.json
+          docker build -t local/ll-synthetic-ai:$GITHUB_RUN_ID .candidate-ai-fixture
+      - name: Verify writing and model execution HTTP integration
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_TEST_AI_URL: http://127.0.0.1:18765
+        run: |
+          name="ll-synthetic-ai-$GITHUB_RUN_ID"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "$name" --publish 127.0.0.1:18765:8000 \
+            --mount "type=bind,source=$PWD/.candidate-ai-fixture/tests/fixtures,target=/app/tests/fixtures,readonly" \
+            --env TRANSLACAT_TEST_MODEL_EXECUTION=1 --env SERVER_API_KEY=synthetic-local-model-key \
+            local/ll-synthetic-ai:$GITHUB_RUN_ID \
+            uvicorn scripts.synthetic_model_server:app --host 0.0.0.0 --port 8000
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:18765/ >/dev/null; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:18765/ >/dev/null
+          ./gradlew --no-daemon --max-workers=1 \
+            writingHttpDatabaseIntegrationTest --tests '*WritingHttpDatabaseIntegrationTest*' \
+            aiHttpIntegrationTest --tests '*ModelExecutionHttpIntegrationTest*'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ll-prepared-practice-test-results
+          path: |
+            test-results/
+            build/test-results/
