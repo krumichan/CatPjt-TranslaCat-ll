@@ -127,6 +127,17 @@ internal class ExposedWritingEvaluationRepository(private val requireTransaction
         } == 1
     }
 
+    override fun hasPendingForSet(userId: Long, setId: Long): Boolean {
+        requireTransaction()
+        return !Evaluations.join(Answers, JoinType.INNER, Evaluations.answerId, Answers.id)
+            .join(Items, JoinType.INNER, Answers.dailyItemId, Items.id)
+            .selectAll().where {
+                (Items.dailySetId eq setId) and (Items.userId eq userId) and
+                    (Answers.userId eq userId) and (Evaluations.userId eq userId) and
+                    (Evaluations.status eq WritingEvaluationStatus.PENDING.name)
+            }.limit(1).empty()
+    }
+
     override fun hasSuccessfulForItem(userId: Long, itemId: Long): Boolean {
         requireTransaction()
         val answerIds = Answers.selectAll().where { (Answers.userId eq userId) and (Answers.dailyItemId eq itemId) }

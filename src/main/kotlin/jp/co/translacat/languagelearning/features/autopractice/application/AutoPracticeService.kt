@@ -72,7 +72,7 @@ internal class AutoPracticeService(
             val startOfDay = date.atStartOfDay(zone).toInstant()
             val visible = readAt >= startOfDay && AutoPracticePolicy.isVisible(job, readAt)
             if (visible) job.copy(state = state) else job.copy(
-                state = if (state in playableStates) "LOCKED" else state, resourceId = null,
+                state = if (state in playableStates || state == "EVALUATING") "LOCKED" else state, resourceId = null,
                 availableAt = job.availableAt ?: startOfDay.takeIf { it > readAt }?.toString(),
             )
         }

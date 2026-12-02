@@ -140,9 +140,11 @@ internal class WritingContextService(
         }
     }
 
-    /** 반환하는 상태는 사용자 소유 세트에서만 읽으며 생성 상태를 변경하지 않는다. */
-    suspend fun preparedStatus(userId: Long, setId: Long): String =
-        work.read { sets.findById(userId, setId)?.status?.name ?: "UNAVAILABLE" }
+    /** 준비 목록은 동일 사용자의 세트와 진행 중인 답안 평가를 저장 데이터에서만 조회한다. */
+    suspend fun preparedStatus(userId: Long, setId: Long): String = work.read {
+        val set = sets.findById(userId, setId) ?: return@read "UNAVAILABLE"
+        if (evaluations.hasPendingForSet(userId, set.id)) "EVALUATING" else set.status.name
+    }
 
     private fun WritingSetTransaction.prepareProfile(
         userId: Long, date: java.time.LocalDate, records: GrowthRepository, recordPreparation: Boolean,

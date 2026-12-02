@@ -321,6 +321,10 @@ class WritingSetStateIntegrationTest {
                     606, stored.id, "Synthetic answer", WritingItemRevision.of(stored),
                     LocalDate.parse("2026-09-26"), 7, true,
                 )
+                work.read {
+                    assertTrue(evaluations.hasPendingForSet(606, setId))
+                    assertFalse(evaluations.hasPendingForSet(607, setId))
+                }
                 val evaluations = WritingEvaluationState(work)
                 assertEquals(listOf(answer.id), evaluations.recoverable().map { it.answerId })
                 val claim = assertNotNull(evaluations.claim(606, answer.id))
@@ -347,6 +351,7 @@ class WritingSetStateIntegrationTest {
                 assertFalse(evaluations.publish(claim, result, LocalDate.parse("2026-09-26"), emptyList()))
                 assertEquals(WritingSetStatus.COMPLETED, assertNotNull(generation.find(606, setId)).status)
                 work.read {
+                    assertFalse(this.evaluations.hasPendingForSet(606, setId))
                     assertEquals(1, growth.profile(606)?.evaluationCount)
                     assertEquals(80.0, growth.profile(606)?.meaningScore)
                 }

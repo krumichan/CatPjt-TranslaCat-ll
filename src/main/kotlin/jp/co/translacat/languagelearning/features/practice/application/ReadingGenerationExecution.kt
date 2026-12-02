@@ -164,8 +164,13 @@ internal class ReadingGenerationExecution(
                         return@forEach
                     }
 
-                    // 기존 distractor-only 보정은 한 번만 허용하고 다시 semantic 판정을 통과해야 채택한다.
-                    if (global !in repairAttempts && semanticAttempts.getValue(global) < 3 &&
+                    // 마지막 문항 검증에서도 오답 보기만 부족하면 이미 확보한 질문과 근거를 보존한다.
+                    // 슬롯당 보정 1회와 보정 결과의 재검증만 허용한다. 문항 재생성 상한은 유지한다.
+                    val allowFinalChoiceRepair = request.mode in setOf("STRUCTURE", "CONTEXT_INFERENCE")
+                    val scopeAccepted = request.mode != "STRUCTURE" || global in setOf(3, 5) ||
+                        verdict.boundedStructureScope != false
+                    if (global !in repairAttempts && scopeAccepted &&
+                        (semanticAttempts.getValue(global) < 3 || allowFinalChoiceRepair) &&
                         reason == "distractors are too weak or unrelated" && ReadingSemantics.distractorOnly(
                             verdict, question.correctAnswer.single(),
                         )

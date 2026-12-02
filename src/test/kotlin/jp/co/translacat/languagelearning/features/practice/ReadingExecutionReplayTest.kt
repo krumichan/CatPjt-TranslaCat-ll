@@ -103,6 +103,60 @@ class ReadingExecutionReplayTest {
         }.text)
     }
 
+    /** 마지막 검증에서 발견된 보기 결함은 지문이나 정답을 다시 생성하지 않고 보정한다. */
+    @Test
+    fun lastInferenceVerdictCanRepairOnlyTheChoices() = runBlocking {
+        // 준비: 같은 지문의 첫 슬롯에서 직접 확인 판정 두 번과 보기 품질 거절을 재생한다.
+        val fixture = Json.parseToJsonElement(checkNotNull(
+            javaClass.getResourceAsStream("/contracts/practice-execution-python-golden.json"),
+        ).bufferedReader().use { it.readText() }).jsonArray.map { it.jsonObject }.single {
+            val request = it.getValue("request").jsonObject
+            request.getValue("mode").jsonPrimitive.content == "CONTEXT_INFERENCE" &&
+                request.getValue("previousQuestions").jsonArray.isEmpty()
+        }
+        val outputs = fixture.getValue("calls").jsonArray.map { it.jsonObject.getValue("output").jsonObject }
+        val passage = fixedPassage(outputs.first())
+        val question = fixedCandidates(outputs[1], passage).getValue("questions").jsonArray.first().jsonObject
+        val accepted = outputs[3].getValue("verdicts").jsonArray.first().jsonObject
+        val direct = JsonObject(accepted + ("readingOperation" to JsonPrimitive("DIRECT_RETRIEVAL")))
+        val weak = JsonObject(accepted + ("distractorsPlausible" to JsonPrimitive(false)))
+        val correctKey = question.getValue("correctAnswer").jsonArray.single()
+        val correctedChoices = buildJsonObject {
+            put("wrongOptions", JsonArray(question.getValue("options").jsonArray
+                .filter { it.jsonObject["key"] != correctKey }.mapIndexed { index, option ->
+                    JsonObject(option.jsonObject + ("text" to JsonPrimitive("A revised distractor ${index + 1}.")))
+                }))
+        }
+        val response = wrap("questions", listOf(question))
+        val responses = listOf(
+            "passage" to passage,
+            "generation" to response, "verification" to wrap("verdicts", listOf(direct)),
+            "generation" to response, "verification" to wrap("verdicts", listOf(direct)),
+            "generation" to response, "verification" to wrap("verdicts", listOf(weak)),
+            "repair" to correctedChoices, "verification" to wrap("verdicts", listOf(accepted)),
+            "explanation" to wrap("explanations", outputs[4].getValue("explanations").jsonArray.take(1)),
+        ).iterator()
+        val request = scheduledInference(1)
+        val set = PracticeSet(
+            1, 101, LocalDate.parse("2026-09-26"), PracticeDomain.READING,
+            request.mode, 3, 1, Json.encodeToString(request),
+            startedAt = LocalDateTime.of(2026, 9, 26, 0, 0),
+        )
+        val model = ModelExecutionPort { command ->
+            val (stage, output) = responses.next()
+            assertEquals("ll.reading.$stage", command.taskName)
+            ModelExecutionResult(output, 0, 0, "synthetic", "scheduled-reading")
+        }
+
+        // 실행·검증: 마지막 보기 재검증을 통과한 뒤 한 문항만 게시한다.
+        val result = ReadingGenerationExecution(model).generate(PracticeGenerationClaim(set, "case", 1, emptyList()))
+            .questions.single()
+        assertEquals(false, responses.hasNext())
+        assertEquals(question.getValue("prompt").jsonPrimitive.content, result.prompt)
+        assertEquals(correctKey.jsonPrimitive.content, result.correctAnswer.single())
+        assertEquals("A revised distractor 1.", result.options.first { it.key != result.correctAnswer.single() }.text)
+    }
+
     /** 자동 플랜은 기존 세트의 첫 두 난이도 슬롯을 그대로 재생할 수 있다. */
     private fun scheduledInference(count: Int) = ReadingRequest(
         "scheduled-inference", "CONTEXT_INFERENCE", "ko", "en", 3, emptyList(), emptyList(), emptyList(),

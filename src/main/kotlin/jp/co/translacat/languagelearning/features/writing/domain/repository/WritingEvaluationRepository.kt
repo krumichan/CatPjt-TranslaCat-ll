@@ -15,5 +15,8 @@ internal interface WritingEvaluationRepository {
         userId: Long, answerId: Long, token: String, result: WritingEvaluationResult, nowUtc: LocalDateTime,
     ): Boolean
 
+    /** 세트 소유자의 평가 대기 답안이 하나라도 존재하는지 확인한다. */
+    fun hasPendingForSet(userId: Long, setId: Long): Boolean
+
     fun hasSuccessfulForItem(userId: Long, itemId: Long): Boolean
 }
