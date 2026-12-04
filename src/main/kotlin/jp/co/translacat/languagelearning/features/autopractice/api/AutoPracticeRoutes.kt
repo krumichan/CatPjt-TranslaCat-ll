@@ -30,6 +30,14 @@ internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
             post("/manual") {
                 call.respond(service.prepareManually(call.owner().user.userId))
             }
+            post("/jobs/{id}/retry") {
+                val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: run {
+                    call.respond(HttpStatusCode.NotFound, InternalApiError("SESSION_NOT_FOUND", "회차를 찾을 수 없습니다."))
+                    return@post
+                }
+                service.retryReservation(call.owner().user.userId, id)
+                call.respond(HttpStatusCode.NoContent)
+            }
             post("/jobs/{id}/start") {
                 val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: run {
                     call.respond(HttpStatusCode.NotFound, InternalApiError("SESSION_NOT_FOUND", "회차를 찾을 수 없습니다."))

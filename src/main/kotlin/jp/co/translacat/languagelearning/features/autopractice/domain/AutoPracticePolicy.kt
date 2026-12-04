@@ -7,6 +7,9 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
+internal const val AUTOMATIC_PREPARATION_ATTEMPTS = 3
+internal const val MANUAL_PREPARATION_RETRY = "MANUAL_RETRY_REQUESTED"
+
 /** 서비스 모델과 무관한 학습일·예약·수량 판정을 공유한다. */
 internal object AutoPracticePolicy {
     val preparationLead: Duration = Duration.ofHours(3)

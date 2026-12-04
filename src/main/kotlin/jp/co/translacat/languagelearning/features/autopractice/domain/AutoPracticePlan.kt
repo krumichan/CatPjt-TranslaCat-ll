@@ -61,6 +61,7 @@ internal data class AutoPracticeJob(
     val requestedDate: String? = null,
     val rolloverAt: String? = null,
     val availableAt: String? = null,
+    val canRetryReservation: Boolean = false,
 )
 
 @Serializable

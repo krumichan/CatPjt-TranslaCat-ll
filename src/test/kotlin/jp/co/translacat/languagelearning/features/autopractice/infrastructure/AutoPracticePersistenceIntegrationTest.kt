@@ -1,5 +1,17 @@
 package jp.co.translacat.languagelearning.features.autopractice.infrastructure
 
+import com.auth0.jwt.JWT
+import com.auth0.jwt.algorithms.Algorithm
+import io.ktor.client.request.*
+import io.ktor.client.statement.*
+import io.ktor.http.*
+import io.ktor.server.config.*
+import io.ktor.server.routing.*
+import io.ktor.server.testing.*
+import jp.co.translacat.languagelearning.bootstrap.configureInternalAuthentication
+import jp.co.translacat.languagelearning.bootstrap.configureSerialization
+import jp.co.translacat.languagelearning.bootstrap.configureStatusPages
+import jp.co.translacat.languagelearning.features.autopractice.api.autoPracticeRoutes
 import jp.co.translacat.languagelearning.features.autopractice.application.*
 import jp.co.translacat.languagelearning.features.autopractice.domain.*
 import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
@@ -17,16 +29,21 @@ import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
 import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseFactory
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
+import jp.co.translacat.languagelearning.shared.security.InternalApiSettings
 import jp.co.translacat.languagelearning.support.LocalScratchMysql
 import jp.co.translacat.languagelearning.support.SettingsFixtures
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonPrimitive
 import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
+import java.util.Date
 import kotlin.test.*
 
 /** MySQL의 실제 unique 키·lease와 원본 답안 조회를 검증한다. */
@@ -313,6 +330,104 @@ class AutoPracticePersistenceIntegrationTest {
                 }
             }
         }
+    }
+
+    /** 実 DB で失敗した予約を署名付き HTTP から同じ ID に戻し、重複配信を防ぐ。 */
+    @Test
+    fun failedUnlinkedReservationCanBeRetriedOnceByItsOwner() {
+        LocalScratchMysql.use { db ->
+            DatabaseFactory(db.settings()).use { factory ->
+                runBlocking {
+                    val runner = JdbcTransactionRunner(factory.database, 4)
+                    val start = LocalDate.of(2026, 12, 4).atTime(10, 0)
+                    val time = ScenarioClock(start)
+                    val store = JdbcAutoPracticeStore(runner, time) { owner, now ->
+                        ExposedLearnerRepository {}.ensureAndLock(owner, now).requireActive()
+                    }
+                    val area = AutoPracticeArea.READING_COMPREHENSION
+                    val native = TestPublisher(runner, time)
+                    val calls = mutableListOf<Long>()
+                    val publisher = object : AutoPracticePublisher by native {
+                        override suspend fun enqueue(
+                            owner: Long, job: AutoPracticeJob, checkLease: suspend () -> Unit,
+                        ): AutoPracticeResource {
+                            calls += job.id
+                            if (owner == 72L || calls.count { it == job.id } < 4) {
+                                throw PracticeFailure("PREPARATION_FAILED", 503)
+                            }
+                            return native.enqueue(owner, job, checkLease)
+                        }
+                    }
+                    val service = AutoPracticeService(store, TestSettings(time), mapOf(area to publisher), { _, _ -> true }, time)
+                    val level = LevelSessionService(ExposedLevelTestUnitOfWork(runner, time), TestLevelContext())
+                    for (owner in listOf(71L, 72L)) {
+                        level.selfSelect(owner, "B2", "reservation-retry-$owner")
+                        service.save(owner, null, planInput("18:00", area))
+                        service.prepareManually(owner)
+                    }
+
+                    // 自動の三回が尽きてから、本人だけが同じ行を再予約できる。
+                    for (minute in listOf(0L, 2L, 4L)) {
+                        time.at(start.plusMinutes(minute))
+                        service.tick { throw it }
+                    }
+                    val failed = service.workspace(71).jobs.single()
+                    val unrecoverable = service.workspace(72).jobs.single()
+                    assertEquals("FAILED", failed.state)
+                    assertNull(failed.resourceId)
+                    assertTrue(failed.canRetryReservation)
+                    verifyReservationRetryRoutes(service, failed.id, unrecoverable.id)
+                    assertEquals("PENDING", service.workspace(71).jobs.single().state)
+                    assertFalse(service.workspace(71).jobs.single().canRetryReservation)
+                    assertTrue(native.enqueues.isEmpty())
+
+                    // 再起動を想定してサービスを作り直しても、DB の予約から各一回だけ配信する。
+                    val restarted = AutoPracticeService(store, TestSettings(time), mapOf(area to publisher), { _, _ -> true }, time)
+                    restarted.tick { throw it }
+                    time.at(start.plusMinutes(9))
+                    restarted.tick { throw it }
+                    val ready = restarted.workspace(71).jobs.single()
+                    assertEquals(failed.id, ready.id)
+                    assertNotNull(ready.resourceId)
+                    assertEquals(listOf(71L to failed.id), native.enqueues)
+                    assertEquals(4, calls.count { it == failed.id })
+                    assertEquals(4, calls.count { it == unrecoverable.id })
+                    assertEquals("FAILED", restarted.workspace(72).jobs.single().state)
+                    assertFalse(restarted.workspace(72).jobs.single().canRetryReservation)
+                    assertFailsWith<LearningBusinessException> { restarted.retryReservation(72, unrecoverable.id) }
+                }
+            }
+        }
+    }
+
+    /** 所有者検証と二重送信を実際の予約用 HTTP エンドポイントで確認する。 */
+    private fun verifyReservationRetryRoutes(service: AutoPracticeService, id: Long, other: Long) = testApplication {
+        environment { config = MapApplicationConfig() }
+        val key = ByteArray(32) { 17 }
+        val auth = InternalApiSettings(enabled = true, secretBase64 = Base64.getEncoder().encodeToString(key))
+        application {
+            configureSerialization()
+            configureStatusPages()
+            configureInternalAuthentication(auth)
+            routing { autoPracticeRoutes(service) }
+        }
+        fun token(owner: Long) = JWT.create().withIssuer(auth.issuer).withAudience(auth.audience).withSubject("$owner")
+            .withClaim("service", auth.callerService).withClaim("tokenUse", "ll-internal")
+            .withArrayClaim("roles", arrayOf("USER")).withIssuedAt(Date.from(Instant.now()))
+            .withExpiresAt(Date.from(Instant.now().plusSeconds(60))).sign(Algorithm.HMAC256(key))
+
+        val base = "/internal/v1/language-learning/auto-practice/jobs"
+        val path = "$base/$id/retry"
+        assertEquals(HttpStatusCode.Unauthorized, client.post(path).status)
+        assertEquals(HttpStatusCode.NotFound, client.post("$base/0/retry") { bearerAuth(token(71)) }.status)
+        assertEquals(HttpStatusCode.BadRequest, client.post(path) { bearerAuth(token(72)) }.status)
+        coroutineScope {
+            val first = async { client.post(path) { bearerAuth(token(71)) }.status }
+            val duplicate = async { client.post(path) { bearerAuth(token(71)) }.status }
+            assertEquals(HttpStatusCode.NoContent, first.await())
+            assertEquals(HttpStatusCode.NoContent, duplicate.await())
+        }
+        assertEquals(HttpStatusCode.NoContent, client.post("$base/$other/retry") { bearerAuth(token(72)) }.status)
     }
 
     private fun planInput(time: String, area: AutoPracticeArea) =

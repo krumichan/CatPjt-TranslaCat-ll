@@ -56,14 +56,23 @@ internal class AutoPracticeService(
         val zone = ZoneId.of(user.timezone)
         val today = now.atZone(zone).toLocalDate()
         val view = store.read {
+            val limits = effectiveLimits(limits(), listeningCap)
+            val activePlan = active(owner)?.plan?.takeIf {
+                pair(it).matches(user.originLanguage, user.learningLanguage)
+            }
+            val retryPlan = activePlan?.takeIf {
+                AutoPracticePolicy.withinLimits(it.areas, limits, admin.maxDailySentenceCount, speakingCap)
+            }
             val assignments = if (user.configured) assignments(
                 owner, checkNotNull(user.originLanguage), checkNotNull(user.learningLanguage),
                 today.minusDays((admin.reviewAvailableDays - 1).coerceAtLeast(2).toLong()), today.plusDays(1),
-            ) else emptyList()
-            val manual = active(owner)?.plan?.takeIf { pair(it).matches(user.originLanguage, user.learningLanguage) }
-                ?.let { manualOption(owner, it, today, now, zone) }
+            ).map { job ->
+                job.copy(canRetryReservation = job.canRetryReservation && retryPlan != null &&
+                    retryReservationAvailable(job, retryPlan, user, today, now))
+            } else emptyList()
+            val manual = activePlan?.let { manualOption(owner, it, today, now, zone) }
             AutoPracticeWorkspace(
-                user.timezone, plans(owner), effectiveLimits(limits(), listeningCap),
+                user.timezone, plans(owner), limits,
                 admin.maxDailySentenceCount,
                 publishers.keys.filterTo(mutableSetOf()) { !it.isPreparedSpeaking || admin.speakingEnabled },
                 assignments, manual, speakingCap,
@@ -79,11 +88,45 @@ internal class AutoPracticeService(
             if (visible) job.copy(state = state) else job.copy(
                 state = if (state in playableStates || state == "EVALUATING") "LOCKED" else state, resourceId = null,
                 availableAt = job.availableAt ?: startOfDay.takeIf { it > readAt }?.toString(),
+                canRetryReservation = false,
             )
         }
         val manual = view.manual?.takeIf { keywordsReady(owner, today) }
         return view.copy(jobs = jobs, manual = manual)
     }
+
+    /** 현재 학습일의 실패한 예약 한 건을 같은 owner 잠금에서 다시 대기 상태로 돌린다. */
+    suspend fun retryReservation(owner: Long, id: Long) {
+        val user = settings.userSnapshot(owner).result.settings
+        val admin = settings.adminPolicy()
+        val listeningCap = listeningCap()
+        val speakingCap = if (admin.speakingEnabled) admin.dailySpeakingSessionLimit else 0
+        val now = clock.instant()
+        val today = now.atZone(ZoneId.of(user.timezone)).toLocalDate()
+
+        store.writeOwner(owner, utc(now)) {
+            val current = active(owner)?.plan ?: invalid("활성 플랜의 회차를 다시 준비할 수 있습니다.")
+            val job = job(owner, id)?.takeIf {
+                retryReservationAvailable(it, current, user, today, now)
+            } ?: invalid("다시 준비할 회차를 찾을 수 없습니다.")
+            if (job.resourceId != null || (job.state in setOf("PENDING", "CLAIMED") &&
+                    job.reason == MANUAL_PREPARATION_RETRY)
+            ) return@writeOwner
+            if (!job.canRetryReservation || !AutoPracticePolicy.withinLimits(
+                    current.areas, effectiveLimits(limits(), listeningCap), admin.maxDailySentenceCount, speakingCap,
+                ) || !retryUnlinkedJob(owner, id, utc(now))
+            ) invalid("현재 상태에서는 이 회차를 다시 준비할 수 없습니다.")
+        }
+    }
+
+    /** 이전 언어, 변경된 플랜, 공개 전·지난 학습일에 대한 새 생성을 막는다. */
+    private fun retryReservationAvailable(
+        job: AutoPracticeJob, plan: AutoPracticePlan, user: UserSettings, today: LocalDate, now: Instant,
+    ): Boolean =
+        job.planId == plan.id && job.planRevision == plan.revision && job.learningDate == today.toString() &&
+            job.area in publishers && user.configured && pair(plan).matches(user.originLanguage, user.learningLanguage) &&
+            ConfiguredLanguagePair(job.originLanguage, job.learningLanguage).matches(user.originLanguage, user.learningLanguage) &&
+            AutoPracticePolicy.isVisible(job, now) && !changesLanguages(user, today)
 
     /** 현재 계정·언어·공개일에 속한 말하기 회차만 사용할 수 있다. */
     suspend fun startPreparedSpeaking(owner: Long, id: Long): Long {
@@ -342,12 +385,14 @@ internal class AutoPracticeService(
             val selected = active(owner)?.plan
             val fresh = this.job(owner, queued.job.id) ?: return@writeOwner null
             val date = LocalDate.parse(fresh.learningDate)
+            val manualRetry = queued.attempts == AUTOMATIC_PREPARATION_ATTEMPTS &&
+                fresh.state == "PENDING" && fresh.reason == MANUAL_PREPARATION_RETRY
             val reason = when {
                 selected == null || selected.id != fresh.planId || selected.revision != fresh.planRevision -> "PLAN_CHANGED"
                 !pair(selected).matches(user.originLanguage, user.learningLanguage) -> "LANGUAGE_CHANGED"
                 changesLanguages(user, date) -> "LANGUAGE_CHANGED"
                 date.isBefore(localDate) -> "DAY_EXPIRED"
-                queued.attempts >= 3 -> "RETRY_LIMIT"
+                queued.attempts >= AUTOMATIC_PREPARATION_ATTEMPTS && !manualRetry -> "RETRY_LIMIT"
                 !AutoPracticePolicy.withinLimits(selected.areas, effectiveLimits(limits(), listeningCap), writingCap, speakingCap) ->
                     "LIMIT_CHANGED"
                 fresh.area !in publishers -> "AREA_UNAVAILABLE"
@@ -396,7 +441,7 @@ internal class AutoPracticeService(
             // 정해진 난이도 제한은 같은 입력으로 풀리지 않는다. 정책 코드와 단계만 남긴다.
             val state = when {
                 code == PracticePolicy.B5_STRUCTURE_DEFERRED -> "BLOCKED"
-                queued.attempts >= 2 -> "FAILED"
+                queued.attempts + 1 >= AUTOMATIC_PREPARATION_ATTEMPTS -> "FAILED"
                 else -> "PENDING"
             }
             val failedAt = utc(clock.instant())

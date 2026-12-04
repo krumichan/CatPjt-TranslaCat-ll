@@ -61,6 +61,8 @@ internal interface AutoPracticeTransaction {
         manual: Boolean = false, rolloverAt: LocalDateTime? = null, availableAt: LocalDateTime? = null,
     )
     fun job(user: Long, id: Long): AutoPracticeJob?
+    /** 자동 시도를 마친 미연결 회차에 기존 ID로 수동 시도 한 번을 예약한다. */
+    fun retryUnlinkedJob(user: Long, id: Long, now: LocalDateTime): Boolean
     fun manualRound(user: Long, plan: AutoPracticePlan, date: LocalDate): List<AutoPracticeJob>
     fun settleManual(user: Long, plan: AutoPracticePlan, date: LocalDate, availableAt: LocalDateTime? = null)
     fun keepManualRounds(user: Long, before: LocalDate? = null)
