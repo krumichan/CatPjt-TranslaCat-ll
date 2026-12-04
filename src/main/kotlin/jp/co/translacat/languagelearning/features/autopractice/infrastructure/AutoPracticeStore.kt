@@ -156,6 +156,13 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         user, id, row = ::queuedJob,
     ).singleOrNull()?.job
 
+    override fun retryUnlinkedJob(user: Long, id: Long, now: LocalDateTime): Boolean = execute(
+        """UPDATE language_learning_auto_practice_job
+            SET state='PENDING',reason=?,lease_token=NULL,next_attempt_at=?
+            WHERE user_id=? AND id=? AND state='FAILED' AND resource_id IS NULL AND attempts=?""",
+        MANUAL_PREPARATION_RETRY, now, user, id, AUTOMATIC_PREPARATION_ATTEMPTS,
+    ) == 1
+
     /** 公開メタデータ追加前の予約で使われていた学習者の時間帯を読む。 */
     fun learnerZone(user: Long): ZoneId? = query(
         "SELECT timezone FROM language_learning_user_setting WHERE user_id=?", user,
@@ -311,6 +318,8 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
             AutoPracticeArea.valueOf(row.getString("area")), json.decodeFromString(row.getString("quantity_json")),
             row.getString("state"), row.getString("resource_id"), row.getString("reason"),
             row.getString("requested_date"), instant(row, "rollover_at"), instant(row, "available_at"),
+            canRetryReservation = row.getString("state") == "FAILED" && row.getString("resource_id") == null &&
+                row.getInt("attempts") == AUTOMATIC_PREPARATION_ATTEMPTS,
         ),
         row.getInt("attempts"),
     )
