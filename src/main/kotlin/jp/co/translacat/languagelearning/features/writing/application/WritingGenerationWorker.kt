@@ -284,6 +284,7 @@ internal class WritingGenerationWorker(
                         val assessment = review.assess(
                             scopedRequest, draft, firstCandidateId,
                             minOf(overallDeadline, clock.instant().plusSeconds(30)), activeRepair,
+                            recoveryDeadlineUtc = overallDeadline,
                             onModelCall = { reviewCalls++ },
                         )
                         val repairPlan = if (activeRepair == null && !repairUsed && !sourceRecoveryUsed &&

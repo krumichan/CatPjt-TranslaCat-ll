@@ -4,12 +4,16 @@ import jp.co.translacat.languagelearning.support.withWritingReviewFixtures
 import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingCandidatePolicy
 import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingSourceRecovery
 import jp.co.translacat.languagelearning.features.writing.domain.policy.WritingReviewProtocolException
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionCommand
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionResult
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -22,6 +26,46 @@ class WritingReviewExecutionRetryTest {
             ),
         ).readText(),
     ).jsonObject
+
+    /** 가이드 작문 검증의 시간 초과만 남은 전체 마감 안에서 같은 후보로 재시도한다. */
+    @Test
+    fun `가이드 후보 검증 시간 초과 시 전체 마감만큼 한 번 더 요청한다`() = runBlocking {
+        val initial = Instant.parse("2026-12-04T00:00:00Z")
+        val firstDeadline = initial.plusSeconds(30)
+        val draft = WritingCandidatePolicy.parse(golden.getValue("localized").jsonObject)
+        val request = golden.getValue("request").jsonObject
+        val cases = listOf(
+            Triple("GUIDED", initial.plusSeconds(60), initial.plusSeconds(60)),
+            Triple("GUIDED", initial.plusSeconds(240), initial.plusSeconds(75)),
+            Triple("GUIDED", firstDeadline, null),
+            Triple("TRANSLATION", initial.plusSeconds(240), null),
+        )
+
+        // 첫 검증 마감을 재현하고 재호출의 내용과 시간 경계를 모두 확인한다.
+        for ((type, overall, expectedRetryDeadline) in cases) {
+            var now = initial
+            val clock = object : Clock() {
+                override fun instant() = now
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+                override fun withZone(zone: ZoneId): Clock = fixed(now, zone)
+            }
+            val commands = mutableListOf<ModelExecutionCommand>()
+            val execution = WritingReviewExecution(ModelExecutionPort { command ->
+                commands += command
+                now = command.deadlineUtc
+                throw ModelExecutionFailure("MODEL_DEADLINE_EXCEEDED", 504, false)
+            }, clock)
+            val input = JsonObject(request + ("writingType" to JsonPrimitive(type)))
+            val failure = assertFailsWith<ModelExecutionFailure> {
+                execution.assess(input, draft, "deadline-case", firstDeadline, recoveryDeadlineUtc = overall)
+            }
+
+            assertEquals("MODEL_DEADLINE_EXCEEDED", failure.code)
+            val first = commands.first()
+            assertEquals(firstDeadline, first.deadlineUtc)
+            assertEquals(listOfNotNull(first, expectedRetryDeadline?.let { first.copy(deadlineUtc = it) }), commands)
+        }
+    }
 
     @Test
     fun `일반 복구본의 프로토콜 실패는 같은 후보로 한 번만 재검증한다`() = runBlocking {

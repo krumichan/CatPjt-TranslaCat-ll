@@ -26,6 +26,7 @@ internal class WritingReviewExecution(
         repairPlan: WritingDifficultyRepairPlan? = null,
         adjudicator: Boolean = false,
         sourceRecovery: WritingSourceRecovery.Evidence? = null,
+        recoveryDeadlineUtc: Instant = deadlineUtc,
         onModelCall: () -> Unit = {},
     ): Result {
         require(repairPlan == null || sourceRecovery == null)
@@ -66,11 +67,12 @@ internal class WritingReviewExecution(
             else "LANGUAGE_LEARNING_WRITING_TASK_VERIFICATION",
         )
         val attemptLimit = if (adjudicator || repairPlan != null) 1 else 2
+        var activeCommand = command
         for (attempt in 1..attemptLimit) {
             try {
-                // 일반 검증의 기존 1회 복구만 허용하고 같은 후보 ID·Schema·deadline을 유지한다.
+                // 일반 검증의 기존 1회 복구만 허용하고 후보 ID와 스키마를 고정한다.
                 onModelCall()
-                val raw = model.execute(command).output as? JsonObject
+                val raw = model.execute(activeCommand).output as? JsonObject
                     ?: throw WritingReviewProtocolException("VERIFIER_RESPONSE_TYPE_INVALID")
 
                 // Provider 출력은 승인 전에 Pydantic과 같은 교차 필드 및 입력 결합 조건을 다시 검사한다.
@@ -86,10 +88,23 @@ internal class WritingReviewExecution(
                 )?.let { throw WritingReviewProtocolException(it) }
                 return Result(review, contentHash)
             } catch (failure: WritingReviewProtocolException) {
-                if (attempt == attemptLimit || !clock.instant().isBefore(deadlineUtc)) throw failure
+                if (attempt == attemptLimit || !clock.instant().isBefore(activeCommand.deadlineUtc)) throw failure
             } catch (failure: ModelExecutionFailure) {
-                val remaining = Duration.between(clock.instant(), deadlineUtc).toMillis()
-                if (attempt == attemptLimit || !failure.retryable || remaining <= 300) throw failure
+                if (attempt == attemptLimit) throw failure
+                val now = clock.instant()
+
+                // 가이드 작문은 전체 마감에 여유가 있을 때만 같은 후보의 검증을 한 번 다시 요청한다.
+                if (writingType == WritingType.GUIDED && sourceRecovery == null &&
+                    failure.code == "MODEL_DEADLINE_EXCEEDED" && recoveryDeadlineUtc > deadlineUtc
+                ) {
+                    val next = minOf(recoveryDeadlineUtc, now.plusSeconds(45))
+                    if (Duration.between(now, next).toMillis() <= 300) throw failure
+                    activeCommand = command.copy(deadlineUtc = next)
+                    continue
+                }
+
+                val remaining = Duration.between(now, activeCommand.deadlineUtc).toMillis()
+                if (!failure.retryable || remaining <= 300) throw failure
                 delay(250)
             }
         }
