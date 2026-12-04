@@ -1,0 +1,55 @@
+name: Guided writing and reservation recovery LL candidate
+on:
+  push:
+    branches: [ci/guided-reservation-retry-20261204-r2]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: synthetic-ci-only
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
+          --health-interval=10s --health-timeout=5s --health-retries=12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c55a6f69a5e0772e01611ee42f90b89fe9905817
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Verify pinned source and deployment contracts
+        run: |
+          test "$(git rev-parse HEAD)" = "c55a6f69a5e0772e01611ee42f90b89fe9905817"
+          chmod +x gradlew
+          python3 -m unittest discover -s deploy/oci/tests -v
+      - name: Run unit tests and assemble
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+        run: ./gradlew --no-daemon --max-workers=1 test assemble
+      - name: Run all database integrations on isolated MySQL
+        env:
+          JAVA_TOOL_OPTIONS: -Duser.timezone=UTC
+          LL_TEST_MYSQL_URL: jdbc:mysql://127.0.0.1:3306/?allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC
+          LL_TEST_MYSQL_USERNAME: root
+          LL_TEST_MYSQL_PASSWORD: synthetic-ci-only
+          LL_DELETION_TEST_OUTPUT_DIR: ${{ runner.temp }}/ll-deletion-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          mkdir -p -- "$LL_DELETION_TEST_OUTPUT_DIR"
+          ./gradlew --no-daemon --max-workers=1 databaseIntegrationTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ll-guided-reservation-test-results
+          path: build/test-results/
