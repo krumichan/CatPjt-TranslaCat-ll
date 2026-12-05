@@ -9,6 +9,7 @@ import jp.co.translacat.languagelearning.features.keyword.application.KeywordLea
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordOperations
 import jp.co.translacat.languagelearning.features.keyword.domain.policy.KeywordSelectionPolicy
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningSetState
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningTaskSelectionPolicy
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
@@ -24,6 +25,7 @@ internal class ListeningContextService(
     private val work: ListeningUnitOfWork,
     private val learningFacts: KeywordLearningFacts,
     private val autoPractice: AutoPracticeAccess? = null,
+    private val defaultVoice: ListeningVoice? = null,
 ) {
     suspend fun getOrCreate(
         userId: Long, learningMode: String = "DICTATION",
@@ -151,12 +153,13 @@ internal class ListeningContextService(
                 put("policyVersion", policy.profilePolicyVersion)
                 put("modelConfigVersion", policy.modelConfigVersion)
                 put("contentDiversityPolicyVersion", "language-learning-diversity")
+                // 세트를 생성할 때 공급자 경계를 고정해 뒤늦은 재시도도 같은 경로로 보낸다.
                 put(
                     "referenceVoice",
                     buildJsonObject {
                         put("locale", language)
-                        put("voiceKey", "marin")
-                        put("version", "openai-speech-v1")
+                        put("voiceKey", defaultVoice?.id ?: "marin")
+                        put("version", if (defaultVoice == null) "openai-speech-v1" else ListeningVoice.VERSION)
                         put("accent", "STANDARD")
                     },
                 )
