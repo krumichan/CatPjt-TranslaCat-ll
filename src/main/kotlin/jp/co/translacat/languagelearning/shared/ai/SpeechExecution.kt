@@ -2,6 +2,9 @@ package jp.co.translacat.languagelearning.shared.ai
 
 import java.time.Instant
 
+/** 공용 Qwen 리스닝의 콜드 스타트까지 포함한 호출 기한을 초 단위로 제공한다. */
+internal const val QWEN_LISTENING_TIMEOUT_SECONDS = 45L
+
 internal data class SpeechSynthesisCommand(
     val text: String,
     val voice: String,

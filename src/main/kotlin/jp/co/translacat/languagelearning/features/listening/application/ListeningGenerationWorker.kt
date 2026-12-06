@@ -8,6 +8,7 @@ import jp.co.translacat.languagelearning.features.listening.domain.policy.Listen
 import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningProtocolFailure
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
+import jp.co.translacat.languagelearning.shared.ai.QWEN_LISTENING_TIMEOUT_SECONDS
 import jp.co.translacat.languagelearning.shared.ai.SpeechExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.SpeechSynthesisCommand
 import jp.co.translacat.languagelearning.shared.ai.SpeechSynthesisResult
@@ -204,10 +205,11 @@ internal class ListeningGenerationWorker(
         }
         var result: SpeechSynthesisResult? = null
 
-        // 기존 TTS stage 자동 재시도만 사용한다. 호출별 30초와 공통 deadline을 모두 유지한다.
+        // 공용 Qwen에는 콜드 스타트 시간을 포함한다. 단계 재시도는 같은 요청 키와 전체 기한을 유지한다.
+        val timeoutSeconds = if (useListeningPreset) QWEN_LISTENING_TIMEOUT_SECONDS else 30L
         for (attempt in 0..policy.automaticRetryLimit) {
             try {
-                result = budget.call(deadline, 30) { callDeadline ->
+                result = budget.call(deadline, timeoutSeconds) { callDeadline ->
                     speech.synthesize(
                         SpeechSynthesisCommand(
                             item.content.getValue("sourceText").jsonPrimitive.content,
