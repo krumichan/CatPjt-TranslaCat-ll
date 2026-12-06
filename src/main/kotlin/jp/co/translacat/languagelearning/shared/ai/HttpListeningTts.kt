@@ -58,7 +58,7 @@ internal class HttpListeningTts(
      * 상위 취소를 전달하고 기한·격리 공급자 오류는 기존 LL의 기술 오류 타입으로 변환한다.
      */
     override suspend fun synthesize(command: SpeechSynthesisCommand): SpeechSynthesisResult {
-        val deadline = minOf(command.deadlineUtc, clock.instant().plusSeconds(30))
+        val deadline = minOf(command.deadlineUtc, clock.instant().plusSeconds(QWEN_LISTENING_TIMEOUT_SECONDS))
         val language = command.language.lowercase(Locale.ROOT).substringBefore('-')
         val voice = voices[command.voice] ?: throw ModelExecutionFailure("SPEECH_VOICE_UNMAPPED", 502, false)
         if (language !in setOf("ja", "en", "ko")) {
