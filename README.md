@@ -478,3 +478,9 @@ promptだけの変更で解決する問題か、保存状態・不変条件・�
 切替後もBE公開契約、内部認証、LL data所有権、AI実行契約、音声保存/cleanup、再起動後job復旧を合わせて確認する必要があります。process生存・単体test・実Provider品質・本番配置はそれぞれ別検証結果として記録します。
 
 **관련 소스 / 関連ソース:** [Lifecycle / feature composition](src/main/kotlin/jp/co/translacat/languagelearning/bootstrap) · [Operational scripts](scripts) · [Verification utilities](tools)
+
+## 서버 이전 준비
+
+Kotlin·Ktor 언어학습 서버는 학습 세션과 답안을 전용 DB에 보관합니다. 리스닝은 공용 TTS에서 모노 PCM WAV를 받아 사용하며, 자체 학습 상태와 합성 작업 상태를 각각 유지합니다. 맥미니에서 학습 재개와 공용 TTS HTTP 호출을 확인했습니다.
+
+[서비스 저장소와 공통 개발 문서](https://github.com/KrumiChan/CatPjt-TranslaCat-docs)

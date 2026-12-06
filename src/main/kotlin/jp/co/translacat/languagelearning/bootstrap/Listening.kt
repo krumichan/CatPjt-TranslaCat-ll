@@ -9,11 +9,14 @@ import jp.co.translacat.languagelearning.features.keyword.application.KeywordLea
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordOperations
 import jp.co.translacat.languagelearning.features.listening.api.listeningRoutes
 import jp.co.translacat.languagelearning.features.listening.application.*
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedListeningUnitOfWork
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
+import jp.co.translacat.languagelearning.shared.ai.HttpListeningTts
 import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechTranscription
+import jp.co.translacat.languagelearning.shared.ai.SpeechExecutionPort
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
@@ -21,7 +24,9 @@ import kotlinx.coroutines.sync.Semaphore
 import java.time.Duration
 import java.time.ZonedDateTime
 
+/** 리스닝의 작업·저장소·HTTP 경로를 준비하고 실제 선택한 음성 어댑터를 워커 수명과 함께 관리한다. */
 internal suspend fun Application.configureListening() {
+    // 내부 인증과 격리 DB 설정이 준비된 경우에만 리스닝 의존성을 연결한다.
     fun value(key: String) = environment.config.propertyOrNull(key)?.getString()
     if (value("listening.enabled")?.toBooleanStrictOrNull() != true) return
     check(loadInternalApiSettings().enabled && dependencies.resolve<DatabaseSettings>().enabled)
@@ -29,14 +34,36 @@ internal suspend fun Application.configureListening() {
     val work = ExposedListeningUnitOfWork(runner)
     val settings = dependencies.resolve<SettingsServiceOperations>()
     val model = dependencies.resolve<HttpModelExecution>()
-    val speech = HttpSpeechExecution(checkNotNull(value("aiServer.url")), checkNotNull(value("aiServer.apiKey")))
-    val transcription =
-        HttpSpeechTranscription(checkNotNull(value("aiServer.url")), checkNotNull(value("aiServer.apiKey")))
-    monitor.subscribe(ApplicationStopped) { speech.close(); transcription.close() }
+    // 기존 세트의 OpenAI 음성과 대체 어댑터 설정이 없는 실행은 현재 AI 경로를 사용한다.
+    val aiUrl = checkNotNull(value("aiServer.url"))
+    val aiKey = checkNotNull(value("aiServer.apiKey"))
+    val aiSpeech = HttpSpeechExecution(aiUrl, aiKey)
+    val commonTts = value("listening.tts.url")?.takeIf(String::isNotBlank)?.let { url ->
+        HttpListeningTts(
+            url, checkNotNull(value("listening.tts.token")),
+            mapOf(
+                ListeningVoice.VOICE_1.id to checkNotNull(value("listening.tts.voice1")),
+                ListeningVoice.VOICE_2.id to checkNotNull(value("listening.tts.voice2")),
+            ),
+        )
+    }
+    val speech = SpeechExecutionPort { command ->
+        val adapter = if (command.useListeningPreset) commonTts ?: aiSpeech else aiSpeech
+        adapter.synthesize(command)
+    }
+    val transcription = HttpSpeechTranscription(aiUrl, aiKey)
+    monitor.subscribe(ApplicationStopped) {
+        commonTts?.close()
+        aiSpeech.close()
+        transcription.close()
+    }
+
+    // 기존 읽기·세션·채점 정책은 LL의 포트와 저장소에 연결한다.
     val context = ListeningContextService(
         settings, dependencies.resolve<KeywordOperations>(), work,
         dependencies.resolve<KeywordLearningFacts>(),
         dependencies.resolve<AutoPracticeAccess>(),
+        defaultVoice = commonTts?.let { ListeningVoice.DEFAULT },
     )
     val publication = dependencies.resolve<AutoPracticePublication>()
     val reads = ListeningReadService(work, settings, publication)

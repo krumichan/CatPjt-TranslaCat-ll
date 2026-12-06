@@ -188,11 +188,20 @@ internal class ListeningGenerationWorker(
             work.write(claim.userId) { finish(claim) }
             return
         }
-        val voice = snapshot.request.getValue("referenceVoice").jsonObject
-        check(
-            voice.getValue("version").jsonPrimitive.content == "openai-speech-v1" &&
-                voice.getValue("voiceKey").jsonPrimitive.content in setOf("marin", "cedar"),
-        )
+        // 이전 세트의 음성 작업을 재시도할 때도 세트 생성 시 고정한 음성을 사용한다.
+        val referenceVoice = snapshot.request.getValue("referenceVoice").jsonObject
+        val voiceId = referenceVoice.getValue("voiceKey").jsonPrimitive.content
+        val useListeningPreset = when (referenceVoice.getValue("version").jsonPrimitive.content) {
+            ListeningVoice.VERSION -> {
+                check(ListeningVoice.fromId(voiceId) != null)
+                true
+            }
+            "openai-speech-v1" -> {
+                check(voiceId in setOf("marin", "cedar"))
+                false
+            }
+            else -> error("Unknown listening voice version")
+        }
         var result: SpeechSynthesisResult? = null
 
         // 기존 TTS stage 자동 재시도만 사용한다. 호출별 30초와 공통 deadline을 모두 유지한다.
@@ -202,8 +211,8 @@ internal class ListeningGenerationWorker(
                     speech.synthesize(
                         SpeechSynthesisCommand(
                             item.content.getValue("sourceText").jsonPrimitive.content,
-                            voice.getValue("voiceKey").jsonPrimitive.content,
-                            snapshot.learningLanguage, "NORMAL", callDeadline, "ll-listening-tts-${claim.id}",
+                            voiceId, snapshot.learningLanguage, "NORMAL", callDeadline, "ll-listening-tts-${claim.id}",
+                            useListeningPreset = useListeningPreset,
                         ),
                     )
                 }

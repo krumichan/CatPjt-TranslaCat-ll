@@ -45,6 +45,11 @@ practice:
   generationTier: SOL
 listening:
   enabled: true
+  tts:
+    url: ${LL_TTS_URL:}
+    token: ${LL_TTS_TOKEN:}
+    voice1: ${LL_TTS_VOICE_1:}
+    voice2: ${LL_TTS_VOICE_2:}
 speaking:
   enabled: true
   ttsModel: ${LL_SPEAKING_TTS_MODEL}

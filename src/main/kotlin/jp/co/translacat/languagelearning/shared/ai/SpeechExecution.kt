@@ -9,6 +9,7 @@ internal data class SpeechSynthesisCommand(
     val speed: String,
     val deadlineUtc: Instant,
     val requestId: String,
+    val useListeningPreset: Boolean = false,
 ) {
     init {
         require(text.isNotBlank() && text.length <= 4096)

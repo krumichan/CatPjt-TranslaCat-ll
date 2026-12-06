@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """OCI LL/CHAT 릴리스. root에서 실행; SQL 원문/비밀번호를 로그에 쓰지 않는다."""
 from __future__ import annotations
-import argparse, base64, fcntl, signal, hashlib, ipaddress, json, os, re, shutil, ssl, subprocess, sys, time
+import argparse, base64, fcntl, signal, hashlib, ipaddress, json, os, re, shutil, ssl, stat, subprocess, sys, time
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import urlopen, Request
@@ -112,6 +112,38 @@ def connection(c, migrate=False):
         'SslMode':'VerifyCA','SslCa':'/run/config/mysql-ca.pem',
         'MaximumPoolSize':4,'Connection Timeout':10}.items())+';'
 
+
+def shared_tts_env():
+    """OCI의 root 전용 파일에서 LL 런타임에 필요한 공용 TTS 설정을 읽는다."""
+    path = ROOT / 'll' / 'shared-tts.json'
+    try:
+        config_stat = path.lstat()
+    except FileNotFoundError:
+        return {}
+
+    need(stat.S_ISREG(config_stat.st_mode) and config_stat.st_uid == 0 and
+         stat.S_IMODE(config_stat.st_mode) == 0o600, 'SHARED_TTS_FILE_PERMISSIONS')
+    try:
+        config = json.loads(path.read_text())
+    except (OSError, UnicodeError, ValueError):
+        raise DeployError('SHARED_TTS_CONFIG_INVALID') from None
+
+    # 앱은 LL의 고정 Docker 브리지로만 전송한다. 브리지에서 도쿄 TLS를 검증한다.
+    need(isinstance(config, dict) and set(config) == {'url', 'token', 'voice1', 'voice2'},
+         'SHARED_TTS_CONFIG_INVALID')
+    need(config['url'] == 'http://172.18.0.1:18110', 'SHARED_TTS_ORIGIN')
+    token = config['token']
+    need(isinstance(token, str) and re.fullmatch(r'[!-~]{20,256}', token), 'SHARED_TTS_TOKEN')
+    need({config['voice1'], config['voice2']} == {'qwen-prepared-01', 'qwen-prepared-02'},
+         'SHARED_TTS_VOICES')
+    return {
+        'LL_TTS_URL': config['url'],
+        'LL_TTS_TOKEN': token,
+        'LL_TTS_VOICE_1': config['voice1'],
+        'LL_TTS_VOICE_2': config['voice2'],
+    }
+
+
 def materialize(c, release, migrate=False):
     service=c['service']; dst=release/('migration' if migrate else 'runtime')
     dst.mkdir(mode=0o700)
@@ -132,6 +164,7 @@ def materialize(c, release, migrate=False):
             env.update(LL_INTERNAL_JWT_SECRET_BASE64=c['internal_jwt_key_base64'],AI_SERVER_URL=c['ai_url'],AI_SERVER_API_KEY=c['ai_api_key'],
                 LL_LEVEL_TEST_AUDIO_UPLOAD_BASE_URL=c['audio_base_url'],LL_LEVEL_TEST_AUDIO_ROOT='/app/data/level-test-audio',
                 LL_SPEAKING_TTS_MODEL=c['tts_model'])
+            env.update(shared_tts_env())
     else:
         write(dst/'db_connection',connection(c,migrate))
         if not migrate:

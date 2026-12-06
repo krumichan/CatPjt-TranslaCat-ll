@@ -10,6 +10,11 @@ DB TLS는 검토한 MySQL CA의 VERIFY_CA, 서버 간 HTTPS는 IP SAN이 있는 
 
 LL은 Redis를 사용하지 않으며 생성하지 않는다. 오디오 named volume을 보존한다.
 
+공용 듣기 합성을 활성화하려면 LL 호스트의 root 소유 `/srv/translacat/ll/shared-tts.json`을 모드
+`0600`으로 준비한다. `url`은 내부 브리지 `http://172.18.0.1:18110`이며, `token`에는 LL 전용
+자격을 사용한다. `voice1`, `voice2`에 `qwen-prepared-01`, `qwen-prepared-02`를 지정한다.
+브리지는 도쿄의 공용 TTS TLS 경로와 연결되며 자격 파일은 운영 LL의 런타임에만 적용된다.
+
 ## 로컬 검증
 
 ```bash
