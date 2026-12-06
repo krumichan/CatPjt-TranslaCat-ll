@@ -53,6 +53,16 @@ class ValidationTests(unittest.TestCase):
             c=config(service);args=d.base_args(c,Path('/tmp/config'),'test',IMAGE)
             self.assertNotIn('--privileged',args);self.assertIn('--read-only',args)
             self.assertIn('127.0.0.1:8081:8081' if service=='ll' else '127.0.0.1:5085:8080',args)
+
+    def test_only_ll_schema_startup_can_use_two_logical_cpus(self):
+        """별도 DB 점검에만 초기화 CPU를 늘리고 앱과 CHAT 한도는 유지한다."""
+        with patch.object(d.os, 'cpu_count', return_value=2):
+            for service, options, expected in (
+                ('ll', {}, '1'), ('ll', {'migration': True}, '2'),
+                ('ll', {'validation': True}, '2'), ('chat', {'migration': True}, '1'),
+            ):
+                args = d.base_args(config(service), Path('/tmp/config'), 'test', IMAGE, **options)
+                self.assertEqual(args[args.index('--cpus') + 1], expected)
     def test_connection_password_quoted_as_data(self):
         c=config('chat');c['database']['password']='Semi;colon"$notexecuted'
         s=d.connection(c)
