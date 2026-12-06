@@ -245,9 +245,12 @@ def base_args(c, cfg, name, image, *, migration=False, validation=False):
     need(not (migration and validation),'CONFLICTING_DATABASE_MODES')
     need(not validation or c['service']=='ll','VALIDATION_ONLY_SUPPORTED_FOR_LL')
     s=c['service']; net='translacat-'+s+'-egress'
+
+    # LL DB 점검은 기존 앱이 실행 중일 때 시작한다. 초기 JDBC TLS 연결에 호스트의 두 논리 CPU를 허용한다.
+    startup_cpus = min(2, os.cpu_count() or 1) if s == 'll' and (migration or validation) else 1
     args=['docker','create','--name',name,'--label',f'tc.owner={OWNER}','--label',f'tc.service={s}',
         '--init','--user','10001:10001','--read-only','--cap-drop','ALL','--security-opt','no-new-privileges:true',
-        '--pids-limit','192','--memory','640m' if s=='ll' else '512m','--cpus','1',
+        '--pids-limit','192','--memory','640m' if s=='ll' else '512m','--cpus',str(startup_cpus),
         '--tmpfs','/tmp:rw,nosuid,size=96m,mode=1777','--network',net,
         '--mount',f'type=bind,src={cfg},dst=/run/config,readonly']
     if validation:
