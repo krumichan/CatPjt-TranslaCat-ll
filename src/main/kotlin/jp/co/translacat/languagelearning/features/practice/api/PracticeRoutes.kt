@@ -10,6 +10,7 @@ import jp.co.translacat.languagelearning.features.practice.application.PracticeA
 import jp.co.translacat.languagelearning.features.practice.application.PracticeContextService
 import jp.co.translacat.languagelearning.features.practice.application.PracticeGenerationState
 import jp.co.translacat.languagelearning.features.practice.application.PracticeReadService
+import jp.co.translacat.languagelearning.features.practice.application.ReadingStudySupport
 import jp.co.translacat.languagelearning.features.practice.domain.PracticeDomain
 import jp.co.translacat.languagelearning.features.practice.domain.PracticeFailure
 import jp.co.translacat.languagelearning.features.practice.domain.PracticePolicy
@@ -31,6 +32,7 @@ internal fun Route.practiceRoutes(
     answers: PracticeAnswerService,
     generation: PracticeGenerationState,
     learningDate: suspend (Long) -> LocalDate,
+    study: ReadingStudySupport? = null,
 ) {
     authenticate(INTERNAL_AUTH) {
         route("/internal/v1/language-learning/practice") {
@@ -87,6 +89,25 @@ internal fun Route.practiceRoutes(
                     )
                 }
             }
+            if (study != null) {
+                route("/sets/{setId}/questions/{questionId}/study") {
+                    get {
+                        call.practiceResponse {
+                            study.get(call.userId(), call.studyId("setId"), call.studyId("questionId"))
+                        }
+                    }
+                    post("/furigana") {
+                        call.practiceResponse {
+                            study.markFurigana(call.userId(), call.studyId("setId"), call.studyId("questionId"))
+                        }
+                    }
+                    post("/translations") {
+                        call.practiceResponse {
+                            study.prepareTranslation(call.userId(), call.studyId("setId"), call.studyId("questionId"))
+                        }
+                    }
+                }
+            }
             get("/vocabulary/mastery") {
                 call.practiceResponse { reads.mastery(call.userId()) }
             }
@@ -101,6 +122,9 @@ internal fun Route.practiceRoutes(
         }
     }
 }
+
+/** 학습 보조 요청도 나머지 연습 API에서 쓰는 공개 ID를 해석한다. */
+private fun ApplicationCall.studyId(name: String): Long = LearningPublicId.decode(parameters[name])
 
 private fun ApplicationCall.userId() = checkNotNull(principal<InternalUserPrincipal>()).user.userId
 private fun ApplicationCall.domain() = try {
