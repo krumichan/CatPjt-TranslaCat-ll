@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.client.request.*
@@ -104,7 +105,7 @@ class CuratedWritingHttpDatabaseIntegrationTestSemantic {
 
                 // 실제 제출 전에 이전 정책의 대기 상태를 심어 보존 대상 경로를 분명히 한다.
                 CuratedWritingLegacySemanticSeed.pending(runner, snapshots,
-                    CuratedWritingStore.Start(user, date, jp.co.translacat.languagelearning.features.writing.domain.model.WritingType.TRANSLATION,
+                    CuratedWritingStart(user, date, jp.co.translacat.languagelearning.features.writing.domain.model.WritingType.TRANSLATION,
                         "ko", "ja", false, true, 7), LearningPublicId.decode(itemId),
                     CuratedWritingSemanticTestModel.answer, item.getValue("contentRevision").jsonPrimitive.content, clock)
                 assertEquals(0, calls)

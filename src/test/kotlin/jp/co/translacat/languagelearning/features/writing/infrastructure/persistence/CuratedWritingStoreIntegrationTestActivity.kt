@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.application.QueryGrowth
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.ExposedGrowthUnitOfWork
@@ -25,7 +26,7 @@ import kotlin.test.*
 class CuratedWritingStoreIntegrationTestActivity {
     private val clock = Clock.fixed(Instant.parse("2026-10-10T15:05:00Z"), ZoneOffset.UTC)
     private val date = LocalDate.parse("2026-10-11")
-    private fun request(user: Long) = CuratedWritingStore.Start(user, date, WritingType.FREE, "ko", "ja", false, true, 7)
+    private fun request(user: Long) = CuratedWritingStart(user, date, WritingType.FREE, "ko", "ja", false, true, 7)
     private fun JsonObject.id() = LearningPublicId.decode(getValue("dailySetId").jsonPrimitive.content)
     private fun JsonObject.items() = getValue("items").jsonArray.map { it.jsonObject }
     private fun JsonObject.activity() = getValue("activity").jsonObject
@@ -37,7 +38,7 @@ class CuratedWritingStoreIntegrationTestActivity {
                 createdAt = now, updatedAt = now))
         }
     }
-    private suspend fun submit(plans: CuratedWritingPlanStore, req: CuratedWritingStore.Start, item: JsonObject) =
+    private suspend fun submit(plans: CuratedWritingPlanStore, req: CuratedWritingStart, item: JsonObject) =
         plans.submit(req, LearningPublicId.decode(item.getValue("itemId").jsonPrimitive.content),
             "学習回答 ${item.getValue("order")}", item.getValue("contentRevision").jsonPrimitive.content)
 

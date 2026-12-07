@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
 import jp.co.translacat.languagelearning.features.writing.domain.policy.*
@@ -18,7 +19,7 @@ import kotlin.test.*
 class CuratedWritingStoreIntegrationTestPreparedReplacement {
     private val clock = Clock.fixed(Instant.parse("2026-10-13T03:00:00Z"), ZoneOffset.UTC)
     private val owner = 73101L
-    private val request = CuratedWritingStore.Start(owner, LocalDate.parse("2026-10-13"), WritingType.FREE,
+    private val request = CuratedWritingStart(owner, LocalDate.parse("2026-10-13"), WritingType.FREE,
         "ko", "ja", false, true, 7)
 
     private class Fixture(val runner: JdbcTransactionRunner, val generation: CuratedWritingGenerationStore,

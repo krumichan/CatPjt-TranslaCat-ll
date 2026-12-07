@@ -1,5 +1,7 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingPlanOperations
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingDifficulty
 import jp.co.translacat.languagelearning.features.growth.domain.policy.GrowthLanguageScope
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
@@ -22,13 +24,13 @@ internal class CuratedWritingPlanStore(
     private val transactions: JdbcTransactionRunner,
     private val snapshots: CuratedWritingStore,
     private val releaseId: String,
-    val limits: CuratedWritingPlanLimits = CuratedWritingPlanLimits(),
+    override val limits: CuratedWritingPlanLimits = CuratedWritingPlanLimits(),
     private val clock: Clock = Clock.systemUTC(),
     private val feedback: CuratedWritingFeedbackWorker? = null,
-) {
+) : CuratedWritingPlanOperations {
     data class SupplyClaim(val userId: Long, val setId: Long, val planRevision: Int, val token: String)
 
-    fun config(qaOnly: Boolean): JsonObject = buildJsonObject {
+    override fun config(qaOnly: Boolean): JsonObject = buildJsonObject {
         put("policyVersion", CuratedWritingPlanPolicy.policyVersion)
         put("defaultTargetItemCount", 5.coerceAtMost(limits.maxTargetItemCount))
         put("minTargetItemCount", 1)
@@ -42,7 +44,7 @@ internal class CuratedWritingPlanStore(
             WritingDifficulty.CHALLENGE to 20)))
     }
 
-    suspend fun preview(request: CuratedWritingStore.Start, target: Int): JsonObject = transactions.read {
+    override suspend fun preview(request: CuratedWritingStart, target: Int): JsonObject = transactions.read {
         limits.requireTarget(target)
         val band = baseBand(request.userId)
         val slots = CuratedWritingPlanPolicy.slots(target, band)
@@ -60,7 +62,7 @@ internal class CuratedWritingPlanStore(
         }
     }
 
-    suspend fun start(request: CuratedWritingStore.Start, target: Int, allowPartial: Boolean): JsonObject =
+    override suspend fun start(request: CuratedWritingStart, target: Int, allowPartial: Boolean): JsonObject =
         transactions.write {
             limits.requireTarget(target)
             require(request.userId > 0 && request.reviewDays > 0)
@@ -114,7 +116,7 @@ internal class CuratedWritingPlanStore(
                 request.date, request.reviewDays)
         }
 
-    suspend fun byId(userId: Long, id: Long, today: LocalDate, reviewDays: Int): JsonObject? = transactions.read {
+    override suspend fun byId(userId: Long, id: Long, today: LocalDate, reviewDays: Int): JsonObject? = transactions.read {
         CuratedWritingActivity.requireActive(userId)
         snapshots.findSetById(userId, id)?.let {
             requirePlan(it)
@@ -122,7 +124,7 @@ internal class CuratedWritingPlanStore(
         }
     }
 
-    suspend fun byDate(userId: Long, date: LocalDate, type: WritingType, today: LocalDate, reviewDays: Int): JsonObject? =
+    override suspend fun byDate(userId: Long, date: LocalDate, type: WritingType, today: LocalDate, reviewDays: Int): JsonObject? =
         transactions.read {
             CuratedWritingActivity.requireActive(userId)
             snapshots.findSet(userId, date, type)?.let {
@@ -131,7 +133,7 @@ internal class CuratedWritingPlanStore(
             }
         }
 
-    suspend fun expand(request: CuratedWritingStore.Start, id: Long, target: Int, revision: Int): JsonObject =
+    override suspend fun expand(request: CuratedWritingStart, id: Long, target: Int, revision: Int): JsonObject =
         transactions.write {
             limits.requireTarget(target)
             ExposedWritingSetUnitOfWork.lockCurrentOwner(request.userId, nowUtc())
@@ -170,7 +172,7 @@ internal class CuratedWritingPlanStore(
             render(saved, request.userId, request.date, request.reviewDays)
         }
 
-    suspend fun claimSupply(request: CuratedWritingStore.Start, id: Long, revision: Int): SupplyClaim =
+    suspend fun claimSupply(request: CuratedWritingStart, id: Long, revision: Int): SupplyClaim =
         transactions.write {
             val now = nowUtc()
             ExposedWritingSetUnitOfWork.lockCurrentOwner(request.userId, now)
@@ -186,7 +188,7 @@ internal class CuratedWritingPlanStore(
             SupplyClaim(request.userId, id, revision, token)
         }
 
-    suspend fun completeSupply(request: CuratedWritingStore.Start, claim: SupplyClaim): JsonObject =
+    suspend fun completeSupply(request: CuratedWritingStart, claim: SupplyClaim): JsonObject =
         transactions.write {
             require(claim.userId == request.userId) { "WRITING_SET_NOT_FOUND" }
             val now = nowUtc()
@@ -228,7 +230,7 @@ internal class CuratedWritingPlanStore(
             render(saved, request.userId, request.date, request.reviewDays)
         }
 
-    suspend fun stopSupply(request: CuratedWritingStore.Start, claim: SupplyClaim, reason: String) = transactions.write {
+    suspend fun stopSupply(request: CuratedWritingStart, claim: SupplyClaim, reason: String) = transactions.write {
         require(reason in setOf("CANCELLED", "DEADLINE", "BUDGET_EXHAUSTED"))
         require(claim.userId == request.userId) { "WRITING_SET_NOT_FOUND" }
         val now = nowUtc()
@@ -243,10 +245,10 @@ internal class CuratedWritingPlanStore(
         }
     }
 
-    suspend fun restore(request: CuratedWritingStore.Start, id: Long, revision: Int): JsonObject =
+    override suspend fun restore(request: CuratedWritingStart, id: Long, revision: Int): JsonObject =
         completeSupply(request, claimSupply(request, id, revision))
 
-    suspend fun replacePrepared(request: CuratedWritingStore.Start, itemId: Long, requestKey: String,
+    override suspend fun replacePrepared(request: CuratedWritingStart, itemId: Long, requestKey: String,
                                 contentRevision: String, planRevision: Int): JsonObject = transactions.write {
         // 준비와 적용을 분리한다. 이 명령은 저장한 소유 후보만 사용하며 모델을 호출하지 않는다.
         require(request.qaOnly) { "WRITING_POLICY_CONFLICT" }
@@ -322,7 +324,7 @@ internal class CuratedWritingPlanStore(
             request.userId, request.date, request.reviewDays)
     }
 
-    suspend fun delete(request: CuratedWritingStore.Start, id: Long, revision: Int): JsonObject = transactions.write {
+    override suspend fun delete(request: CuratedWritingStart, id: Long, revision: Int): JsonObject = transactions.write {
         ExposedWritingSetUnitOfWork.lockCurrentOwner(request.userId, nowUtc())
         val set = snapshots.findSetById(request.userId, id) ?: error("WRITING_SET_NOT_FOUND")
         requirePlan(set)
@@ -349,7 +351,7 @@ internal class CuratedWritingPlanStore(
         }
     }
 
-    suspend fun submit(request: CuratedWritingStore.Start, itemId: Long, answer: String, revision: String): JsonObject {
+    override suspend fun submit(request: CuratedWritingStart, itemId: Long, answer: String, revision: String): JsonObject {
         // 저장 언어와 설정을 대조해 설정 변경 후 다른 언어 세션에 쓰는 것을 막는다.
         val id = transactions.read {
             val item = snapshots.findItem(request.userId, itemId) ?: error("WRITING_ITEM_NOT_FOUND")
@@ -364,7 +366,7 @@ internal class CuratedWritingPlanStore(
         return checkNotNull(byId(request.userId, id, request.date, request.reviewDays))
     }
 
-    suspend fun retryFeedback(request: CuratedWritingStore.Start, answerId: Long): JsonObject {
+    override suspend fun retryFeedback(request: CuratedWritingStart, answerId: Long): JsonObject {
         val worker = feedback ?: error("WRITING_FEEDBACK_DISABLED")
         worker.retry(request, answerId)
         val setId = transactions.read {
@@ -378,7 +380,7 @@ internal class CuratedWritingPlanStore(
         return checkNotNull(byId(request.userId, setId, request.date, request.reviewDays))
     }
 
-    private fun owned(request: CuratedWritingStore.Start, id: Long, revision: Int, checkRevision: Boolean = true): ResultRow {
+    private fun owned(request: CuratedWritingStart, id: Long, revision: Int, checkRevision: Boolean = true): ResultRow {
         val set = snapshots.findSetById(request.userId, id) ?: error("WRITING_SET_NOT_FOUND")
         requirePlan(set, request.originLanguage, request.learningLanguage)
         require(set[CuratedSetsTable.releaseId] == releaseId) { "WRITING_RELEASE_CONFLICT" }
@@ -401,7 +403,7 @@ internal class CuratedWritingPlanStore(
             set[CuratedSetsTable.supplyLeaseUntil]?.isAfter(now) == true) { "WRITING_SUPPLY_STALE" }
     }
 
-    private fun selection(request: CuratedWritingStore.Start, slots: List<CuratedSlot>, entries: List<ResultRow>): CuratedSelection {
+    private fun selection(request: CuratedWritingStart, slots: List<CuratedSlot>, entries: List<ResultRow>): CuratedSelection {
         val seen = CuratedItemsTable.selectAll().where { CuratedItemsTable.userId eq request.userId }.toList()
         val seenIds = seen.map { it[CuratedItemsTable.catalogId] }.toSet()
         val seenKeys = seen.map { it[CuratedItemsTable.semanticKey] }.toSet()

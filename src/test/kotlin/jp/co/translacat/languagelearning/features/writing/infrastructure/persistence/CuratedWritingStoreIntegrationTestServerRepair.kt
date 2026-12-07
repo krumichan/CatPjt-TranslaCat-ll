@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.table.GrowthProfilesTable
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.table.GrowthActivitiesTable
@@ -327,7 +328,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
     }
 
     private data class Scope(val runner: JdbcTransactionRunner, val snapshots: CuratedWritingStore,
-                             val plans: CuratedWritingPlanStore, val request: CuratedWritingStore.Start,
+                             val plans: CuratedWritingPlanStore, val request: CuratedWritingStart,
                              val itemId: Long, val revision: String, val setId: Long, val answer: String,
                              val releaseId: String, val connection: ((java.sql.Statement) -> Unit) -> Unit) {
         suspend fun submit(): JsonObject = plans.submit(request, itemId, answer, revision)
@@ -350,7 +351,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
             // 후보와 소유자 프로필을 영속한 뒤 워커를 조립하고, 셋업이 끝난 계획에서만 시나리오를 시작한다.
             val worker = CuratedWritingFeedbackWorker(runner, snapshots, manifest.releaseId, model, clock)
             val plans = CuratedWritingPlanStore(runner, snapshots, manifest.releaseId, clock = clock, feedback = worker)
-            val request = CuratedWritingStore.Start(user, date, if (free) WritingType.FREE else WritingType.TRANSLATION,
+            val request = CuratedWritingStart(user, date, if (free) WritingType.FREE else WritingType.TRANSLATION,
                 "ko", "ja", false, true, 7)
             val started = plans.start(request, 1, false)
             val item = started.getValue("items").jsonArray.single().jsonObject

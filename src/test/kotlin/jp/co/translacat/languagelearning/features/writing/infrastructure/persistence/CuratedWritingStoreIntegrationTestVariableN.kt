@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.table.GrowthProfilesTable
 import jp.co.translacat.languagelearning.features.writing.application.WritingGenerationState
@@ -24,7 +25,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
     private val instant = Instant.parse("2026-10-04T03:00:00Z")
     private val clock = Clock.fixed(instant, ZoneOffset.UTC)
     private fun request(user: Long, type: WritingType = WritingType.TRANSLATION) =
-        CuratedWritingStore.Start(user, date, type, "ko", "ja", false, true, 7)
+        CuratedWritingStart(user, date, type, "ko", "ja", false, true, 7)
     private fun JsonObject.id() = LearningPublicId.decode(getValue("dailySetId").jsonPrimitive.content)
     private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.int
     private fun JsonObject.items() = getValue("items").jsonArray.map { it.jsonObject }

@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import com.auth0.jwt.JWT
 import com.auth0.jwt.algorithms.Algorithm
 import io.ktor.client.request.*
@@ -83,7 +84,7 @@ class CuratedWritingHttpDatabaseIntegrationTest {
                         createdAt = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC),
                         updatedAt = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)))
                 }
-                store.start(CuratedWritingStore.Start(711, date, WritingType.FREE,
+                store.start(CuratedWritingStart(711, date, WritingType.FREE,
                     "ko", "ja", false, true, 7))
             }
             // 충돌 전에 반환하므로 테스트용 모델 대상에는 HTTP 요청이 발생하지 않는다.

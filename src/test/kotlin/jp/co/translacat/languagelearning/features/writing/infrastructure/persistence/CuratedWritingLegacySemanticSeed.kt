@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
 import jp.co.translacat.languagelearning.features.writing.domain.policy.*
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.table.*
@@ -17,7 +18,7 @@ import kotlin.test.assertNotNull
 /** 새 기본 정책과 무관하게 이미 저장된 V13 PENDING 작업의 경로를 검증하는 실제 DB fixture다. */
 internal object CuratedWritingLegacySemanticSeed {
     suspend fun pending(runner: JdbcTransactionRunner, snapshots: CuratedWritingStore,
-                        request: CuratedWritingStore.Start, itemId: Long, answerText: String,
+                        request: CuratedWritingStart, itemId: Long, answerText: String,
                         revision: String, clock: Clock) {
         // 준비: 답안은 정식 저장 경로로 만들되 아직 feedback worker는 연결하지 않는다.
         snapshots.submit(request.userId, itemId, answerText, revision, request.date, request.reviewDays,

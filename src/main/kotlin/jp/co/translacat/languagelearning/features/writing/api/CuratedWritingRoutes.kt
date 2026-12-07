@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.api
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -9,7 +10,7 @@ import io.ktor.server.routing.*
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.policy.UserSettingsPolicy
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
-import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.CuratedWritingStore
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingOperations
 import jp.co.translacat.languagelearning.shared.http.InternalApiError
 import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import jp.co.translacat.languagelearning.shared.security.INTERNAL_AUTH
@@ -21,7 +22,7 @@ private const val ROOT = "/internal/v1/language-learning/writing/curated"
 
 /** 내부 인증 주체의 검수 쓰기 세트 생성·조회·답안·교체를 별도 경로에 등록한다. QA 후보 사용 범위는 설정에서 전달받는다. */
 internal fun Route.curatedWritingRoutes(
-    store: CuratedWritingStore,
+    store: CuratedWritingOperations,
     settings: SettingsServiceOperations,
     qaOnly: Boolean,
 ) {
@@ -49,7 +50,7 @@ internal fun Route.curatedWritingRoutes(
             val user = snapshot.result.settings
             val reviewDays = settings.adminPolicy().reviewAvailableDays
             val result = runCatching {
-                store.start(CuratedWritingStore.Start(
+                store.start(CuratedWritingStart(
                     owner, snapshot.learningDate, type,
                     checkNotNull(user.originLanguage), checkNotNull(user.learningLanguage),
                     rePractice, qaOnly, reviewDays,
