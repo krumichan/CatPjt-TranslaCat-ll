@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.settings.domain.policy
 
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningTaskSelectionPolicy
 import jp.co.translacat.languagelearning.features.settings.domain.model.GoalPolicy
 import jp.co.translacat.languagelearning.features.settings.domain.model.InitialSettingsPolicy
@@ -85,6 +86,9 @@ internal object UserSettingsPolicy {
         val timezone = cleanTimezone(request.timezone)
         val tasks = request.defaultListeningTaskTypes?.let(ListeningTaskSelectionPolicy::toCanonicalJson)
         val voice = cleanVoice(request.speakingVoiceId)
+        val listeningVoice = request.listeningVoiceId?.let {
+            ListeningVoice.fromId(it) ?: invalid("Listening Voice가 유효하지 않습니다.")
+        }
         val speed = cleanSpeed(request.speakingPlaybackSpeed)
         validateGoal(request.dailySentenceCount, policy.writing, "Daily Sentence Count")
         validateGoal(request.dailySpeakingGoalMinutes, policy.speaking, "Daily Speaking Goal")
@@ -110,6 +114,7 @@ internal object UserSettingsPolicy {
                 dailySpeakingGoalMinutes = request.dailySpeakingGoalMinutes ?: setting.dailySpeakingGoalMinutes,
                 dailyListeningGoalCount = request.dailyListeningGoalCount ?: setting.dailyListeningGoalCount,
                 speakingVoiceId = voice ?: setting.speakingVoiceId,
+                listeningVoice = listeningVoice ?: setting.listeningVoice,
                 speakingPlaybackSpeed = speed ?: setting.speakingPlaybackSpeed,
                 defaultListeningTaskTypesJson = tasks ?: setting.defaultListeningTaskTypesJson,
             )
@@ -121,6 +126,7 @@ internal object UserSettingsPolicy {
             request.dailyListeningGoalCount != null
         return setting.copy(
             speakingVoiceId = voice ?: setting.speakingVoiceId,
+            listeningVoice = listeningVoice ?: setting.listeningVoice,
             speakingPlaybackSpeed = speed ?: setting.speakingPlaybackSpeed,
             defaultListeningTaskTypesJson = tasks ?: setting.defaultListeningTaskTypesJson,
             pendingOriginLanguage = origin ?: setting.pendingOriginLanguage,

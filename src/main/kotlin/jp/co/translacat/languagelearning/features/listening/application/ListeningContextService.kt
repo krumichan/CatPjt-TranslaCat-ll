@@ -25,7 +25,7 @@ internal class ListeningContextService(
     private val work: ListeningUnitOfWork,
     private val learningFacts: KeywordLearningFacts,
     private val autoPractice: AutoPracticeAccess? = null,
-    private val defaultVoice: ListeningVoice? = null,
+    private val usePreparedVoice: Boolean = false,
 ) {
     suspend fun getOrCreate(
         userId: Long, learningMode: String = "DICTATION",
@@ -153,13 +153,13 @@ internal class ListeningContextService(
                 put("policyVersion", policy.profilePolicyVersion)
                 put("modelConfigVersion", policy.modelConfigVersion)
                 put("contentDiversityPolicyVersion", "language-learning-diversity")
-                // 세트를 생성할 때 공급자 경계를 고정해 뒤늦은 재시도도 같은 경로로 보낸다.
+                // 자동·수동 세트를 생성할 때 합성 경로와 계정 음성을 함께 고정한다.
                 put(
                     "referenceVoice",
                     buildJsonObject {
                         put("locale", language)
-                        put("voiceKey", defaultVoice?.id ?: "marin")
-                        put("version", if (defaultVoice == null) "openai-speech-v1" else ListeningVoice.VERSION)
+                        put("voiceKey", if (usePreparedVoice) user.listeningVoice.id else "marin")
+                        put("version", if (usePreparedVoice) ListeningVoice.VERSION else "openai-speech-v1")
                         put("accent", "STANDARD")
                     },
                 )

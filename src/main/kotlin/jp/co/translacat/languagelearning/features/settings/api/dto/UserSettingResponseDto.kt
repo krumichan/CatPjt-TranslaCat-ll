@@ -30,4 +30,5 @@ internal data class UserSettingResponseDto(
     val minDailyListeningGoalCount: Int,
     val maxDailyListeningGoalCount: Int,
     val configured: Boolean,
+    val listeningVoiceId: String,
 )

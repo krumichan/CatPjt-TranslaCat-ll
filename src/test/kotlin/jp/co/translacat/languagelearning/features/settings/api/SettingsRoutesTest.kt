@@ -89,15 +89,18 @@ class SettingsRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status); assertEquals(listOf("get:123"), ops.calls)
     }
 
+    /** 기존 응답 필드와 null을 유지하고 새 리스닝 음성 기본값을 반환한다. */
     @Test
-    fun `조회 body는 기존 23개 필드와 설명 언어 두 필드 및 null을 유지한다`() = app { _ ->
+    fun `조회 body는 기존 설정과 기본 리스닝 음성을 반환한다`() = app { _ ->
         // 실행
         val response = client.get(userPath) { bearerAuth(token()) }
 
         // 검증
         assertEquals(HttpStatusCode.OK, response.status)
         val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
-        assertEquals(25, body.size); assertEquals(JsonNull, body["pendingEffectiveDate"])
+        assertEquals(26, body.size)
+        assertEquals("fish-audio-01", body.getValue("listeningVoiceId").jsonPrimitive.content)
+        assertEquals(JsonNull, body["pendingEffectiveDate"])
         assertEquals(JsonNull, body["feedbackLanguage"])
         assertEquals(JsonNull, body["pendingFeedbackLanguage"])
         assertEquals(JsonNull, body["originLanguage"]); assertEquals(

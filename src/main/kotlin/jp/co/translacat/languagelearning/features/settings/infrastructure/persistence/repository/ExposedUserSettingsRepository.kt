@@ -1,6 +1,7 @@
 package jp.co.translacat.languagelearning.features.settings.infrastructure.persistence.repository
 
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningTaskType
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.settings.domain.model.NewUserSettings
 import jp.co.translacat.languagelearning.features.settings.domain.model.UserSettings
 import jp.co.translacat.languagelearning.features.settings.domain.repository.UserSettingsRepository
@@ -35,6 +36,7 @@ internal class ExposedUserSettingsRepository(private val requireTransaction: () 
             it[dailySentenceCount] = settings.dailySentenceCount
             it[dailySpeakingGoalMinutes] = settings.dailySpeakingGoalMinutes
             it[dailyListeningGoalCount] = settings.dailyListeningGoalCount
+            it[listeningVoiceId] = settings.listeningVoice.id
             it[defaultListeningTaskTypes] = settings.defaultListeningTaskTypesJson
             it[speakingVoiceId] = settings.speakingVoiceId
             it[speakingPlaybackSpeed] = settings.speakingPlaybackSpeed
@@ -69,6 +71,7 @@ internal class ExposedUserSettingsRepository(private val requireTransaction: () 
             it[dailySentenceCount] = settings.dailySentenceCount
             it[dailySpeakingGoalMinutes] = settings.dailySpeakingGoalMinutes
             it[dailyListeningGoalCount] = settings.dailyListeningGoalCount
+            it[listeningVoiceId] = settings.listeningVoice.id
             it[speakingVoiceId] = settings.speakingVoiceId
             it[speakingPlaybackSpeed] = settings.speakingPlaybackSpeed
             it[pendingOriginLanguage] = settings.pendingOriginLanguage
@@ -100,6 +103,7 @@ internal class ExposedUserSettingsRepository(private val requireTransaction: () 
         dailySentenceCount = row[UserSettingsTable.dailySentenceCount],
         dailySpeakingGoalMinutes = row[UserSettingsTable.dailySpeakingGoalMinutes],
         dailyListeningGoalCount = row[UserSettingsTable.dailyListeningGoalCount],
+        listeningVoice = checkNotNull(ListeningVoice.fromId(row[UserSettingsTable.listeningVoiceId])),
         defaultListeningTaskTypesJson = row[UserSettingsTable.defaultListeningTaskTypes],
         speakingVoiceId = row[UserSettingsTable.speakingVoiceId],
         speakingPlaybackSpeed = row[UserSettingsTable.speakingPlaybackSpeed],

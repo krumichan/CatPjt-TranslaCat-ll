@@ -12,6 +12,29 @@ import jp.co.translacat.languagelearning.support.SettingsFixtures as F
 
 class UserSettingsLifecycleTest {
     @Test
+    fun `리스닝 음성은 바로 저장하고 기존 예약과 스피킹 음성을 보존한다`() = runBlocking {
+        // 준비: 다음 학습일에 언어를 변경할 계획이 있는 사용자다.
+        val work = MemorySettingsUnitOfWork()
+        val before = F.configured().copy(pendingFeedbackLanguage = "en", pendingEffectiveDate = F.now.toLocalDate().plusDays(1))
+        work.rows[123] = before
+        val update = UpdateUserSettings(work)
+
+        // 실행: 유효한 음성을 선택한 뒤 허용 목록에 없는 값을 제출한다.
+        val saved = update.execute(123, UserSettingsChange(listeningVoiceId = "fish-audio-02")).settings
+        val error = assertFailsWith<LearningBusinessException> {
+            update.execute(123, UserSettingsChange(listeningVoiceId = "marin"))
+        }
+
+        // 검증: 기존 예약을 유지하며 유효한 변경만 저장된다.
+        assertEquals("fish-audio-02", saved.listeningVoice.id)
+        assertEquals(before.speakingVoiceId, saved.speakingVoiceId)
+        assertEquals(before.pendingEffectiveDate, saved.pendingEffectiveDate)
+        assertEquals(before.pendingFeedbackLanguage, saved.pendingFeedbackLanguage)
+        assertEquals("LANGUAGE_LEARNING_SETTING_INVALID", error.code)
+        assertEquals(saved, GetUserSettings(work).execute(123).settings)
+    }
+
+    @Test
     fun `설명 언어 PATCH의 예약값은 저장되고 다음날 GET에서 활성값으로 승격된다`() = runBlocking {
         // 준비
         val work = MemorySettingsUnitOfWork()

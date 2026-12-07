@@ -22,6 +22,7 @@ internal fun UserSettingUpdateRequestDto.toChange() = UserSettingsChange(
     speakingVoiceId = speakingVoiceId,
     speakingPlaybackSpeed = speakingPlaybackSpeed,
     dailyListeningGoalCount = dailyListeningGoalCount,
+    listeningVoiceId = listeningVoiceId,
     defaultListeningTaskTypes = defaultListeningTaskTypes?.map { name ->
         if (name == null) null else try {
             ListeningTaskType.valueOf(name)
@@ -46,6 +47,7 @@ internal fun UserSettingsResult.toResponse(): UserSettingResponseDto {
         speakingVoiceId = s.speakingVoiceId,
         speakingPlaybackSpeed = s.speakingPlaybackSpeed,
         dailyListeningGoalCount = s.dailyListeningGoalCount,
+        listeningVoiceId = s.listeningVoice.id,
         defaultListeningTaskTypes = tasks,
         pendingOriginLanguage = s.pendingOriginLanguage,
         pendingLearningLanguage = s.pendingLearningLanguage,

@@ -14,4 +14,5 @@ internal data class UserSettingsChange(
     val dailyListeningGoalCount: Int? = null,
     val defaultListeningTaskTypes: List<ListeningTaskType?>? = null,
     val feedbackLanguage: String? = null,
+    val listeningVoiceId: String? = null,
 )
