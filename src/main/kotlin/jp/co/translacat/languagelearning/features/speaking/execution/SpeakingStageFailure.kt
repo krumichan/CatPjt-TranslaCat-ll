@@ -45,6 +45,7 @@ internal fun speakingProviderFailure(
     }
 }
 
+/** 재시도 가능한 단계 오류에만 지정된 횟수와 공통 마감 내에서 재시도한다. 취소와 재시도 대상이 아닌 오류는 그대로 전파한다. */
 internal suspend fun <T> speakingStageRetry(
     maxRetries: Int,
     stage: String,
@@ -56,6 +57,7 @@ internal suspend fun <T> speakingStageRetry(
     // 기존 즉시 재시도 횟수와 하나의 전체 deadline을 함께 사용한다.
     for (attempt in 0..maxRetries) {
         if (!clock.instant().isBefore(deadline)) throw SpeakingStageFailure("PROVIDER_TIMEOUT", stage, true)
+        // 마감이 지난 다음에 새 제공자 요청을 보내지 않도록 호출 전에 시간을 확인한다.
         try {
             return operation()
         } catch (cancelled: CancellationException) {

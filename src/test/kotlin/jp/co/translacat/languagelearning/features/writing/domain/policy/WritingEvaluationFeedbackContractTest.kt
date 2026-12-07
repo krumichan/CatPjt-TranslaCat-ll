@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class WritingEvaluationFeedbackContractTest {
+    /** 이중 언어 설명·교정 조각·프로필 지표의 승인된 설명만 추가하고 기준 스키마의 자료형·필수 키·점수 제약을 유지하는지 확인한다. */
     @Test
     fun `원본 schema는 승인된 bilingual과 pattern 및 fragment 설명 이외에는 그대로 보존한다`() {
         // 준비
@@ -77,6 +78,7 @@ class WritingEvaluationFeedbackContractTest {
         }
     }
 
+    /** 리소스에서 읽은 원래 평가 지시 뒤에 승인된 피드백 설명만 결합하며 기존 프롬프트 버전을 사용하는지 확인한다. */
     @Test
     fun `원본 평가 지시 뒤에 승인된 피드백 필드 역할만 명시한다`() {
         // 준비: 원본 파일을 고치지 않고 추가 계약을 독립적인 expected로 선언한다.
@@ -101,6 +103,7 @@ class WritingEvaluationFeedbackContractTest {
         assertEquals("writing-evaluation", WritingEvaluationAssets.promptVersion)
     }
 
+    /** 세 언어 조합의 평가를 동시에 60건 구성할 때 각 본문에 자기 언어만 반영하고 공유 스키마에 변경을 남기지 않는지 확인한다. */
     @Test
     fun `서로 다른 언어의 동시 요청은 공유 schema와 중첩 설명을 오염시키지 않는다`() = runBlocking {
         // 준비
@@ -118,6 +121,7 @@ class WritingEvaluationFeedbackContractTest {
         }.awaitAll()
 
         // 검증
+        // 병렬 호출이 모두 끝난 뒤 각 결과를 자신의 입력 언어와 대조한다.
         prompts.forEach { (origin, learning, prompt) ->
             assertTrue(prompt.contains("Feedback originText fields MUST be written in $origin."))
             assertTrue(prompt.contains("Feedback learningText fields and recommendedAnswers MUST be written in $learning."))
@@ -125,6 +129,7 @@ class WritingEvaluationFeedbackContractTest {
         assertEquals(before, WritingEvaluationAssets.schema.toString())
     }
 
+    /** DAILY와 LEVEL_TEST의 실제 실행이 각각 MINI로 전달되는지, 공통 스키마·지침·엄격 모드·토큰 제한을 사용하는지 확인한다. */
     @Test
     fun `기존 공통 실행은 DAILY와 LEVEL_TEST 모두 보완된 계약을 MINI에 전달한다`() = runBlocking {
         // 준비: 실행 파일을 수정하지 않고 실제 모델 포트로 나가는 계약을 검사한다.
@@ -157,6 +162,7 @@ class WritingEvaluationFeedbackContractTest {
     private fun at(root: JsonElement, path: String): JsonElement =
         path.split('.').fold(root) { value, key -> value.jsonObject.getValue(key) }
 
+    /** 객체와 배열의 설명 필드를 찾아 전체 JSON 경로 집합으로 돌려준다. */
     private fun descriptionPaths(value: JsonElement, path: String = ""): Set<String> = when (value) {
         is JsonObject -> value.flatMap { (key, child) ->
             val childPath = if (path.isEmpty()) key else "$path.$key"

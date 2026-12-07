@@ -32,8 +32,11 @@ internal class S3SpeakingAudioStore(
             .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build()
     }
 
+    /** 새 객체 키에 음성과 MIME을 저장한다. 중복 키나 저장소 오류는 SPEAKING_AUDIO_STORAGE_FAILED로 변환한다. */
     override suspend fun put(key: String, bytes: ByteArray, contentType: String) = runInterruptible(Dispatchers.IO) {
         require(bytes.isNotEmpty())
+
+        // 객체는 공개 캐시에 저장하지 않으며 조건부 저장으로 이미 존재하는 키를 덮어쓰지 않는다.
         try {
             client.putObject(
                 PutObjectRequest.builder().bucket(bucket).key(objectKey(key)).contentType(contentType)

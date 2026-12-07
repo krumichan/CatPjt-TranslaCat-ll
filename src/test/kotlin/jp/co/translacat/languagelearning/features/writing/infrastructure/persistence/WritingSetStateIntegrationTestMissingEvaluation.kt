@@ -19,6 +19,7 @@ class WritingSetStateIntegrationTestMissingEvaluation {
     private val date = LocalDate.parse("2026-10-04")
     private val clock = Clock.fixed(Instant.parse("2026-10-04T01:00:00Z"), ZoneOffset.UTC)
 
+    /** 평가 행을 삭제한 세 과제 유형에서 소유자 조회는 답안과 기존 상태를 보존하고, 타인 조회와 쓰기는 해당 평가 누락을 허용하지 않는지 확인한다. */
     @Test
     fun `세 유형의 삭제된 평가는 원문을 보존하는 조회로 반환하고 쓰기와 소유권은 엄격하게 유지한다`() =
         LocalScratchMysql.use { db ->
@@ -57,6 +58,8 @@ class WritingSetStateIntegrationTestMissingEvaluation {
                         assertEquals(JsonPrimitive(true), item["answeredToday"])
                         assertEquals(JsonPrimitive(false), item["canSubmit"])
                         assertEquals(fixture.set.status.name, response.getValue("status").jsonPrimitive.content)
+
+                        // 조회가 원문을 보여준 뒤에도 내부 평가 조회와 재제출은 누락을 숨기지 않는지 확인한다.
                         assertEquals("WRITING_EVALUATION_MISSING", assertFailsWith<IllegalStateException> {
                             work.read { answers.findById(fixture.answer.userId, fixture.answer.id) }
                         }.message)
@@ -70,6 +73,7 @@ class WritingSetStateIntegrationTestMissingEvaluation {
             }
         }
 
+    /** 정상 성공의 점수, 대기 중 잠금, 실패의 재시도가 서로 구분되고 실패 답안만 같은 ID로 대기 상태가 되는지 확인한다. */
     @Test
     fun `정상 성공 평가와 PENDING 잠금 및 FAILED 재시도 계약은 그대로 유지한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -115,6 +119,7 @@ class WritingSetStateIntegrationTestMissingEvaluation {
         }
     }
 
+    /** 필수 점수가 빠졌지만 평가 행이 있는 SUCCESS는 조회 오류를 유지하며 읽기가 저장 행을 수정하지 않는지 확인한다. */
     @Test
     fun `평가 행이 존재하는 불완전 SUCCESS를 삭제 평가처럼 숨기지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -141,6 +146,7 @@ class WritingSetStateIntegrationTestMissingEvaluation {
 
     private data class Fixture(val set: WritingSet, val item: WritingItem, val answer: WritingAnswer)
 
+    /** 소유자와 과제 유형에 맞는 문항을 게시한 다음 고정 답안을 접수하고, 현재 세트·문항·답안의 묶음을 반환한다. */
     private suspend fun prepare(work: ExposedWritingSetUnitOfWork, userId: Long, type: WritingType): Fixture {
         val generation = WritingGenerationState(work)
         val set = generation.getOrCreate(NewWritingSet(userId, date, type, "missing-evaluation-$userId", 1, "{}"))
@@ -149,11 +155,14 @@ class WritingSetStateIntegrationTestMissingEvaluation {
         assertTrue(generation.publishItem(userId, set.id, claim,
             NewWritingItem(1, WritingDifficulty.NORMAL, "Synthetic task", emptyList(), listOf("MEANING"),
                 "Synthetic focus", guide, guide, guide), "synthetic"))
+
+        // 게시를 완료한 뒤 새 문항 ID로 제출해야 저장된 평가 행이 답안과 연결된다.
         val item = work.read { items.list(userId, set.id).single() }
         val answer = WritingAnswerState(work).submit(userId, item.id, "Synthetic stored answer", null, date, 7, true)
         return Fixture(assertNotNull(generation.find(userId, set.id)), item, answer)
     }
 
+    /** 지정 답안의 기존 평가 행 한 건을 점수와 필수 메타데이터를 모두 갖춘 합성 성공 상태로 변경한다. */
     private fun writeSuccessfulEvaluation(connection: Connection, answerId: Long) {
         connection.prepareStatement("""
             UPDATE language_learning_writing_evaluation
@@ -170,6 +179,7 @@ class WritingSetStateIntegrationTestMissingEvaluation {
         }
     }
 
+    /** 격리 DB의 각 테이블 행을 정렬한 값으로 반환해 읽기 전후를 행 순서와 무관하게 대조하게 한다. */
     private fun snapshot(db: LocalScratchMysql): Map<String, List<String>> = db.connect().use { connection ->
         // 이 함수는 이 테스트가 만든 catalog의 저장 행 전체를 읽어 조회 전후 부작용을 비교한다.
         val tables = connection.createStatement().use { sql ->

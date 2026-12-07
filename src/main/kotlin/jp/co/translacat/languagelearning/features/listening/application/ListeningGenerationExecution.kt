@@ -13,13 +13,19 @@ internal class ListeningGenerationExecution(
     private val timeoutSeconds: Long = 30,
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(),
 ) {
-    suspend fun generate(request: JsonObject, deadline: Instant, automaticRetryLimit: Int = 2): List<JsonObject> {
+    /** 요청 개수와 기한 안에서 듣기 후보를 생성·선별한다. 기술 실패와 유사도 소진을 구분하고 채택한 항목에 1부터 순번을 붙인다. */
+    suspend fun generate(
+        request: JsonObject,
+        deadline: Instant,
+        automaticRetryLimit: Int = 2
+    ): List<JsonObject> {
         require(automaticRetryLimit in 0..2)
         val set = request.getValue("setContext").jsonObject
         val count = set.getValue("itemCount").jsonPrimitive.int.also { require(it in 1..30) }
         require((request["manualRetryAttempt"] as? JsonPrimitive)?.intOrNull?.let { it in 0..1 } != false)
         if (request["durationCorrection"] is JsonObject) require(count == 1)
         ListeningDuration.demand(request)
+        // 요청 모드·회수와 음성 범위를 검증한 뒤 유사도 검증에 쓰는 이력을 한 번 확정한다.
         val context = effectiveContext(request)
         val accepted = mutableListOf<JsonObject>()
         val diversity = mutableListOf<Pair<String, JsonObject>>()
@@ -46,6 +52,8 @@ internal class ListeningGenerationExecution(
                     "diversityContext" to JsonObject(context + ("currentSession" to JsonArray(current))),
                 ),
             )
+
+            // 이미 고른 후보를 현재 세션 이력에 포함한 다음 모델을 호출한다. 다음 후보가 같은 내용으로 빈 자리를 채우지 않게 한다.
             val result = try {
                 budget.call(deadline, timeoutSeconds) { callDeadline ->
                     model.execute(
@@ -66,6 +74,8 @@ internal class ListeningGenerationExecution(
                 }
                 throw failure
             }
+
+            // 요청에 성공한 출력에서도 항목을 개별로 해석한다. 스키마·모드·유사도 검증을 통과한 후보만 누적한다.
             val response = result.output as? JsonObject ?: throw ListeningProtocolFailure()
             val raw = response["items"] as? JsonArray ?: JsonArray(emptyList())
             val salvaged = raw.mapNotNull { item -> salvage(item) }
@@ -112,10 +122,13 @@ internal class ListeningGenerationExecution(
             }
         }
         if (accepted.size < count) throw ListeningProtocolFailure("CONTENT_DIVERSITY_EXHAUSTED")
+
+        // 필요한 개수를 확보한 뒤 전체 순번을 다시 매긴다. 개별 모델 응답의 임시 순번은 다른 호출과 겹칠 수 있다.
         return accepted.take(count)
             .mapIndexed { index, item -> JsonObject(item + ("itemIndex" to JsonPrimitive(index + 1))) }
     }
 
+    // 요소 하나에서 기존 형식의 집중 항목 이름을 정규화한다. 항목 계약이 맞지 않으면 이 항목만 선택에서 제외한다.
     private fun salvage(raw: JsonElement): JsonObject? {
         val candidate = raw as? JsonObject ?: return null
         val normalized = candidate.toMutableMap()
@@ -126,6 +139,8 @@ internal class ListeningGenerationExecution(
                 )
             ) normalized["comprehensionFocus"] = JsonPrimitive(value)
         }
+
+        // 알려진 철자 변형만 먼저 보정한 뒤 항목 스키마로 검증한다. 임의 누락이나 잘못된 타입은 통과시키지 않는다.
         return try {
             val root = ListeningAssets.schema("generation")
             ListeningSchema.decode(
@@ -137,6 +152,7 @@ internal class ListeningGenerationExecution(
         }
     }
 
+    /** 생성 후보에 모드·난이도·안전·음성 교정 조건을 적용한다. 위반하면 null, 채택 가능하면 정규화 원문과 해시·재생 시간 계약을 반환한다. */
     internal fun finalize(request: JsonObject, item: JsonObject): JsonObject? {
         val metadata = item["diversityMetadata"] as? JsonObject ?: return null
         val set = request.getValue("setContext").jsonObject
@@ -153,6 +169,8 @@ internal class ListeningGenerationExecution(
                 "safety",
             ).jsonObject.getValue("passed").jsonPrimitive.boolean != true
         ) return null
+
+        // 밴드와 안전 판정을 통과한 뒤 각 모드가 요구하는 질문·선택지·요약 단서와 정답 범위를 확인한다.
         val mode = set.getValue("learningMode").jsonPrimitive.content
         fun none(key: String) = item[key] == null || item[key] == JsonNull
         fun array(key: String) = (item[key] as? JsonArray).orEmpty()
@@ -178,6 +196,8 @@ internal class ListeningGenerationExecution(
             else -> false
         }
         if (!modeValid) return null
+
+        // 모드에 맞는 항목만 원문 언어로 정규화한다. 기존과 사실상 같은 교체 원문은 새로운 소리 합성에 넘기지 않는다.
         val language = request.getValue("userContext").jsonObject.getValue("learningLanguage").jsonPrimitive.content
         val source = item.getValue("sourceText").jsonPrimitive.content
         val normalized = ListeningText.normalize(source, language)
@@ -204,6 +224,7 @@ internal class ListeningGenerationExecution(
         )
     }
 
+    // 현재 diversityContext에 최신·구형 제약의 이전 내용 이력을 합친다. 해시와 내용 이력의 조회 상한은 별도로 적용한다.
     private fun effectiveContext(request: JsonObject): JsonObject {
         val original = request["diversityContext"] as? JsonObject ?: JsonObject(emptyMap())
         val constraints = request["constraints"] as? JsonObject ?: JsonObject(emptyMap())
@@ -221,6 +242,7 @@ internal class ListeningGenerationExecution(
         )
     }
 
+    /** 요청의 언어·학습 모드·정확한 후보 수를 모델 지시로 만든다. 글자 수 계획과 실제 음성 승인 기준은 별도 조건으로 전달한다. */
     internal fun prompt(request: JsonObject): String {
         val set = request.getValue("setContext").jsonObject
         val user = request.getValue("userContext").jsonObject

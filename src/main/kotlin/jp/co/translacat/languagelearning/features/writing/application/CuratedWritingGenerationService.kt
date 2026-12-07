@@ -12,15 +12,31 @@ internal class CuratedWritingGenerationService(
     private val model: ModelExecutionPort,
     private val clock: Clock = Clock.systemUTC(),
 ) {
-    suspend fun prepare(userId: Long, requestKey: String, type: WritingType, band: Int, topic: String,
-                        repairOf: String? = null, repairNotes: String? = null): JsonObject {
-        require(requestKey.matches(Regex("[a-zA-Z0-9._-]{1,80}")) && band in 1..5 &&
-            topic.matches(Regex("[a-z0-9][a-z0-9-]{2,79}"))) { "WRITING_REQUEST_INVALID" }
+    /**
+     * 사용자와 요청 키에서 QA 후보 준비를 선점해 모델 결과를 DRAFT로 보관한다.
+     * 같은 키 재호출은 기존 상태를 반환하거나 저장 후 정리만 재개한다. 잘못된 보정 입력은 요청 오류다.
+     */
+    suspend fun prepare(
+        userId: Long,
+        requestKey: String,
+        type: WritingType,
+        band: Int,
+        topic: String,
+        repairOf: String? = null,
+        repairNotes: String? = null
+    ): JsonObject {
+        require(
+            requestKey.matches(Regex("[a-zA-Z0-9._-]{1,80}"))
+            && band in 1..5
+            && topic.matches(Regex("[a-z0-9][a-z0-9-]{2,79}"))
+        ) { "WRITING_REQUEST_INVALID" }
         require((repairOf == null) == (repairNotes == null)) { "WRITING_REQUEST_INVALID" }
         if (repairOf != null) {
             require(repairOf != requestKey && repairOf.matches(Regex("[a-zA-Z0-9._-]{1,80}")) &&
                 !repairNotes.isNullOrBlank() && repairNotes.length <= 2000) { "WRITING_REQUEST_INVALID" }
         }
+
+        // 보정 원본과 지시의 형식을 확인한 뒤 별도 모델 실행 권한을 얻는다. 중복 요청은 같은 저장 출력으로만 이어간다.
         val claim = store.prepare(userId, requestKey, type, band, topic, repairOf, repairNotes)
         if (!claim.execute) return if (claim.status == "GENERATED") store.finish(userId, requestKey) else store.get(userId, requestKey)
 
@@ -43,6 +59,7 @@ internal class CuratedWritingGenerationService(
                 "MODEL_DEADLINE_EXCEEDED", "MODEL_EXECUTION_TRANSPORT"))
             return store.get(userId, requestKey)
         }
+
         // 콘텐츠 응답을 먼저 보관한다. 이후 DRAFT 저장 실패는 같은 결과로 복구할 수 있다.
         store.saveOutput(userId, requestKey, result)
         return store.finish(userId, requestKey)

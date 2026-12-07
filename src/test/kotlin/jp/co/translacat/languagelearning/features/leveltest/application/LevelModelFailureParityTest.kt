@@ -21,6 +21,7 @@ class LevelModelFailureParityTest {
     private val now = Instant.parse("2026-09-26T04:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
 
+    /** 생성·독립 검증의 각 모델 호출에서 지정된 오류를 발생시켜 원본과 최종 코드·HTTP 상태·호출 순서가 맞는지 확인한다. */
     @Test
     fun `생성 choice task의 실제 Python 오류30경로 호출수와 최종status를 보존한다`() = runBlocking {
         // 준비
@@ -59,6 +60,7 @@ class LevelModelFailureParityTest {
         }
     }
 
+    /** 유효한 쓰기 답안을 기준으로 기존 공급자 오류는 허용 한도까지 재시도하고 새 프로토콜 오류는 즉시 전파되는지 확인한다. */
     @Test
     fun `Level Writing 평가의 원본 일반오류 2회와 새 protocol 즉시실패를 구분한다`() = runBlocking {
         // 준비: 퇴역 Writing 원본 메서드 실행 golden을 사용하고 정상 Level 문항 계약을 구성한다.
@@ -115,6 +117,8 @@ class LevelModelFailureParityTest {
             )
         }
         var protocolCalls = 0
+
+        // 원래 공급자 오류 사례를 모두 확인한 뒤, 통신은 성공했지만 응답 계약이 깨진 별도 경우를 검사한다.
         val invalid =
             ModelExecutionPort { protocolCalls++; throw ModelExecutionFailure("MODEL_EXECUTION_PROTOCOL", 502, false) }
         assertFailsWith<LevelTestException> {

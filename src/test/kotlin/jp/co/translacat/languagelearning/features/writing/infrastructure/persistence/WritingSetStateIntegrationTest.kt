@@ -35,6 +35,7 @@ class WritingSetStateIntegrationTest {
     private val firstClock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
     private val nextClock = Clock.offset(firstClock, Duration.ofMinutes(21))
 
+    /** 권한 번호가 아직 같은 만료 경계를 비교해 늦은 생성·교체를 반영하지 않고, 만료 전 결과와 새 작업자의 교체만 승인하는지 확인한다. */
     @Test
     fun `재획득 전 lease 경계에 도착한 생성과 재생성은 기존 상태를 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -90,6 +91,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 같은 문맥의 두 최초 요청이 한 세트로 영속되며, 소유자가 다르거나 재획득 전의 권한이면 상태를 변경할 수 없는지 확인한다. */
     @Test
     fun `중복 최초 요청은 한 세트이고 다른 사용자와 이전 lease 결과는 격리된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { leftFactory ->
@@ -98,6 +100,7 @@ class WritingSetStateIntegrationTest {
                 val right = state(rightFactory, firstClock)
                 val seed = NewWritingSet(101, LocalDate.parse("2026-09-26"), WritingType.FREE, "synthetic-a", 5, "{}")
                 runBlocking {
+                    // 독립 연결을 가진 두 작업자가 같은 세트의 초기 스냅샷을 경쟁하게 한다.
                     val sets = listOf(
                         async(Dispatchers.Default) { left.getOrCreate(seed) },
                         async(Dispatchers.Default) { right.getOrCreate(seed.copy(snapshotId = "synthetic-b")) },
@@ -120,6 +123,7 @@ class WritingSetStateIntegrationTest {
                     )
                     assertFalse(right.fail(101, setId, token2, "VALIDATION_FAILED"))
 
+                    // 유효 기간에는 다른 작업자가 쓰지 못한 상태에서 시간을 넘겨 복구 작업만 권한을 얻게 한다.
                     val resumed = state(rightFactory, nextClock)
                     assertEquals(listOf(setId), resumed.recoverable().map { it.setId })
                     assertEquals(token2, resumed.claim(101, setId, token2))
@@ -156,6 +160,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 첫 문항 게시와 다음 요청 실패 후 새 권한으로 이어서 게시하며, 기존 문항을 유지하고 마지막 게시에서만 준비 상태가 되는지 확인한다. */
     @Test
     fun `문항 단위 게시와 실패 재시도는 기존 문항을 보존하고 마지막 문항에서 준비된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -168,6 +173,8 @@ class WritingSetStateIntegrationTest {
                 assertEquals(1, first.order)
                 assertTrue(state.publishItem(303, setId, first, item(1), "v1"))
                 assertFalse(state.publishItem(303, setId, first, item(1), "v1"))
+
+                // 첫 게시가 중복 실행되지 않은 상태에서 두 번째 항목에만 실패와 재획득을 적용한다.
                 val second = assertNotNull(state.claimNext(303, setId))
                 assertEquals(2, second.order)
                 assertTrue(state.fail(303, setId, second.token, "PROVIDER_ERROR"))
@@ -206,6 +213,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 부족한 재생성 응답과 처리 중에 제출된 답안은 원문을 바꾸지 않고, 다시 확보한 작업은 안전한 미제출 문항만 교체하는지 확인한다. */
     @Test
     fun `재생성 실패와 응답 사이 제출은 기존 문항을 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -241,6 +249,8 @@ class WritingSetStateIntegrationTest {
                         listOf(item(1).copy(originText = "Changed 1"), item(2).copy(originText = "Changed 2")),
                     )
                 }
+
+                // 제출과 경합한 기존 작업을 해제한 뒤 미제출 항목만 다시 골라 교체한다.
                 assertTrue(regen.release(contested))
                 val safe = regen.claim(404, setId)
                 assertEquals(listOf(2), safe.targets.map { it.order })
@@ -263,6 +273,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 문항 교체 권한이 활성 상태거나 제출 번호가 오래됐으면 제출할 수 없고, 정상 답안 접수 뒤 당일 중복과 재생성도 막는지 확인한다. */
     @Test
     fun `답변은 재생성 lease와 문항 revision 및 당일 중복 제출을 보호한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -300,6 +311,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 유효한 평가 권한으로만 결과·성장 기록·계획 완료를 함께 확정하고, 재게시나 다른 사용자의 조회가 성장 수를 바꾸지 않는지 확인한다. */
     @Test
     fun `평가 lease는 중복 성장을 막고 성공 결과와 완료 상태를 함께 커밋한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -347,6 +359,8 @@ class WritingSetStateIntegrationTest {
                         result, LocalDate.parse("2026-09-26"), emptyList(),
                     ),
                 )
+
+                // 실패와 달리 유효한 권한으로 확정한 순간부터 성공 상태와 성장 수가 함께 보이는지 검사한다.
                 assertTrue(evaluations.publish(claim, result, LocalDate.parse("2026-09-26"), emptyList()))
                 assertFalse(evaluations.publish(claim, result, LocalDate.parse("2026-09-26"), emptyList()))
                 assertEquals(WritingSetStatus.COMPLETED, assertNotNull(generation.find(606, setId)).status)
@@ -370,6 +384,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 레벨 검사 전에는 생성을 막고, 허용된 중복 요청은 문맥·키워드 기록을 한 번만 저장하며 다른 사용자에게 공개하지 않는지 확인한다. */
     @Test
     fun `LL 문맥은 설정과 성장 진입조건을 지키고 중복 생성의 키워드 선택을 한 번만 저장한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -490,6 +505,7 @@ class WritingSetStateIntegrationTest {
         }
     }
 
+    /** 같은 사용자·날짜에 계획을 지우고 다시 시작해도 이전 공개 ID와 권한의 늦은 성공·실패가 새 상태나 작업 번호를 변경하지 못하는지 확인한다. */
     @Test
     fun `DELETE 초기화 후 옛 lease와 공개 ID는 새 세트를 수정하지 못한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -509,6 +525,8 @@ class WritingSetStateIntegrationTest {
                         )
                     }
                 }
+
+                // 기존 행이 지워진 뒤 같은 문맥으로 시작해도 새 공개 ID와 새 작업 권한을 가져야 한다.
                 val fresh = generation.getOrCreate(seed.copy(snapshotId = "reset-after"))
                 val freshClaim = assertNotNull(generation.claimNext(808, fresh.id))
 

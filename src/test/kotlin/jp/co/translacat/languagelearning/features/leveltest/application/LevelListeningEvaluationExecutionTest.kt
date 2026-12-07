@@ -13,6 +13,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class LevelListeningEvaluationExecutionTest {
+    /** 받아쓰기의 로컬 채점과 해석의 모델 채점을 같은 레벨 응답으로 비교한다. 받아쓰기에서는 모델을 호출하지 않는지 확인한다. */
     @Test
     fun `Python Level Test 받아쓰기와 해석 결과 및 프롬프트를 보존한다`() = runBlocking {
         // 준비: 기존 Python 서비스에서 출력한 PRACTICE 원본 평가와 Level Test 매핑이다.

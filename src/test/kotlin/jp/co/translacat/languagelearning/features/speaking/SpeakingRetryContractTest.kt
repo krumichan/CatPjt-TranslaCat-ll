@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SpeakingRetryContractTest {
+    /** 길이가 긴 기존 코칭 키로 수동 재시도를 만들 때 trace는 100자 제한을 만족하고, 증거 지문·멱등 키 등 저장 요청은 유지되는지 확인한다. */
     @Test
     fun `코칭 수동 재시도는 증거 hash 멱등 키를 보존하면서 원본 100자 trace 계약을 만족한다`() {
         // 준비: 원본 Python request schema와 실제 길이의 Core 코칭 키로 이전 실패를 재현한다.
@@ -30,6 +31,8 @@ class SpeakingRetryContractTest {
         val request = JsonObject(
             original + mapOf("idempotencyKey" to JsonPrimitive(key), "sourceSnapshotHash" to JsonPrimitive(hash)),
         )
+
+        // 이전 trace 생성식이 같은 요청에서 스키마를 넘는지 확인한 뒤 새 trace만 비교한다.
         val previous = JsonObject(request + ("requestId" to JsonPrimitive("$key:manual:1")))
         assertFailsWith<PydanticSchemaFailure> { SpeakingEvaluationContract.request("coaching", previous) }
         val job = SpeakingJobRecord(

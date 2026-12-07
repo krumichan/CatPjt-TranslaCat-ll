@@ -9,12 +9,18 @@ import kotlin.test.*
 
 /** 동결된 이전 입력을 새 계약으로만 재생할 때 prompt 보존과 실제 서버 validator를 같은 코드로 확인한다. */
 class CuratedWritingFeedbackV9ProviderFixtureTest {
+    /**
+     * V9 과제 원문과 요구가 모델 입력에서 보존되는지 검사한다.
+     * 재생 목록을 명시한 실행에서는 지정 출력 디렉터리의 명령·승인 결과를 대조하거나 생성하고, 수집한 응답의 검증 오류를 모아서 실패한다.
+     */
     @Test
     fun `v9 provider fixture keeps assignment input and validates any captured live output`() {
         val context = CuratedWritingFeedbackPolicy.Context(WritingType.FREE, buildJsonObject {}, "ko", "ja")
         val requirements = listOf("C1" to "자료를 고르고 이유를 설명할 것")
         val answer = "本を選びました。理由はまだ決めていません。"
         val segments = CuratedWritingFeedbackPolicy.segments(answer)
+
+        // 재생 입력이 없어도 V9의 고정 버전, 요구 집합, 답안 원문을 검사한다.
         assertEquals("curated-writing-feedback-v9", CuratedWritingFeedbackV9Policy.version)
         assertEquals(setOf("C1"), CuratedWritingFeedbackV9Policy.schema(context, requirements, segments)
             .getValue("properties").jsonObject.getValue("observations").jsonObject
@@ -23,6 +29,7 @@ class CuratedWritingFeedbackV9ProviderFixtureTest {
             buildJsonObject {}, answer, requirements, segments)).jsonObject
             .getValue("learnerAnswer").jsonObject.getValue("text").jsonPrimitive.content)
 
+        // 응답 파일을 읽거나 쓰는 단계는 명시적으로 재생을 요청했을 때만 실행한다.
         val manifestPath = System.getenv("LL_V9_REPLAY_MANIFEST") ?: return
         val outputDirectory = Path.of(requireNotNull(System.getenv("LL_V9_REPLAY_OUTPUT")))
         require(Files.isDirectory(outputDirectory))
@@ -59,6 +66,8 @@ class CuratedWritingFeedbackV9ProviderFixtureTest {
                     put("alternativeNote", it.getValue("alternativeNote"))
                 }
             } ?: buildJsonObject {}
+
+            // 이전 원문과 새 출력 스키마를 묶기 전에 재생 과정이 기존 입력을 바꾸지 않았음을 확인한다.
             val regenerated = Json.parseToJsonElement(CuratedWritingFeedbackV9Policy.prompt(caseContext,
                 reference, learner.getValue("text").jsonPrimitive.content, caseRequirements, caseSegments))
             assertEquals(priorPrompt, regenerated, "Assignment input changed for $id")
@@ -80,6 +89,8 @@ class CuratedWritingFeedbackV9ProviderFixtureTest {
                 put("strict", true)
                 put("taskName", "LANGUAGE_LEARNING_CURATED_WRITING_FEEDBACK")
             }
+
+            // 기존 명령을 우선 대조한 뒤, 응답이 있다면 현재 검증 결과와 비교한다.
             val commandPath = outputDirectory.resolve("$id.command.json")
             if (Files.exists(commandPath)) assertEquals(command, Json.parseToJsonElement(Files.readString(commandPath)))
             else Files.writeString(commandPath, command.toString())
@@ -99,6 +110,8 @@ class CuratedWritingFeedbackV9ProviderFixtureTest {
                 }
             }
         }
+
+        // 개별 출력의 오류를 기록한 뒤 원본 재생 목록 전체를 확인하고 한 번에 실패를 알린다.
         assertTrue(invalid.isEmpty(), "v9 actual provider outputs rejected: ${invalid.joinToString()}")
     }
 }

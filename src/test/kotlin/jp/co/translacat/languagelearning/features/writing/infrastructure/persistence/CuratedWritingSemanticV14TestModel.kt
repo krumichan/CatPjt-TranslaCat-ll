@@ -17,9 +17,12 @@ internal class CuratedWritingSemanticV14TestModel(
     val commands = mutableListOf<ModelExecutionCommand>()
     var beforeReturn: (suspend (ModelExecutionCommand) -> Unit)? = null
 
+    /** V14의 요청 단계를 기록하고 설정된 합성 응답을 돌려준다. 호출자는 반환 직전 훅과 단계별 실패 모드를 지정할 수 있다. */
     override suspend fun execute(command: ModelExecutionCommand): ModelExecutionResult {
         commands += command
         CuratedWritingServerRepairQaExport.commandIfRequested(command)
+
+        // 실패한 요청도 기록에 남도록 파싱과 단계별 응답 생성 전에 요청을 목록에 저장한다.
         val input = Json.parseToJsonElement(command.messages.single().content).jsonObject
         val output = when (command.schemaName) {
             "writing_observed_claims" -> CuratedWritingSemanticTestModel.response(command)
@@ -30,6 +33,8 @@ internal class CuratedWritingSemanticV14TestModel(
             "writing_optional_verification" -> verification(input)
             else -> error("Unexpected V14 synthetic stage ${command.schemaName}")
         }
+
+        // 응답을 조립한 뒤 반환 직전 훅을 실행해 결과가 기록되기 전 경합을 재현한다.
         beforeReturn?.invoke(command)
         val resultModel = if (optionalMode == OptionalMode.MODEL_CHANGED && command.schemaName == "writing_optional_proposals") {
             "gpt-5-other-unapproved"
@@ -39,6 +44,7 @@ internal class CuratedWritingSemanticV14TestModel(
         return ModelExecutionResult(output, 10, 5, "openai", resultModel)
     }
 
+    /** 현재 요청의 원문 ID·과제 권한·내용 지문을 이용해 V14 관찰 근거를 만들고, 지정한 경우 범위 오류를 삽입한다. */
     private fun evidence(input: JsonObject): JsonObject {
         val sources = input.getValue("answerSources").jsonArray.map { it.jsonObject }
         val ids = JsonArray(sources.map { it.getValue("id") })
@@ -49,6 +55,8 @@ internal class CuratedWritingSemanticV14TestModel(
             put("recipient", "TASK_PARTICIPANT"); put("kind", "EVENT"); put("modality", "AFFIRMED")
             put("semanticReading", "合成の原文に表現された要求の意味を参照しています。")
         }
+
+        // 의미 근거는 과제의 사실과 원문을 참조하고, 형태 오류는 학습자의 별도 구간에 연결한다.
         val segments = input.getValue("learnerSegments").jsonArray.map { it.jsonObject }
         return buildJsonObject {
             put("sourceRevisionHash", input.getValue("sourceRevisionHash"))
@@ -96,6 +104,7 @@ internal class CuratedWritingSemanticV14TestModel(
         }
     }
 
+    /** 수리 계획에 있는 각 구간을 입력 범위대로 부분 교정한다. 모드에 따라 무교정·허용 외 작업·중복 어미를 만든다. */
     private fun core(input: JsonObject, repairing: Boolean): JsonObject {
         val tasks = input.getValue("repairTasks").jsonArray.map { it.jsonObject }
         return buildJsonObject {
@@ -106,7 +115,13 @@ internal class CuratedWritingSemanticV14TestModel(
                     val segment = input.getValue("learnerSegments").jsonArray.single {
                         it.jsonObject.string("id") == task.string("segmentId")
                     }.jsonObject.string("text")
-                    val fail = coreMode == CoreMode.FAIL || coreMode == CoreMode.REPAIR_ONCE && !repairing && index == tasks.lastIndex
+
+                    // 한 번만 실패하는 모드에서는 최초 호출의 마지막 작업을 남겨 국소 수리로 이어지게 한다.
+                    val fail =
+                        coreMode == CoreMode.FAIL ||
+                        coreMode == CoreMode.REPAIR_ONCE &&
+                        !repairing &&
+                        index == tasks.lastIndex
                     put(task.string("id"), buildJsonObject {
                         val replacement = if (fail) original else original.replace("いただけるます", "いただけます")
                             .replace("受け取りますです", "受け取ります").replace("図書館に置いたままです", "家に持ち帰りました")
@@ -123,8 +138,11 @@ internal class CuratedWritingSemanticV14TestModel(
         }
     }
 
+    /** 최초 제안 대상의 표현과 결합 지문으로 응답을 만든다. 설정에 따라 빈 목록, 중복 제안 또는 전송 실패를 재현한다. */
     private fun proposals(input: JsonObject): JsonObject {
         if (optionalMode == OptionalMode.THROW) throw ModelExecutionFailure("QA_OPTIONAL_FAILURE", 503, false)
+
+        // 실패 모드라면 본문 조립 전에 중단하고, 나머지 모드는 하나의 타깃으로 대조한다.
         val target = input.getValue("targets").jsonArray.first().jsonObject
         val original = target.string("original")
         val replacement = when {
@@ -146,6 +164,7 @@ internal class CuratedWritingSemanticV14TestModel(
         }
     }
 
+    /** 응답 스키마를 재귀적으로 따라 합성 검증값을 만들고, 거부 모드에서는 문법 판정만 실패하도록 설정한다. */
     private fun coreVerification(schema: JsonObject): JsonElement {
         // 합성 긍정/부정 응답만 만든다. 실모델의 문법·의미 판정 근거로 사용하지 않는다.
         schema["enum"]?.jsonArray?.let { return it.first() }
@@ -160,6 +179,7 @@ internal class CuratedWritingSemanticV14TestModel(
         }
     }
 
+    /** 전달받은 원문·수리·제안 지문으로 독립 비교를 결합하고, 설정한 경우 새 의미 추가 기준만 거부한다. */
     private fun verification(input: JsonObject): JsonObject = buildJsonObject {
         put("sourceRevisionHash", input.getValue("sourceRevisionHash")); put("coreHash", input.getValue("coreHash"))
         put("proposalHash", input.getValue("proposalHash"))

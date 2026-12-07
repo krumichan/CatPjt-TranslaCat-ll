@@ -131,7 +131,9 @@ internal object CuratedWritingFeedbackV13Policy {
 
     fun verificationSchema(plan: Plan): JsonObject {
         // SUPPORT와 불일치 flag, ABSENT와 인용을 동시에 출력할 수 없게 기존 불변식을 schema에도 묶는다.
+        /** 원자의 역할에 따라 지지·충돌/모호·부재의 허용 근거를 구분하는 스키마를 만든다. */
         fun edge(role: String): JsonObject {
+            /** 이 상태에서 선택 가능한 원문 조각과 역할·대상·사실 일치 규칙을 하나의 객체 분기로 고정한다. */
             fun variant(allowedStates: List<String>, support: Boolean, absent: Boolean): JsonObject = obj(linkedMapOf(
                 "state" to text(allowedStates),
                 "sourceIds" to JsonObject(list(text(plan.sources.map { it.id })) +
@@ -149,6 +151,8 @@ internal object CuratedWritingFeedbackV13Policy {
                 "modality" to text(modalities),
                 "semanticReading" to JsonObject(text() + ("pattern" to JsonPrimitive("\\S"))),
             ))
+
+            // 상태별로 다른 근거 개수와 역할 제약을 보존할 수 있도록 세 객체를 대안으로 제시한다.
             return buildJsonObject { put("anyOf", JsonArray(listOf(
                 variant(listOf("SUPPORT"), support = true, absent = false),
                 variant(listOf("CONFLICT", "AMBIGUOUS"), support = false, absent = false),
@@ -196,6 +200,7 @@ internal object CuratedWritingFeedbackV13Policy {
         require(atoms.keys == plan.contract.atoms.map { it.id }.toSet())
 
         // 2차 검사도 원문 ID와 명시 관계에 묶는다. 이 결과가 교정 단계의 변경 불가능한 입력이다.
+        /** 라우팅한 원자 역할의 근거 ID와 의미 해석을 검증한다. 지지 여부는 관계 플래그와 실제 과제 참여자 조건과도 일치해야 한다. */
         fun validateEdge(raw: JsonElement, role: String) {
             val row = raw.jsonObject
             require(row.keys == setOf("state", "sourceIds", "actorMatches", "actionMatches", "targetMatches",
@@ -205,6 +210,8 @@ internal object CuratedWritingFeedbackV13Policy {
             require(state in states && (state == "ABSENT") == ids.isEmpty())
             require(row.string("recipient") in recipients && row.string("kind") in kinds && row.string("modality") in modalities)
             require(row.string("semanticReading").isNotBlank() && row.string("semanticReading").length <= 600)
+
+            // 기본 값 형식을 확인한 다음 지지 판정의 관계와 수신자가 긍정 근거로 쓰일 수 있는지 검증한다.
             val matches = listOf("actorMatches", "actionMatches", "targetMatches", "conditionMatches")
                 .map { row.getValue(it).jsonPrimitive.boolean }
             if (state == "SUPPORT") {

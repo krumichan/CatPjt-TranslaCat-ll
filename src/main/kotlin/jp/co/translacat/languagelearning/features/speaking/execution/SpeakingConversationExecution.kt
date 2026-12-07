@@ -38,12 +38,15 @@ private class SpeakingConversationModelExecution(
     private val cache = SpeakingExecutionCache(nanoTime, sessionOwnerCheck = sessionOwnerCheck)
     private val task = "LANGUAGE_LEARNING_SPEAKING_${kind.uppercase()}"
 
+    /** 요청 종류를 검증한 뒤 같은 세션·멱등 키의 성공 결과를 재사용하거나 생성한다. 도움 응답에는 재생 여부를 넣는다. */
     suspend fun generate(raw: JsonObject, deadlineUtc: Instant?): JsonObject {
         val request = SpeakingConversationContract.request(kind, raw)
         if (kind == "assistance" && request.string("assistanceType") !in
             setOf("HINT", "TRANSLATION", "SAMPLE_ANSWER")
         )
             throw SpeakingStageFailure("INVALID_RESPONSE_SCHEMA", "CONVERSATION", false)
+
+        // 유효한 요청에서만 남은 실행 시간과 즉시 재시도 횟수를 확정한다.
         val retries = if (kind == "conversation")
             minOf(2, request.getValue("sessionPolicySnapshot").jsonObject.integer("automaticRetryLimitPerStage"))
         else 2
@@ -54,6 +57,7 @@ private class SpeakingConversationModelExecution(
         return if (kind == "assistance") JsonObject(result + ("idempotentReplay" to JsonPrimitive(replay))) else result
     }
 
+    /** 하나의 전체 마감에서 검증된 대화 또는 도움 응답과 사용량을 만든다. 기술·응답 오류는 단계 실패로 전파한다. */
     private suspend fun generateOnce(request: JsonObject, retries: Int, deadline: Instant): JsonObject {
         // 하나의 업무 deadline 안에서 기존 단계별 최대30초와 즉시 재시도 상한을 지킨다.
         val started = nanoTime()
@@ -85,6 +89,8 @@ private class SpeakingConversationModelExecution(
             }
             result to payload
         }
+
+        // 응답 구조 검증을 통과한 실행의 시간과 사용량만 표시용 응답에 붙인다.
         val elapsed = ((nanoTime() - started) / 1_000_000).coerceAtLeast(0)
         return buildJsonObject {
             listOf("requestId", "sessionId", "turnIndex").forEach { put(it, request.getValue(it)) }
@@ -115,6 +121,7 @@ private class SpeakingConversationModelExecution(
         }
     }
 
+    /** 모델의 종료 의도와 저장된 세션 한도를 결합해 대화 결과를 만든다. 응답 텍스트는 상위 필드에서 따로 전달한다. */
     private fun conversation(request: JsonObject, payload: JsonObject): JsonObject {
         val policy = request.getValue("sessionPolicySnapshot").jsonObject
         var shouldEnd = payload.boolean("shouldEnd")
@@ -130,6 +137,8 @@ private class SpeakingConversationModelExecution(
                 shouldEnd = true; reason = JsonPrimitive("MAX_SESSION_DURATION")
             }
         }
+
+        // 종료 이유가 확정된 뒤 모델 응답과 도움 수준을 같은 대화 결과로 묶는다.
         return JsonObject(
             payload.filterKeys { it != "assistantText" } + mapOf(
                 "shouldEnd" to JsonPrimitive(shouldEnd), "endReason" to reason,

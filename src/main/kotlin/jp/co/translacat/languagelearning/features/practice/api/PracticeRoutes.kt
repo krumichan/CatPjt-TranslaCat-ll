@@ -24,6 +24,7 @@ import java.time.LocalDate
 @Serializable
 private data class PracticeAnswerRequest(val answer: List<String?>? = null)
 
+/** 인증한 사용자의 일반 연습 조회, 답변 제출, 생성 재시도를 연결한다. ID는 공개 식별자 계약을 따르고 업무 오류는 기존 코드와 상태로 응답한다. */
 internal fun Route.practiceRoutes(
     context: PracticeContextService,
     reads: PracticeReadService,
@@ -44,6 +45,8 @@ internal fun Route.practiceRoutes(
                     reads.get(userId, set.id)
                 }
             }
+
+            // 오늘 연습을 여는 동작과 상태 표시를 분리한다. 상태 조회는 학습 날짜에 저장된 정보를 읽는다.
             get("/today/status") {
                 call.practiceResponse { reads.statuses(call.userId(), learningDate(call.userId()), call.domain()) }
             }
@@ -66,6 +69,8 @@ internal fun Route.practiceRoutes(
             get("/sets/{setId}") {
                 call.practiceResponse { reads.get(call.userId(), LearningPublicId.decode(call.parameters["setId"])) }
             }
+
+            // 조회한 회차의 소유 범위에서 재시도 상태를 갱신한 뒤 같은 식별자의 상태를 다시 읽는다.
             post("/sets/{setId}/retry-generation") {
                 call.practiceResponse {
                     val set = generation.retry(call.userId(), LearningPublicId.decode(call.parameters["setId"]))
@@ -104,6 +109,7 @@ private fun ApplicationCall.domain() = try {
     throw PracticeFailure("LANGUAGE_LEARNING_SETTING_INVALID", 400)
 }
 
+/** 연습 작업 결과를 응답하고 알려진 업무 실패에 기존 HTTP 상태와 코드를 전달한다. 다른 오류는 공통 예외 처리로 전파된다. */
 private suspend fun ApplicationCall.practiceResponse(action: suspend () -> JsonElement) {
     try {
         respond(action())

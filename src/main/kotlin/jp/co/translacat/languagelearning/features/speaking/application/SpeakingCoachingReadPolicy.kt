@@ -7,6 +7,9 @@ import java.security.MessageDigest
 
 /** 저장 결과를 재평가하지 않고 현재 원본과 대조하여 더 이상 확인할 수 없는 인용을 숨긴다. */
 internal object SpeakingCoachingReadPolicy {
+    /** 저장된 코칭 결과를 현재 발화와 검증된 출처에 대조해 표시할 JSON을 만든다.
+     * 출처를 확인할 수 없는 인용은 제외하고, 전체 근거의 검증 상태를 응답에 남긴다.
+     */
     fun project(
         session: SpeakingSessionRecord, result: SpeakingResultRecord,
         job: SpeakingJobRecord?, currentTurns: List<SpeakingTurnRecord>,
@@ -20,8 +23,11 @@ internal object SpeakingCoachingReadPolicy {
         ) {
             return unavailable("UNKNOWN_RESULT_POLICY")
         }
-        if (result.sessionId != session.id || result.resultKind != SpeakingResultKind.SESSION_COACHING ||
-            job == null || job.sessionId != session.id || job.resultKind != SpeakingResultKind.SESSION_COACHING ||
+        if (result.sessionId != session.id ||
+            result.resultKind != SpeakingResultKind.SESSION_COACHING ||
+            job == null ||
+            job.sessionId != session.id ||
+            job.resultKind != SpeakingResultKind.SESSION_COACHING ||
             job.resultPolicyVersion != session.snapshot.resultPolicyVersion ||
             job.request["sessionId"] != JsonPrimitive(session.id.toString())
         ) return unavailable("SOURCE_PROVENANCE_UNAVAILABLE")
@@ -58,6 +64,7 @@ internal object SpeakingCoachingReadPolicy {
                     referenceMatches(session, job.request, evidence, turnId, currentTurns)
             }.getOrDefault(false)
         }
+
         // 세션 요약은 인용되지 않은 발화도 사용할 수 있으므로 저장된 전체 원본의 일치를 별도로 확인한다.
         val sourceUnchanged = runCatching { sourceMatches(session, job.request, currentTurns) }.getOrDefault(false)
         val availability = when {
@@ -102,6 +109,7 @@ internal object SpeakingCoachingReadPolicy {
         }
     }
 
+    /** 인용이 같은 사용자 발화의 원래 상대 질문을 가리키고, 현재 질문의 내용까지 일치하는지 확인한다. */
     private fun referenceMatches(
         session: SpeakingSessionRecord, request: JsonObject, evidence: JsonObject,
         turnId: String, currentTurns: List<SpeakingTurnRecord>,
@@ -109,6 +117,8 @@ internal object SpeakingCoachingReadPolicy {
         val reference = SpeakingEvaluationContract.references(request)[turnId]
         if ((evidence["referenceAssistantTurnId"] as? JsonPrimitive)?.contentOrNull != reference) return false
         if (reference == null) return true
+
+        // 연결된 상대 질문을 찾은 뒤, 첫 질문과 일반 차례를 현재 세션의 서로 다른 위치에서 확인한다.
         val original = request.getValue("assistantTurns").jsonArray.map { it.jsonObject }
             .singleOrNull { it["turnId"]?.jsonPrimitive?.content == reference } ?: return false
         val currentText = if (reference == "opening") session.opening["assistantText"]?.jsonPrimitive?.contentOrNull

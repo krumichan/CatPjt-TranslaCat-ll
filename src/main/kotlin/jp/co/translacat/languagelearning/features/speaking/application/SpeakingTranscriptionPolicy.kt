@@ -22,6 +22,7 @@ internal object SpeakingTranscriptionPolicy {
         rms = rounded(audio.rms, 6), peak = rounded(audio.peak, 6), silenceRatio = rounded(audio.silenceRatio, 6),
     )
 
+    /** 전사 제공자의 결과를 저장용 텍스트·타임스탬프·신뢰도와 출처 정보로 정리한다. 텍스트가 비어 있으면 INVALID_AUDIO를 던진다. */
     fun transcript(
         result: SpeechTranscriptionResult, audio: AudioDecodeResult, requestedLanguage: String, threshold: Double = .55,
     ): JsonObject {
@@ -36,6 +37,8 @@ internal object SpeakingTranscriptionPolicy {
                 put("confidence", exp(segment.avgLogprob).coerceIn(0.0, 1.0))
             }
         }
+
+        // 유효한 구간을 추린 뒤 구간 평균을 우선한다. 구간이 없으면 언어 확률을 대신 사용한다.
         val confidence =
             (if (segments.isNotEmpty()) segments.map { it.getValue("confidence").jsonPrimitive.double }.average()
             else result.languageProbability ?: 0.0).coerceIn(0.0, 1.0)

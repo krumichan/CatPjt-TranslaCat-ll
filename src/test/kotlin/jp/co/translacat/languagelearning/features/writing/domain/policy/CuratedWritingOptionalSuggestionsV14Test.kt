@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingOptionalSuggestionsV14Test {
+    /** 선택 표현은 독립 검사 결과에 근거할 때만 공개하며 이미 검증된 필수 결과는 그대로 유지한다. */
     @Test
     fun usefulParaphraseRequiresIndependentCheckerAndKeepsStrictCore() {
         // 준비: 실제 뜻을 보존하는 가게 요청의 표현 대안이다.
@@ -13,7 +14,9 @@ class CuratedWritingOptionalSuggestionsV14Test {
         val coreBefore = targets.coreResult.toString()
 
         // 실행: 생성자의 자기 보존 주장은 없고 독립 checker 전항목을 거친다.
-        val verified = CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(checker(targets, proposals), targets, proposals)
+        val verified = CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(
+            checker(targets, proposals), targets, proposals
+        )
 
         // 검증: 정상 optional이 실제로 남으며 필수 결과와 근거는 바뀌지 않는다.
         assertEquals(CuratedWritingOptionalSuggestionsV14.Status.SUCCEEDED, verified.status)
@@ -24,11 +27,14 @@ class CuratedWritingOptionalSuggestionsV14Test {
             verified.rows.single().jsonObject.getValue("learningText").jsonPrimitive.content)
         assertEquals(coreBefore, targets.coreResult.toString())
         assertNull(verified.failureCode)
+
+        // 같은 제안을 독립 검사 응답 자리에도 넣어 생성자 스스로 통과시킬 수 없는지 확인한다.
         val withoutChecker = CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(proposals, targets, proposals)
         assertEquals(CuratedWritingOptionalSuggestionsV14.Status.FAILED, withoutChecker.status)
         assertTrue(withoutChecker.rows.isEmpty())
     }
 
+    /** 보존 항목 중 하나라도 거짓인 검사 응답은 선택 행 전체를 거절하고 원래 필수 결과를 남긴다. */
     @Test
     fun everyPreservationFailureRejectsOptionalWithoutDamagingCore() {
         // 준비: checker는 행위·시간·조건·확실성 및 문법/실용성을 각각 판정한다.
@@ -47,6 +53,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         }
     }
 
+    /** 원문에 없는 행위·수단·시간을 도입한 표현은 새 명제 검사에서 선택 제안으로 공개되지 않는다. */
     @Test
     fun addingAnUnexpressedActionOrFactCannotPassAsExpressionOnly() {
         // 준비: G06·FT02에서 관찰한 부정 유형과 같이 새 사건/전달수단을 추가한 제안이다.
@@ -60,13 +67,16 @@ class CuratedWritingOptionalSuggestionsV14Test {
         // 실행·검증: 독립 검사에서 새 명제가 발견되면 core는 보존하고 optional만 실패한다.
         invented.forEach { replacement ->
             val proposal = proposal(targets, replacement)
-            val result = CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(checker(targets, proposal, "noNewProposition"), targets, proposal)
+            val result = CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(
+                checker(targets, proposal, "noNewProposition"), targets, proposal
+            )
             assertEquals(CuratedWritingOptionalSuggestionsV14.Status.FAILED, result.status)
             assertTrue(result.rows.isEmpty())
             assertTrue(targets.coreResult.getValue("necessaryCorrections").jsonArray.isEmpty())
         }
     }
 
+    /** 누락으로 확인된 요구는 선택 표현 대상에서 빠지고, 다른 문장의 제안도 누락 요구를 보충할 수 없다. */
     @Test
     fun missingRequirementIsNotAnOptionalTarget() {
         // 준비: 자기 수령 계획만 있고 가게 요청은 없는 FREE 사례다.
@@ -89,6 +99,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
             .map { it.jsonObject.getValue("status").jsonPrimitive.content })
     }
 
+    /** 서버가 정한 대상과 원문·필수 결과의 지문이 맞고 독립 검사에 결속된 제안만 사용한다. */
     @Test
     fun generatorCannotChooseUnknownTargetChangeHashesOrSelfApprove() {
         // 준비: 원문/필수 hash와 대상은 서버가 고정한다.
@@ -108,6 +119,8 @@ class CuratedWritingOptionalSuggestionsV14Test {
         invalid.forEach {
             assertFailsWith<IllegalArgumentException> { CuratedWritingOptionalSuggestionsV14.validateProposals(it, targets) }
         }
+
+        // 정상 제안에 대한 판정도 바인딩 지문이나 판정이 바뀌면 이전 승인으로 사용할 수 없다.
         val approved = checker(targets, valid)
         val forgedChecker = JsonObject(approved + ("proposalHash" to JsonPrimitive("changed-replacement")))
         assertEquals(CuratedWritingOptionalSuggestionsV14.Status.FAILED,
@@ -117,6 +130,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
             CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(missing, targets, valid).status)
     }
 
+    /** 필수 문법 교정에 필요한 근거가 해결되지 않으면 선택 표현을 계획하는 단계에서 거절한다. */
     @Test
     fun missingNecessaryGrammarCorrectionCannotBeHiddenByOptionalStatus() {
         // 준비: 공개 뜻은 있으나 실제 LF finding을 수리하지 않은 core를 위조한다.
@@ -131,6 +145,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         }
     }
 
+    /** 독립 비교 입력에는 기존 필수 교정이 들어간 전체 문맥을 주고, 선택 제안으로 교정된 구간을 다시 편집하지 않는다. */
     @Test
     fun checkerReadsFullContextWithValidatedNecessaryCorrectionFrozen() {
         // 준비: 필수 문법 교정은 이미 검증되었으며 optional은 다른 문장에만 적용한다.
@@ -153,6 +168,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         assertEquals(1, targets.coreResult.getValue("necessaryCorrections").jsonArray.size)
     }
 
+    /** 대상과 제안이 모두 없을 때는 빈 결과를 성공으로 표현하고, Provider 요청의 열거 제약은 유효하게 유지한다. */
     @Test
     fun emptyTargetsAndEmptySuggestionsAreExplicitAndSchemaHasNoEmptyEnum() {
         // 준비: 과제 내용이 모두 누락되면 선택 제안 대상이 없다.
@@ -184,6 +200,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
             CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(checker(targets, proposals), targets, proposals).status)
     }
 
+    /** 문장부호만 덜어낸 결과와 실제 단축을 구분하고 문자 수는 UTF-16 길이 대신 코드 포인트로 판정한다. */
     @Test
     fun onlyActualCodePointShorteningSurvivesBeforeIndependentChecking() {
         // 준비: UTF-16 길이가 같아도 보조 평면 문자는 한 code point다.
@@ -210,6 +227,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
             CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(checker(punctuated, punctuationOnly), punctuated, punctuationOnly).status)
     }
 
+    /** 개별 제안뿐 아니라 두 변경을 함께 반영한 문맥을 검증하며, 같은 정규화 입력은 같은 제안 지문을 사용한다. */
     @Test
     fun checkerReceivesBothIndividualAndCombinedContextsBoundToStableProposalHash() {
         // 준비: 서로 다른 두 문장에 의미를 보존하는 단축 표현을 제안한다.
@@ -244,6 +262,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
             CuratedWritingOptionalSuggestionsV14.validateVerifiedSuggestions(checker(targets, proposals), targets, proposals).status)
     }
 
+    /** 공간 관계의 개수가 같아도 위치 대상·관계·중복 횟수가 달라지면 단축 제안에서 제외한다. */
     @Test
     fun spatialRelationAndAnchorMustRemainTogetherEvenWhenOperatorCountsAreUnchanged() {
         // 준비: 더 짧아도 위치·경로·안팎의 관계를 다른 사실로 바꾸는 제안이다.
@@ -270,6 +289,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         }
     }
 
+    /** 위치 구절을 유지한 나머지 단축은 서버 검증과 독립 검사를 거쳐 정상적으로 공개한다. */
     @Test
     fun unchangedSpatialPhraseAllowsUnrelatedUsefulShorteningThroughAllExistingChecks() {
         // 준비: 실제 위치 구절은 그대로 두고 다른 요청 표현만 짧게 바꾼다.
@@ -290,6 +310,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         assertEquals(coreBefore, targets.coreResult.toString())
     }
 
+    /** 음식 이름과 시간 근사값을 공간 관계로 잘못 해석하지 않는 대조군을 확인한다. */
     @Test
     fun foodSobaAndTemporalChikakuAreNotInventedSpatialRelations() {
         // 준비: 명시적인 공간 관계 문형이 아닌 동음어·시각 근사 표현이다.
@@ -307,6 +328,7 @@ class CuratedWritingOptionalSuggestionsV14Test {
         }
     }
 
+    /** 독립 검사 항목을 모두 승인한 응답도 공간 의미가 바뀌면 서버가 거절하고 검증된 필수 결과는 유지한다. */
     @Test
     fun checkerSelfApprovalCannotExposeChangedSpatialMeaningOrDamageCore() {
         // 준비: 현재 근처 위치를 해안 경로로 바꾸는 제안을 checker가 모두 true라고 주장한다.
@@ -348,7 +370,13 @@ class CuratedWritingOptionalSuggestionsV14Test {
         })))
     }
 
-    private fun checker(targets: CuratedWritingOptionalSuggestionsV14.TargetPlan, proposals: JsonObject, failedCheck: String? = null): JsonObject {
+    // 제안과 지문에 결속된 독립 검사 fixture를 만든다. failedCheck가 지정되면 그 항목만 거부한다.
+    private fun checker(
+        targets: CuratedWritingOptionalSuggestionsV14.TargetPlan,
+        proposals: JsonObject,
+        failedCheck: String? = null
+    ): JsonObject {
+        // 실제 요청 스키마에서 지문을 먼저 읽어, 조작된 지문을 별도 시험에서 만들 수 있게 한다.
         val schema = CuratedWritingOptionalSuggestionsV14.verificationSchema(targets, proposals).getValue("properties").jsonObject
         return buildJsonObject {
             put("sourceRevisionHash", targets.sourceRevisionHash); put("coreHash", targets.coreHash)

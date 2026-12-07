@@ -32,11 +32,13 @@ internal object ReadingInferenceWire {
         "passageText" to buildJsonObject { put("type", "string") },
     ))
 
-    /** 해당 호출에서 재생성할 슬롯 번호와 고정 지문의 문장 ID만 허용한다. */
+    /** 후보 생성에 사용할 필드를 기존 스키마에서 선택한다. 문항 순번과 근거 ID는 요청 슬롯과 고정된 지문으로 제한한다. */
     fun candidateSchema(orders: List<Int>, sentences: List<ReadingEvidenceSpan>): JsonObject {
         val template = ReadingAssets.schema("candidate").getValue("properties").jsonObject
             .getValue("questions").jsonObject.getValue("items").jsonObject.getValue("properties").jsonObject
         val fields = template.filterKeys { it in generatedFields }.toMutableMap()
+
+        // 등록된 생성 필드만 남긴 뒤 이 요청에서 쓸 슬롯과 문장 ID 범위를 구체화한다.
         fields["order"] = buildJsonObject {
             put("type", "integer")
             put("enum", JsonArray(orders.map(::JsonPrimitive)))

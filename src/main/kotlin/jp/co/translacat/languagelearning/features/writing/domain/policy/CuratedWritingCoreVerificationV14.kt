@@ -18,8 +18,13 @@ internal object CuratedWritingCoreVerificationV14 {
         "noUnlicensedProposition", "explanationAccurate")
     private val contextChecks = listOf("grammarValid", "unaffectedFactsPreserved", "conditionsPreserved", "noUnlicensedProposition")
 
-    fun prepare(plan: CuratedWritingFeedbackV13Policy.Plan, verified: JsonObject,
-                repairs: CuratedWritingRepairPlan.Plan, core: JsonObject): CheckPlan {
+    /** 필수 수정 계획과 검증된 근거를 원문에 결속한다. 적용한 문장과 해시를 만들어 독립 검증의 입력으로 반환한다. */
+    fun prepare(
+        plan: CuratedWritingFeedbackV13Policy.Plan,
+        verified: JsonObject,
+        repairs: CuratedWritingRepairPlan.Plan,
+        core: JsonObject
+    ): CheckPlan {
         // 원문·고정 수리 계획·전체 정적 검사를 먼저 확인한다. SUCCEEDED라는 표시만 신뢰하지 않는다.
         CuratedWritingRepairPlan.requireBound(plan, verified, repairs)
         val checked = CuratedWritingFeedbackV14Policy.validateCoreResult(plan, verified, core)
@@ -27,6 +32,8 @@ internal object CuratedWritingCoreVerificationV14 {
         require(corrections.isNotEmpty()) { "WRITING_FEEDBACK_CORE_VERIFICATION_NOT_APPLICABLE" }
         require(checked.getValue("optionalAlternatives").jsonArray.isEmpty()) { "WRITING_FEEDBACK_CORE_VERIFICATION_INVALID" }
         require(checked.getValue("repairPlanHash").jsonPrimitive.content == repairs.hash)
+
+        // 각 수정 위치가 유일한지 확인하고 끝 위치부터 치환해 뒤에서 바꾼 길이가 앞 수정 위치에 영향을 주지 않게 한다.
         val patched = plan.segments.associate { segment ->
             val changes = corrections.filter { it.getValue("segmentId").jsonPrimitive.content == segment.id }.map { row ->
                 val patch = row.getValue("patch").jsonObject
@@ -39,6 +46,8 @@ internal object CuratedWritingCoreVerificationV14 {
             changes.forEach { (start, original, replacement) -> text = text.replaceRange(start, start + original.length, replacement) }
             segment.id to text
         }
+
+        // 원문·필수 계획·검증 본문을 해시로 결속해 응답을 검증할 때 같은 입력이 사용됐는지 다시 비교한다.
         val revision = CuratedWritingEvidenceV14.sourceRevisionHash(plan)
         val hash = CuratedWritingRepairPlan.digest(buildJsonObject {
             put("sourceRevisionHash", revision); put("repairPlanHash", repairs.hash); put("core", checked)
@@ -68,18 +77,25 @@ internal object CuratedWritingCoreVerificationV14 {
         No scores, new requirements, replacements, or revisions to the frozen evidence are allowed.
     """.trimIndent()
 
+    /** 원본 판정 근거와 모든 필수 수정이 반영된 결과를 함께 전송할 독립 검증 입력으로 직렬화한다. */
     fun prompt(checkPlan: CheckPlan): String = buildJsonObject {
         put("sourceRevisionHash", checkPlan.sourceRevisionHash)
-        put("repairPlanHash", checkPlan.repairs.hash); put("coreHash", checkPlan.coreHash)
+        put("repairPlanHash", checkPlan.repairs.hash);
+        put("coreHash", checkPlan.coreHash)
         put("task", checkPlan.plan.context.public); put("taskMeaningContract", checkPlan.plan.contract.promptJson())
         put("strictCoreResult", checkPlan.core)
-        put("frozenEvidence", checkPlan.verified); put("originalObservations", checkPlan.core.getValue("observations"))
+        put("frozenEvidence", checkPlan.verified);
+        put("originalObservations", checkPlan.core.getValue("observations"))
+
+        // 원문과 최종 문맥을 분리해 처음 틀린 조건은 원문에, 수정의 성공 여부는 최종 문장에 대해 판단하게 한다.
         put("originalLearnerContext", checkPlan.plan.segments.joinToString("") { it.text })
         put("fullPatchedContext", checkPlan.plan.segments.joinToString("") { checkPlan.patchedSegments.getValue(it.id) })
         put("learnerSegments", JsonArray(checkPlan.plan.segments.map { segment -> buildJsonObject {
             put("segmentId", segment.id); put("original", segment.text)
             put("fullPatchedSegment", checkPlan.patchedSegments.getValue(segment.id))
         } }))
+
+        // 모든 구간을 제시한 뒤 수정 건별 대상 문장도 연결해 국소 변경과 전후 문맥을 함께 확인할 수 있게 한다.
         put("necessaryCorrections", checkPlan.core.getValue("necessaryCorrections"))
         put("repairTasks", JsonArray(checkPlan.repairs.tasks.map { task -> JsonObject(
             CuratedWritingRepairPlan.taskJson(task) + ("fullPatchedSegment" to JsonPrimitive(checkPlan.patchedSegments.getValue(task.segmentId))))
@@ -93,20 +109,33 @@ internal object CuratedWritingCoreVerificationV14 {
         "wholeContext" to checks(contextChecks),
     ))
 
+    /** 세 해시와 모든 필수 수정 ID가 일치하고 각 수정 및 전체 문맥이 승인될 때만 결과를 반환한다. 형식 오류와 검증 거절을 구분한다. */
     fun validate(output: JsonElement, checkPlan: CheckPlan): JsonObject {
         try {
             // 검사 결과도 현재 서버 문맥에 묶인다. 누락된 R이나 잘못된 boolean을 성공으로 보정하지 않는다.
             val current = prepare(checkPlan.plan, checkPlan.verified, checkPlan.repairs, checkPlan.core)
-            require(current.sourceRevisionHash == checkPlan.sourceRevisionHash && current.coreHash == checkPlan.coreHash &&
-                current.patchedSegments == checkPlan.patchedSegments)
+            require(
+                current.sourceRevisionHash == checkPlan.sourceRevisionHash
+                && current.coreHash == checkPlan.coreHash
+                && current.patchedSegments == checkPlan.patchedSegments
+            )
+
+            // 현재 입력이 재현된 뒤에만 응답의 해시와 필드를 비교해 다른 수정의 결과를 받아들이지 않게 한다.
             val root = output.jsonObject
             require(root.keys == setOf("sourceRevisionHash", "repairPlanHash", "coreHash", "tasks", "wholeContext"))
-            require(root.getValue("sourceRevisionHash").jsonPrimitive.content == current.sourceRevisionHash &&
-                root.getValue("repairPlanHash").jsonPrimitive.content == current.repairs.hash &&
-                root.getValue("coreHash").jsonPrimitive.content == current.coreHash)
+            require(
+                root.getValue("sourceRevisionHash").jsonPrimitive.content == current.sourceRevisionHash
+                && root.getValue("repairPlanHash").jsonPrimitive.content == current.repairs.hash
+                && root.getValue("coreHash").jsonPrimitive.content == current.coreHash
+            )
+
+            // 고정된 수정 건이 모두 들어 있는지 확인한 뒤 수정별 판정과 전체 문맥 판정을 함께 검사한다.
             val tasks = root.getValue("tasks").jsonObject
             require(tasks.keys == current.repairs.tasks.map { it.id }.toSet())
-            val decisions = tasks.values.map { passed(it.jsonObject, taskChecks) } + passed(root.getValue("wholeContext").jsonObject, contextChecks)
+            val decisions = tasks.values.map { passed(it.jsonObject, taskChecks) } + passed(
+                root.getValue("wholeContext").jsonObject,
+                contextChecks
+            )
             require(decisions.all { it }) { "WRITING_FEEDBACK_CORE_VERIFICATION_REJECTED" }
             return root
         } catch (failure: Exception) {

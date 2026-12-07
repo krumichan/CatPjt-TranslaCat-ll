@@ -22,6 +22,7 @@ class LevelSpeakingEvaluationExecutionTest {
         ).readText(),
     ).jsonArray
 
+    /** 기록된 전사·모델 응답을 주입해 반복·유도·비응답 점수와 프롬프트, 모델·음성 호출 설정이 기존 Python과 같은지 확인한다. */
     @Test
     fun `Python Speaking 원본 평가의 프롬프트 정규화 피드백 점수를 보존한다`() = runBlocking {
         // 준비: 실제 Python 서비스의 합성 전사·모델 결과로 만든 golden이다.
@@ -60,6 +61,7 @@ class LevelSpeakingEvaluationExecutionTest {
         }
     }
 
+    /** 첫 VAD 전사가 비었을 때 발화 증거가 있으면 필터 없이 한 번 재전사하고, 증거가 없으면 평가 모델을 호출하지 않는지 확인한다. */
     @Test
     fun `발화 증거가 있을 때만 VAD 없이 한 번 재전사한다`() = runBlocking {
         // 준비
@@ -89,6 +91,7 @@ class LevelSpeakingEvaluationExecutionTest {
         }
     }
 
+    /** 무음과 낮은 전사 신뢰도를 각각 주입해 사유가 있는 평가 불가 결과가 나오고 평가 모델이 호출되지 않는지 확인한다. */
     @Test
     fun `무음과 낮은 전사 confidence는 모델 평가 없이 기존 평가 불가로 반환한다`() = runBlocking {
         // 준비
@@ -112,6 +115,7 @@ class LevelSpeakingEvaluationExecutionTest {
         }
     }
 
+    /** 정규화 요청의 프로토콜 오류가 평가 불가 결과로 바뀌지 않고 다음 전사와 모델 호출을 중단하는지 확인한다. */
     @Test
     fun `전사 프로토콜 결함은 학습자의 평가 불가로 삼키지 않는다`() = runBlocking {
         // 준비
@@ -132,6 +136,7 @@ class LevelSpeakingEvaluationExecutionTest {
         assertEquals("SPEECH_EXECUTION_PROTOCOL", failure.code)
     }
 
+    /** 비응답 시 과제 점수가 0이 아니거나 지표가 중복되는 응답은 정당한 비응답과 달리 프로토콜 오류인지 확인한다. */
     @Test
     fun `비응답의 잘못된 과제 점수와 중복 지표는 합법적인 거부와 구분한다`() {
         // 준비
@@ -153,6 +158,7 @@ class LevelSpeakingEvaluationExecutionTest {
         }
     }
 
+    /** 합성 평가 사례에서 같은 언어와 과제 입력을 가진 세션·녹음 문항을 만든다. 공급자 응답은 별도 테스트 경계에서 주입한다. */
     private fun context(fixture: JsonObject): Pair<LevelSession, LevelItem> {
         val request = fixture.getValue("request").jsonObject
         val session = LevelSession(
@@ -160,6 +166,8 @@ class LevelSpeakingEvaluationExecutionTest {
             originLanguage = "ko", learningLanguage = "en", timezone = "Asia/Seoul", startedAt = dateTime,
             lastActivityAt = dateTime, idempotencyKey = "synthetic",
         )
+
+        // 평가를 받을 문항은 세션과 같은 언어를 사용하며, 문항의 참고 정보만 요청에서 가져온다.
         val item = LevelItem(
             2, 1, 19,
             LevelQuestionData(

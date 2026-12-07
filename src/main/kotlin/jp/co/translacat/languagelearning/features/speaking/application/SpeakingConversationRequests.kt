@@ -6,6 +6,9 @@ import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingSessio
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingTurnRecord
 import kotlinx.serialization.json.*
 
+/** 고정된 말하기 세션과 선택 차례에서 시작 또는 후속 모델 요청을 만든다.
+ * 같은 녹음 버전·재시도는 같은 키를 사용하고, 전사를 다시 해야 하면 이전 전사를 요청에서 비운다.
+ */
 internal fun SpeakingTransaction.speakingConversationRequest(
     session: SpeakingSessionRecord,
     turn: SpeakingTurnRecord? = null,
@@ -24,6 +27,8 @@ internal fun SpeakingTransaction.speakingConversationRequest(
     else "speaking-turn-${turn!!.id}-recording-${turn.recordingRevision}-retry-${turn.manualRetryCount}"
     val key = if (initial) "${session.createIdempotencyKey}:start"
     else "${turn!!.idempotencyKey}:recording:${turn.recordingRevision}:process:${turn.manualRetryCount}"
+
+    // 시작에는 대화 이력이 없고 후속 입력에는 해당 차례 이전의 기록만 포함한다.
     val history = if (initial) emptyList() else records.turns(session.id).filter { it.turnIndex < turn!!.turnIndex }
     return buildJsonObject {
         put("requestId", requestId)
@@ -96,6 +101,8 @@ internal fun SpeakingTransaction.speakingConversationRequest(
         put("voice", snapshot.voiceId)
         put("playbackSpeed", snapshot.playbackSpeed)
         put("manualRetryAttempt", turn?.manualRetryCount ?: 0)
+
+        // 저장된 전사는 재사용할 수 있을 때만 보내고, 강제 재전사나 빈 본문은 새 처리 대상으로 남긴다.
         put(
             "transcript",
             if (forceStt || turn?.content?.transcript.isNullOrBlank()) JsonNull

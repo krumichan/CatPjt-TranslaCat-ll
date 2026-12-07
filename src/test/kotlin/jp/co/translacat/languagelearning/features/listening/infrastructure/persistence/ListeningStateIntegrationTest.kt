@@ -28,6 +28,7 @@ import kotlin.test.*
 class ListeningStateIntegrationTest {
     private val now = Clock.fixed(Instant.parse("2026-09-26T05:00:00Z"), ZoneOffset.UTC)
 
+    /** 실제 설정·저장소·워커를 사용해 중복 생성, 공식 평가, 학습 근거 및 다른 사용자의 접근 거절을 끝까지 확인한다. */
     @Test
     fun `실제 설정 문맥과 생성 TTS 작업은 중복 요청에도 한 문항과 오디오를 게시한다`() = LocalScratchMysql.use { database ->
         // 준비: 모델 출력만 고정하고 설정·키워드·문맥·worker·fingerprint·blob 저장은 실제 구현을 사용한다.
@@ -280,6 +281,7 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 공식 활동을 다시 반영해도 같은 활동에 중복 가중치를 주지 않고, 설명 작업과 추천 해제 상태를 유지하는지 확인한다. */
     @Test
     fun `프로필 추천 재계산은 활동 중복과 해제 상태 및 설명 outbox를 보존한다`() = LocalScratchMysql.use { database ->
         // 준비: 실제 DB에 네 공식 활동의 약점 근거와 같은 활동의 오래된 중복을 저장한다.
@@ -324,9 +326,10 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 제공자 제한으로 지연된 작업을 고정 시각 전후에 조회하고, 1회 자동 재시도 후에는 이전 lease와 새 작업 재실행을 거절하는지 확인한다. */
     @Test
     fun `재시도 예약은 cooldown 전 회수를 막고 기존 자동 상한에서 종료한다`() = LocalScratchMysql.use { database ->
-        // 준비
+        // 고정 시각에서 작업을 먼저 등록·획득해 재시도 가능 시간이 실제 저장 상태에서 계산되게 한다.
         DatabaseFactory(database.settings()).use { factory ->
             val runner = JdbcTransactionRunner(factory.database, 4)
             val work = ExposedListeningUnitOfWork(runner, now)
@@ -359,6 +362,7 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 같은 저장소에서 읽기 요청의 사용자·언어와 기능 문맥을 적용하고 Listening과 Writing의 원래 해시를 반환하는지 확인한다. */
     @Test
     fun `공통 fingerprint는 Listening hash와 기능별 문맥 및 사용자 격리를 보존한다`() = LocalScratchMysql.use { database ->
         // 준비: 서로 다른 source와 사용자가 같은 저장 테이블을 사용한다.
@@ -390,7 +394,7 @@ class ListeningStateIntegrationTest {
                     )
                 }
 
-                // 실행
+                // 등록을 모두 마친 뒤 단일 사용자·언어로 조회해 기능과 사용자 필터를 구별한다.
                 val context = work.read { fingerprints.context(801, "en", nowUtc) }
 
                 // 검증: 재정규화하지 않고 등록한 hash와 SAME/CROSS 분류를 유지한다.
@@ -413,6 +417,7 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 두 독립 pool로 같은 사용자·날짜의 쓰기를 경쟁시키고, 두 호출 결과가 같은 ID를 반환하며 다른 사용자가 읽지 못하는지 확인한다. */
     @Test
     fun `두 pool의 동일 날짜 생성은 사용자 잠금 아래 한 세트로 수렴한다`() = LocalScratchMysql.use { database ->
         // 준비: 실제 MySQL에 독립 pool을 연결한다.
@@ -421,7 +426,7 @@ class ListeningStateIntegrationTest {
                 val works =
                     listOf(first, second).map { ExposedListeningUnitOfWork(JdbcTransactionRunner(it.database, 4), now) }
                 runBlocking {
-                    // 실행
+                    // 서로 다른 pool에서 동시에 기존 행을 찾거나 추가해야 프로세스 내부 직렬화만으로 통과하지 못한다.
                     val created = works.map { work ->
                         async(Dispatchers.Default) {
                             work.write(801) {
@@ -444,10 +449,12 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 첫 연결을 닫고 새 pool과 만료된 시각으로 같은 작업을 회수한다. 현재 lease만 한 번 완료할 수 있어야 한다. */
     @Test
     fun `재시작 후 만료 lease를 회수하고 이전 작업 결과와 중복 완료를 거절한다`() = LocalScratchMysql.use { database ->
         var jobId = 0L
         var firstClaim: ListeningJob? = null
+
         // 준비 및 실행: 첫 pool에서 작업을 시작하고 정상 종료로 연결을 모두 닫는다.
         DatabaseFactory(database.settings()).use { factory ->
             val work = ExposedListeningUnitOfWork(JdbcTransactionRunner(factory.database, 4), now)
@@ -486,9 +493,10 @@ class ListeningStateIntegrationTest {
         }
     }
 
+    /** 오래된 revision의 쓰기 거절과 오디오의 계정 격리, 실패한 거래의 롤백 및 저장 기한 만료를 확인한다. */
     @Test
     fun `세션 revision 충돌 rollback과 오디오 사용자 격리 및 보존 기한을 검사한다`() = LocalScratchMysql.use { database ->
-        // 준비
+        // 기준 세션을 쓰고 한 번 수정해 오래된 revision과 최신 revision을 함께 확보한다.
         DatabaseFactory(database.settings()).use { factory ->
             val work = ExposedListeningUnitOfWork(JdbcTransactionRunner(factory.database, 4), now)
             runBlocking {
@@ -515,6 +523,8 @@ class ListeningStateIntegrationTest {
                     }
                 }
                 assertEquals(updated, work.read { session(801, initial.id) })
+
+                // 같은 세션의 오디오를 준비한 뒤 파일 ID만으로 다른 사용자가 접근하지 못하는지 확인한다.
                 var audioId = 0L
                 work.write(801) {
                     audioId = allocateId()
@@ -543,6 +553,8 @@ class ListeningStateIntegrationTest {
                     }
                 }
                 assertNull(work.read { audio(801, rollbackId) })
+
+                // 롤백 검증 이후에 시간을 넘겨 아직 보관 중이던 원래 오디오만 만료되는지 확인한다.
                 val expired = ExposedListeningUnitOfWork(
                     JdbcTransactionRunner(factory.database, 4), Clock.offset(now, Duration.ofDays(2)),
                 )

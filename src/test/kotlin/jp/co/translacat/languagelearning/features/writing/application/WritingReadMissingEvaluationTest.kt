@@ -22,6 +22,7 @@ class WritingReadMissingEvaluationTest {
     private val item = WritingItem(21, 17, 41, 1, WritingDifficulty.NORMAL, "Stored task", "[]", "[]",
         "Stored focus", null, null, null)
 
+    /** 오늘의 저장 답안과 평가 부재를 함께 공개하고, 같은 날의 재제출이나 다른 계정의 조회를 허용하지 않아야 한다. */
     @Test
     fun `평가 없는 오늘 답안은 원문과 null 상태를 보여 주고 재제출을 막는다`() = runBlocking {
         // 준비: 읽기 이외의 접근은 즉시 실패하여 새 평가나 저장을 만들 수 없게 한다.
@@ -44,6 +45,7 @@ class WritingReadMissingEvaluationTest {
         assertNull(service.byId(42, 17, today, 7))
     }
 
+    /** 보류·성공·실패·미제출을 같은 조건에서 조회해 각 상태의 재제출 가능 여부를 확인한다. */
     @Test
     fun `기존 PENDING SUCCESS FAILED와 미제출의 제출 가능 계약을 보존한다`() = runBlocking {
         // 준비: 동일 조회 경계에서 각 기존 상태를 비교한다.
@@ -69,6 +71,7 @@ class WritingReadMissingEvaluationTest {
         assertEquals(JsonPrimitive(false), empty["answeredToday"])
     }
 
+    /** 지난 날의 평가가 누락된 경우에도 기존 복습 기간 내외의 제출 판정이 달라지지 않아야 한다. */
     @Test
     fun `지난 날짜의 평가 누락은 기존 복습 날짜와 만료 제한을 바꾸지 않는다`() = runBlocking {
         // 준비
@@ -97,6 +100,7 @@ class WritingReadMissingEvaluationTest {
         ) else null,
     )
 
+    /** 지정된 학습일의 세트·문항·답안 이력만 조회하는 대역을 만든다. 잘못된 소유자의 조회는 세트를 돌려주지 않는다. */
     private fun readOnlyWork(attempts: List<WritingAttemptView>, learningDate: LocalDate = today): WritingSetUnitOfWork {
         val storedSet = set.copy(learningDate = learningDate)
         val setRepository = Proxy.newProxyInstance(WritingSetRepository::class.java.classLoader,
@@ -117,6 +121,8 @@ class WritingReadMissingEvaluationTest {
             check(method.name == "history" && args[0] == set.userId && args[1] == item.id)
             attempts
         } as WritingAnswerRepository
+
+        // 조회 가능한 대역을 먼저 조립한 뒤 읽기만 허용해 누락된 평가를 읽는 과정의 쓰기를 검출한다.
         val transaction = object : WritingSetTransaction {
             override val sets = setRepository
             override val items = itemRepository

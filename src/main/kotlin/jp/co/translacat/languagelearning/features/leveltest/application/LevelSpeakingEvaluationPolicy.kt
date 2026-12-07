@@ -24,6 +24,7 @@ internal object LevelSpeakingEvaluationPolicy {
     private val types = setOf("PRONUNCIATION", "FLUENCY", "GRAMMAR", "VOCABULARY", "TASK_FULFILLMENT")
     private val nonResponse = setOf("META_REFUSAL", "OFF_TOPIC", "EMPTY_CONTENT")
 
+    /** 모델 응답을 레벨 말하기 점수로 해석한다. 계약 위반은 LevelSpeakingProtocolFailure이며, 적용할 평가 지표가 없으면 총점은 null이다. */
     fun parse(raw: JsonElement, itemType: LevelTestItemType, originLanguage: String): LevelSpeakingEvaluation {
         try {
             // 정규화 후 원본 Schema와 metric 상태·과제 비응답의 교차 조건을 모두 검사한다.
@@ -36,8 +37,13 @@ internal object LevelSpeakingEvaluationPolicy {
                 val evaluated = metric.getValue("state").jsonPrimitive.content == "EVALUATED"
                 val score = metric["score"]
                 if (evaluated && (score == null || score == JsonNull)) invalid()
-                if (!evaluated && (score != JsonNull || metric["notEvaluableReason"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty())) invalid()
+                if (
+                    !evaluated &&
+                    (score != JsonNull || metric["notEvaluableReason"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty())
+                ) invalid()
             }
+
+            // 지표별 점수의 존재를 확인한 뒤 무응답의 과제 점수가 계약과 일치하는지 검사한다.
             val status = payload.getValue("taskResponseStatus").jsonPrimitive.content
             val task = metrics.single { it.getValue("type").jsonPrimitive.content == "TASK_FULFILLMENT" }
             if (status in nonResponse && task.getValue("state").jsonPrimitive.content == "EVALUATED" &&
@@ -71,6 +77,7 @@ internal object LevelSpeakingEvaluationPolicy {
         }
     }
 
+    /** 이전 모델 형식을 스키마 검사 전 값으로 보정한다. 값의 모양과 단위를 맞추며 예외 계약과 최종 점수는 parse에서 판정한다. */
     private fun normalize(raw: JsonObject, itemType: LevelTestItemType, originLanguage: String): JsonObject {
         fun numeric(value: JsonElement?): Double? = (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
         fun confidence(value: JsonElement?): JsonElement? = numeric(value)?.let {
@@ -93,6 +100,7 @@ internal object LevelSpeakingEvaluationPolicy {
             else -> value
         }
 
+        // 먼저 응답 전체의 상태·신뢰도·추천 답 형식을 정리한 뒤 지표 각각의 이름과 척도를 보정한다.
         val result = raw.toMutableMap()
         confidence(result["evaluationConfidence"])?.let { result["evaluationConfidence"] = it }
         val statusKey = if ("taskResponseStatus" in result) "taskResponseStatus" else "task_response_status"
@@ -117,8 +125,10 @@ internal object LevelSpeakingEvaluationPolicy {
             val objects = values.filterIsInstance<JsonObject>()
             val numbers = objects.mapNotNull { numeric(it["score"]) }
             val scale =
-                numbers.isNotEmpty() && numbers.size == objects.count { it["score"] != null && it["score"] != JsonNull } &&
-                    numbers.all { it in 0.0..1.0 } && numbers.any { it > 0 && it < 1 }
+                numbers.isNotEmpty() &&
+                    numbers.size == objects.count { it["score"] != null && it["score"] != JsonNull } &&
+                    numbers.all { it in 0.0..1.0 } &&
+                    numbers.any { it > 0 && it < 1 }
             result["metrics"] = JsonArray(
                 values.map { element ->
                     val metric = (element as? JsonObject)?.toMutableMap() ?: return@map element
@@ -166,6 +176,7 @@ internal object LevelSpeakingEvaluationPolicy {
         return JsonObject(result)
     }
 
+    /** 이전 snake_case 키를 정식 키가 없는 경우에만 변환한다. 두 키가 함께 오면 기존 스키마가 판단할 수 있도록 보존한다. */
     private fun aliases(value: JsonObject): JsonObject {
         val result = value.toMutableMap()
         mapOf(
@@ -174,6 +185,8 @@ internal object LevelSpeakingEvaluationPolicy {
         ).forEach { (old, target) ->
             if (old in result && target !in result) result[target] = result.remove(old)!!
         }
+
+        // 최상위 이름을 정리한 뒤 배열 안의 지표도 같은 우선순위로 변환한다.
         (result["metrics"] as? JsonArray)?.let { metrics ->
             result["metrics"] = JsonArray(
                 metrics.map { element ->

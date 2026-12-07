@@ -23,6 +23,7 @@ internal class ListeningExecutionGoldenTest {
             .bufferedReader().use { it.readText() },
     )
 
+    /** 한국어·일본어 사용자의 영어 받아쓰기·객관식·요약을 생성한다. 각 경우에 영어 학습 원문, 원어 설명, 모드별 형식과 실제 공급자 요청을 대조한다. */
     @Test
     fun `한국어와 일본어 사용자의 영어 듣기 세 모드는 영문 원문과 설명 언어를 유지한다`() = runTest {
         // 준비: 기존 실제 실행 입력의 구조를 사용하고 요청 언어와 모델의 영문 콘텐츠만 바꾼다.
@@ -63,6 +64,8 @@ internal class ListeningExecutionGoldenTest {
                 }
                 if (mode == "SUMMARY") put("summaryKeyPoints", JsonArray(units.map(::JsonPrimitive)))
             })
+
+            // 모드별 필수 필드와 원어 설명을 완성한 다음 공급자 호출을 기록한다.
             val commands = mutableListOf<ModelExecutionCommand>()
             val execution = ListeningGenerationExecution(ModelExecutionPort { command ->
                 commands += command
@@ -85,6 +88,7 @@ internal class ListeningExecutionGoldenTest {
         }
     }
 
+    /** Python의 고정 입력과 모델 응답으로 듣기 생성 흐름을 재생한다. 한 번의 모델 호출로 요청 문구·설정과 채택 결과를 이전 계약에 맞춰야 한다. */
     @Test
     fun `생성 prompt schema 후보 채택 결과를 Python과 대조한다`() = runTest {
         // 준비: 실제 Python 정책으로 만든 합성 입력과 결과를 사용한다.
@@ -108,6 +112,7 @@ internal class ListeningExecutionGoldenTest {
         assertEquals(fixture.getValue("items"), JsonArray(items))
     }
 
+    /** Python 의미 평가 응답을 Kotlin 평가 파이프라인에 공급한다. 호출 내용과 평가 점수·근거·프로필 신호를 합성 기대값과 비교한다. */
     @Test
     fun `의미 평가 prompt와 점수 evidence profile 신호를 Python과 대조한다`() = runTest {
         // 준비
@@ -138,6 +143,7 @@ internal class ListeningExecutionGoldenTest {
         }
     }
 
+    /** 객관식과 요약의 고정 입력·응답을 각각 재생해 요청 문구와 한 번의 호출, 최종 채택된 문제를 확인한다. */
     @Test
     fun `객관식과 요약 모드의 생성 계약도 Python 판정과 같다`() = runTest {
         // 준비: Python 실제 서비스의 각 모드 고정 Provider 출력과 채택 결과이다.
@@ -162,6 +168,7 @@ internal class ListeningExecutionGoldenTest {
         }
     }
 
+    /** 정상 의미 평가 fixture에서 설명에 없는 근거 또는 중복 지표를 주입한다. 두 응답 모두 계약 오류로 거부해야 한다. */
     @Test
     fun `잘못된 교차 필드와 중복 metric은 통과시키지 않는다`() {
         // 준비

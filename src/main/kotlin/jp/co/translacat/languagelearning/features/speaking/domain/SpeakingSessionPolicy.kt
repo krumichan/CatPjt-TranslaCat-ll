@@ -61,10 +61,13 @@ internal object SpeakingSessionPolicy {
     const val READ_ALOUD_REQUIRED_ATTEMPTS_PER_ITEM = 2
     const val READ_ALOUD_MAX_ATTEMPTS_PER_ITEM = 3
 
+    /** 말하기 세션 생성 옵션이 기능 상태, 주제 선택, 시간·모드·키 규칙을 만족하는지 검사한다. 위반에 해당하는 업무 오류를 던진다. */
     fun validateCreate(request: SpeakingCreateRequest?, admin: AdminSettings) {
         // 기능 토글과 topic 공급원을 기존 순서대로 확인한다.
         if (!admin.speakingEnabled) throw SpeakingFailure("SPEAKING_DISABLED")
         if (request == null) invalid()
+
+        // 기능이 켜진 경우에만 주제의 출처를 확인한다. 세 출처 중 하나만 허용한다.
         val sources = listOf(
             request.topicId != null, request.keywordBasedTopic, !request.customTopic.isNullOrBlank(),
         ).count { it }
@@ -73,7 +76,10 @@ internal object SpeakingSessionPolicy {
 
         // 세션 길이·필수 모드·멱등 키를 검사한 뒤 선택적 문자열의 기존 범위를 보존한다.
         if (request.targetMinutes !in admin.minDailySpeakingGoalMinutes..admin.maxDailySpeakingGoalMinutes) invalid()
-        if (request.practiceMode == null || request.conversationStartMode == null || request.correctionMode == null) invalid()
+        if (request.practiceMode == null ||
+            request.conversationStartMode == null ||
+            request.correctionMode == null
+        ) invalid()
         if (request.idempotencyKey.isNullOrBlank() || request.idempotencyKey.length > 200) invalid()
         if (request.voiceId != null && request.voiceId.length > 100) invalid()
         if (request.playbackSpeed != null && request.playbackSpeed.trim().uppercase(Locale.ROOT) !in setOf(

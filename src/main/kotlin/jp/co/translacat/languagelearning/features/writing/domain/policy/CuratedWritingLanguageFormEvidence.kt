@@ -8,6 +8,7 @@ internal object CuratedWritingLanguageFormEvidence {
     const val key = "languageFormErrors"
     private val reasons = listOf("SPELLING", "INFLECTION", "SYNTAX")
 
+    /** 독립 문법 판정이 사용할 원래 구간 ID, 인용문과 오류 핵심, 제한된 오류 종류 필드를 정의한다. */
     fun schema(segments: List<Segment>): JsonObject = buildJsonObject {
         put("type", "array")
         put("items", buildJsonObject {
@@ -34,6 +35,7 @@ internal object CuratedWritingLanguageFormEvidence {
         }
     }
 
+    /** 독립 오류 위치와 실제 문법 교정의 변경 위치를 양방향으로 대조한다. 일치하지 않거나 구조가 잘못된 경우 진단을 돌려준다. */
     fun issues(corrections: JsonArray, evidence: JsonArray, segments: List<Segment>): List<String> {
         try {
             // 인용 전체가 아니라 독립 검사가 특정한 오류 핵심 위치만 교정 근거로 사용한다.
@@ -48,6 +50,8 @@ internal object CuratedWritingLanguageFormEvidence {
                     val replacement = patch.getValue("replacement").jsonPrimitive.content
                     val offset = uniqueIndex(segment.text, original)
                     require(original != replacement)
+
+                    // 교체 인용 전체 중 그대로인 앞뒤를 빼고 실제 바뀐 범위만 산출해 오류 핵심과 비교한다.
                     var prefix = 0
                     while (prefix < minOf(original.length, replacement.length) &&
                         original[prefix] == replacement[prefix]) prefix++
@@ -85,6 +89,7 @@ internal object CuratedWritingLanguageFormEvidence {
         }
     }
 
+    /** 각 독립 판정의 인용과 오류 핵심을 원문 내 유일 위치로 변환한다. 중복 범위와 모호한 인용은 오류다. */
     private fun findings(value: JsonElement, segments: List<Segment>): List<Finding> {
         try {
             val known = segments.associateBy { it.id }
@@ -101,6 +106,8 @@ internal object CuratedWritingLanguageFormEvidence {
                 val start = uniqueIndex(segment.text, quote) + uniqueIndex(quote, core)
                 Finding(segment.id, reason, start, start + core.length)
             }
+
+            // 위치가 모두 계산된 후에 중복 판정을 검사해 다른 표현의 인용이 같은 오류를 가리키는 경우도 찾는다.
             require(result.map { Triple(it.segmentId, it.start, it.end) }.distinct().size == result.size)
             return result
         } catch (_: Exception) {

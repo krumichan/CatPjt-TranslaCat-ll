@@ -22,6 +22,9 @@ internal class SpeakingEvaluationWorker(
 ) {
     suspend fun pending() = work.read { records.dueJobs(nowUtc, 20) }
 
+    /** 지정된 세션·문항의 평가를 선점하고 저장 요청의 결과 종류에 맞는 모델 응답을 반영한다.
+     * 취소는 상위에 전달한다. 실패는 원문 대신 단계·유형·코드만 보고하고 상태 기록을 시도한다.
+     */
     suspend fun process(userId: Long, sessionId: Long, problemIndex: Int) {
         val claim = state.claim(userId, sessionId, problemIndex) ?: return
         var stage = "MODEL_EXECUTION"
@@ -29,6 +32,8 @@ internal class SpeakingEvaluationWorker(
             // 저장된 immutable 요청으로 기존 평가 또는 코칭 실행만 호출한다.
             val response = if (claim.job.resultKind == SpeakingResultKind.SESSION_COACHING)
                 coaching.coach(claim.job.request) else evaluation.evaluate(claim.job.request)
+
+            // 모델이 응답한 뒤에 단계를 바꿔 이후 오류를 응답 검증·저장 단계로 식별한다.
             stage = "RESULT_APPLY"
             results.complete(claim, response)
         } catch (cancelled: CancellationException) {

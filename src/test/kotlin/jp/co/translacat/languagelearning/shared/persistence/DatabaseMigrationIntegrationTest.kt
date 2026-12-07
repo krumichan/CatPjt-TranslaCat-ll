@@ -13,6 +13,7 @@ import kotlin.test.*
 
 /** Runs ONLY via databaseIntegrationTest, never as part of test/check. No Docker required. */
 class DatabaseMigrationIntegrationTest {
+    /** 루프백의 새 DB에 전체 마이그레이션을 적용해 버전과 테이블 수를 확인한다. 설정 기본값은 한 행씩 있고 학습자 및 개인 설정은 비어 있어야 한다. */
     @Test
     fun `fresh database has all source columns exact seeds and no learners`() = withScratchDatabase { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -29,6 +30,7 @@ class DatabaseMigrationIntegrationTest {
         }
     }
 
+    /** 초기 마이그레이션 뒤 관리자 기본값을 바꾸고 기동·검증을 다시 실행한다. 초기 데이터가 재적용되지 않고 수정한 값과 이력 개수가 유지돼야 한다. */
     @Test
     fun `second startup does not reset administrator changes or rerun seed`() = withScratchDatabase { db ->
         DatabaseFactory(db.settings()).use { }
@@ -43,6 +45,8 @@ class DatabaseMigrationIntegrationTest {
                 )
             }
         }
+
+        // 설정을 바꾼 뒤 재기동과 검증 모드를 실행해 어느 경로도 초기값을 다시 쓰지 않는지 검사한다.
         DatabaseFactory(db.settings()).use { second ->
             assertEquals(0, second.migrationReport.migrationsExecuted)
             second.close() // repeated close must be safe (also closed by use)
@@ -65,6 +69,7 @@ class DatabaseMigrationIntegrationTest {
         }
     }
 
+    /** 학습자 생성 전후로 사용자 설정 INSERT를 시도한다. 학습자 참조와 1인 1행 제약이 적용되며 부모 삭제가 제한되는지 실제 DB에서 확인한다. */
     @Test
     fun `user settings reference only LL learner and enforce one row per user`() = withScratchDatabase { db ->
         DatabaseFactory(db.settings()).use { }
@@ -96,6 +101,8 @@ class DatabaseMigrationIntegrationTest {
                     assertEquals("[\"DICTATION\"]", row.getString("default_listening_task_types"))
                 }
             }
+
+            // 쓰기 제약을 실제로 확인한 뒤 JDBC 메타데이터에서도 같은 DB의 참조 대상인지 대조한다.
             connection.metaData.getImportedKeys(db.name, null, "language_learning_user_setting").use { keys ->
                 assertTrue(keys.next())
                 assertEquals(db.name, keys.getString("PKTABLE_CAT"))
@@ -106,6 +113,7 @@ class DatabaseMigrationIntegrationTest {
         }
     }
 
+    /** 버전 이력이 없는 스키마에 기존 증표를 넣고 기동을 시도한다. 마이그레이션이 거부돼도 기존 값은 그대로 남아 있어야 한다. */
     @Test
     fun `unversioned nonempty DB is refused without baselining or deleting data`() = withScratchDatabase { db ->
         db.connect().use { connection ->
@@ -133,6 +141,7 @@ class DatabaseMigrationIntegrationTest {
         db.connect().use { assertEquals(0L, countTables(it)) }
     }
 
+    /** 설정이 가리키는 DB와 테스트 연결이 가리키는 DB를 다르게 둔다. 검사에서 실패할 때 연결한 DB에 마이그레이션 테이블을 만들면 안 된다. */
     @Test
     fun `selected catalog mismatch is rejected before any migration DDL`() = withScratchDatabase { db ->
         val other = db.settings().copy(
@@ -154,6 +163,7 @@ class DatabaseMigrationIntegrationTest {
         db.connect().use { assertEquals(0L, countTables(it)) }
     }
 
+    /** 마이그레이션을 한 번 적용한 테스트 DB에서 이력의 체크섬 한 개를 바꾼다. 재시작이 거부되고 체크섬과 관리자 기본 행은 그대로 남아 있어야 한다. */
     @Test
     fun `checksum mismatch stops startup without automatic repair`() = withScratchDatabase { db ->
         DatabaseFactory(db.settings()).use { }
@@ -177,6 +187,7 @@ class DatabaseMigrationIntegrationTest {
         }
     }
 
+    /** 지정 카탈로그의 JDBC 열 정보와 초기 행을 기존 BE 계약 자료와 대조한다. 불일치 시 테이블·열별로 실패한다. */
     private fun assertSourceColumnsAndSeeds(connection: Connection, catalog: String) {
         val json = checkNotNull(javaClass.getResourceAsStream("/db/be-settings-baseline.json")).bufferedReader()
             .use { Json.parseToJsonElement(it.readText()).jsonObject }
@@ -203,6 +214,8 @@ class DatabaseMigrationIntegrationTest {
                 }
             }
             listOf("created_by", "created_at", "updated_by", "updated_at").forEach { assertTrue(it in columns) }
+
+            // 스키마가 일치한 테이블에서 기본 행을 비교한다. 기준에 기본 행이 없으면 조회하지 않는다.
             val seed = entry.jsonObject.getValue("seed").jsonObject
             if (seed.isNotEmpty()) {
                 connection.createStatement().use { statement ->
@@ -238,6 +251,7 @@ class DatabaseMigrationIntegrationTest {
         }
     }
 
+    /** 테스트용 고정 기본값으로 해당 학습자 설정 한 행을 삽입한다. 키 제약 실패를 검사할 수 있도록 SQL 예외를 전달한다. */
     private fun insertUserSetting(connection: Connection, userId: Long) {
         connection.prepareStatement(
             """
@@ -270,6 +284,7 @@ class DatabaseMigrationIntegrationTest {
         )
     }
 
+    /** 로컬 DB 서버에서 무작위 임시 카탈로그를 만든 뒤 테스트를 실행한다. 생성이 성공한 경우에만 이 호출에서 만든 카탈로그를 정리한다. */
     private fun withScratchDatabase(action: (ScratchDatabase) -> Unit) {
         val serverUrl = requireNotNull(
             System.getenv("LL_TEST_MYSQL_URL"),
@@ -284,6 +299,8 @@ class DatabaseMigrationIntegrationTest {
         require(uri.path.isNullOrEmpty() || uri.path == "/") {
             "LL_TEST_MYSQL_URL must name the server only, not an existing application database."
         }
+
+        // 기존 DB를 지정한 연결이 배제된 뒤 검증 전용 카탈로그 이름과 대상 URL을 구성한다.
         val name = "translacat_ll_it_" + UUID.randomUUID().toString().replace("-", "")
         check(Regex("translacat_ll_it_[0-9a-f]{32}").matches(name))
         val url = serverUrl.substringBefore('?').trimEnd('/') + "/" + name + (uri.rawQuery?.let { "?$it" } ?: "")

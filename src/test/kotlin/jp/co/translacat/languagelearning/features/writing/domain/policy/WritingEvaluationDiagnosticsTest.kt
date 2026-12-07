@@ -18,6 +18,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WritingEvaluationDiagnosticsTest {
+    /** 합성 모델 포트에 실제 평가 요청을 보내 닫힌 객체, 점수 범위와 교정 조각 제약이 파서와 일치하는지 확인한다. */
     @Test
     fun `모델 요청은 Parser와 같은 닫힌 객체와 점수 및 문자열 제한을 엄격히 요구한다`() = runBlocking {
         // 준비: 실제 Provider 없이 모델 실행 경계로 보내는 계약을 포착한다.
@@ -49,6 +50,7 @@ class WritingEvaluationDiagnosticsTest {
         }
     }
 
+    /** 교정 원문이 비어 있으면 공개 오류 코드와 값이 없는 필드 위치만 돌려주고, 원문은 예외 메시지에 넣지 않는지 확인한다. */
     @Test
     fun `빈 교정 원문은 기존 오류로 거부하고 값 없는 필드 경로만 제공한다`() {
         // 준비: 추가 교정을 빈 원문으로 표현한 Provider 응답을 구성한다.
@@ -65,6 +67,7 @@ class WritingEvaluationDiagnosticsTest {
         assertEquals(failure.code, failure.message)
     }
 
+    /** 유효한 교정 응답의 본문은 그대로 반환하고 기존 방식으로 전체 점수를 계산하는지 확인한다. */
     @Test
     fun `정상 교정 응답은 변환하지 않고 기존 점수와 함께 반환한다`() {
         // 준비
@@ -78,6 +81,7 @@ class WritingEvaluationDiagnosticsTest {
         assertEquals(80, result.scores.overall)
     }
 
+    /** 의도적으로 검증을 실패시켜 로그에 원문·추적값·예외 스택을 남기지 않고 고정 필드 위치만 기록하는지 확인한다. */
     @Test
     fun `검사 실패 로그는 Provider 답변과 요청 정보를 노출하지 않는다`() = runBlocking {
         // 준비: 민감한 내용처럼 취급할 합성 값과 메모리 로그 수집기를 사용한다.
@@ -102,11 +106,13 @@ class WritingEvaluationDiagnosticsTest {
             assertFalse(event.formattedMessage.contains("private-trace"))
             assertEquals(null, event.throwableProxy)
         } finally {
+            // 다음 테스트를 실행하기 전에 공용 로거에서 이 테스트의 수집기를 분리한다.
             logger.detachAppender(appender)
             appender.stop()
         }
     }
 
+    /** 지정한 원문과 교정 표현으로 다른 필드는 유효한 단일 교정 응답을 조립한다. */
     private fun payload(original: String, corrected: String = "A corrected fragment") = buildJsonObject {
         put("scores", buildJsonObject {
             listOf("meaning", "grammar", "vocabulary", "naturalness", "expression").forEach { put(it, 80) }
@@ -128,6 +134,7 @@ class WritingEvaluationDiagnosticsTest {
 
     private fun bilingual() = buildJsonObject { put("originText", "설명"); put("learningText", "Explanation") }
 
+    /** 중첩 객체와 배열에 선언된 객체 타입 모두에 추가 필드 금지가 있는지 재귀 검사한다. */
     private fun assertClosedObjects(value: JsonElement) {
         when (value) {
             is JsonObject -> {

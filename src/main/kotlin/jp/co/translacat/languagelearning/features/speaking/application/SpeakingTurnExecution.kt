@@ -33,6 +33,9 @@ internal class SpeakingTurnExecution(
     private val audioStore: SpeakingAudioStore,
     private val accountWrites: AccountAudioWrites? = null,
 ) {
+    /** 소유한 발화에 올린 음성을 검증·저장하고 해당 차례의 처리를 한 번 선점한다.
+     * 이미 처리 중인 기존 업로드는 건너뛴다. 재녹음 중 실패하면 새 결과를 게시하지 않고 오류를 전달한다.
+     */
     suspend fun process(
         userId: Long, sessionId: Long, turnId: Long, request: SpeakingProcessRequest,
         bytes: ByteArray, contentType: String?, fileName: String?,
@@ -51,6 +54,8 @@ internal class SpeakingTurnExecution(
             userId, sessionId, turnId, request.uploadToken, request.rerecord,
             incomingDurationSeconds = duration,
         ) ?: return
+
+        // 검증과 선점이 끝나야 음성을 저장한다. 재녹음의 참조는 처리 결과가 확정될 때 게시한다.
         val audio = userAudio(claim, bytes, checkNotNull(contentType), fileName)
         try {
             audioStore.putOwned(userId, audio.objectKey, bytes, audio.contentType, accountWrites)
@@ -71,6 +76,7 @@ internal class SpeakingTurnExecution(
         }
     }
 
+    /** 실패한 차례를 수동 재처리한다. 합성만 실패했다면 기존 응답을 재사용하고, 그 외에는 저장 음성을 읽는다. */
     suspend fun retry(userId: Long, sessionId: Long, turnId: Long) {
         val claim = state.claim(userId, sessionId, turnId, null, false, manualRetry = true) ?: return
         try {
@@ -103,6 +109,9 @@ internal class SpeakingTurnExecution(
         }
     }
 
+    /** 발화 선점에 대응하는 입력으로 전사·대화·음성을 처리하고 유효한 결과를 게시한다.
+     * 합성 단독 요청은 앞 단계 결과를 유지한다. 단계 오류는 부분 결과로 남기며, 재녹음에서는 오류를 호출자에게 전달한다.
+     */
     private suspend fun execute(
         claim: SpeakingTurnClaim, bytes: ByteArray, duration: Double,
         assistance: List<SpeakingAssistanceType>, userAudio: List<SpeakingAudioRecord>, onlyTts: Boolean,
@@ -113,6 +122,8 @@ internal class SpeakingTurnExecution(
                 claim.session, turn, forceStt = claim.rerecord, durationOverride = duration, assistance = assistance,
             )
         }
+
+        // 스냅샷으로 만든 요청의 식별자를 사용해 전사부터 음성 생성까지 같은 시도를 추적한다.
         val requestId = request.getValue("requestId").jsonPrimitive.content
         val snapshot = claim.session.snapshot
         var content = if (onlyTts) claim.turn.content.copy(usage = JsonObject(emptyMap()))
@@ -138,6 +149,8 @@ internal class SpeakingTurnExecution(
                     sttSegments = transcript.getValue("segments").jsonArray.map { it.jsonObject },
                     sttMetadata = transcript.getValue("metadata").jsonObject,
                 )
+
+                // 낭독에서 다음 문장이 필요 없는 차례는 전사만 게시해 대화 생성과 합성을 건너뛴다.
                 val stopsAfterStt = snapshot.practiceMode == SpeakingPracticeMode.READ_ALOUD &&
                     !request.getValue("readAloudGenerateNextProblem").jsonPrimitive.boolean
                 if (stopsAfterStt) {
@@ -155,6 +168,7 @@ internal class SpeakingTurnExecution(
                 )
             }
 
+            // 사용자에게 전달할 문장이 확정된 뒤 합성한다. 음성 저장이 성공한 뒤에만 참조와 상태를 게시한다.
             val audio = speech.synthesize(
                 checkNotNull(content.assistantText), requestId, snapshot.learningLanguage,
                 snapshot.voiceId, snapshot.playbackSpeed, snapshot.policy,
@@ -167,6 +181,8 @@ internal class SpeakingTurnExecution(
                 claim, content, (content.conversation["sessionSummary"] as? JsonPrimitive)?.contentOrNull,
                 userAudio + record,
             )
+
+            // 소유권을 유지해 결과가 반영된 경우만 다음 세션 상태를 확정한다.
             if (applied) completeIfNeeded(
                 claim, !onlyTts && (content.conversation["shouldEnd"] as? JsonPrimitive)?.booleanOrNull == true,
             )

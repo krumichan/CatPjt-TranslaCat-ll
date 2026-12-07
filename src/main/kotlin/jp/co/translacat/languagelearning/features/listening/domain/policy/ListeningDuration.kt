@@ -17,6 +17,7 @@ internal data class ListeningDurationDemand(val minimum: Double, val maximum: Do
 }
 
 internal object ListeningDuration {
+    /** 듣기 난이도의 하한·상한에 선택 제약을 적용한다. 지원하지 않는 난이도나 교집합이 없는 범위는 INVALID_REQUEST다. */
     fun demand(request: JsonObject): ListeningDurationDemand {
         val range = when (request.getValue("setContext").jsonObject.getValue("difficulty").jsonPrimitive.content) {
             "EASY" -> 5.0 to 12.0
@@ -24,6 +25,8 @@ internal object ListeningDuration {
             "CHALLENGE" -> 15.0 to 30.0
             else -> throw ListeningProtocolFailure("INVALID_REQUEST")
         }
+
+        // 난이도 허용 범위를 먼저 정해 요청의 세부 제약이 더 넓은 시간을 허용하지 않도록 한다.
         val constraints = request["constraints"] as? JsonObject
         val minimum =
             maxOf(range.first, (constraints?.get("audioSecondsMin") as? JsonPrimitive)?.doubleOrNull ?: range.first)
@@ -41,20 +44,22 @@ internal object ListeningDuration {
         put("qualityCorrectionCount", 1)
     }
 
-    /** 너무 짧았던 음성의 교체 후보는 기존 글자 수를 유지할 수 없다. */
+    /** 너무 짧았던 음성의 교체 원문에 필요한 최소 코드포인트 수를 계산한다. 이전 실측 또는 실패 코드가 해당하지 않으면 null이다. */
     fun correctionFloor(request: JsonObject): Int? {
         val correction = request["durationCorrection"] as? JsonObject ?: return null
         val previous = (correction["previousMeasuredSeconds"] as? JsonPrimitive)?.doubleOrNull
         val minimum = demand(request).minimum
         if (previous == null && correction["previousDurationFailure"]?.jsonPrimitive?.content != "AUDIO_TOO_SHORT") return null
         if (previous != null && (previous <= 0 || previous >= minimum)) return null
+
+        // 실측이 있으면 기존 음성 속도에서 하한까지의 배율을 사용하고, 옛 데이터는 실패 코드로 확인한 뒤 기본 배율을 쓴다.
         val source = correction.getValue("previousSourceText").jsonPrimitive.content.trim()
         val length = source.codePointCount(0, source.length)
         val ratio = previous?.let { minimum / it } ?: 1.2
         return maxOf(length + 1, ceil(length * ratio).toInt())
     }
 
-    /** 너무 길었던 교체 후보를 범위 중앙에 가깝게 계획하되 WAV 길이 기준은 그대로 적용한다. */
+    /** 너무 길었던 음성의 교체 원문에 적용할 글자 수 상한을 계산한다. 실측이나 실패 코드가 긴 음성을 가리키지 않으면 null이다. */
     fun correctionCeiling(request: JsonObject): Int? {
         val correction = request["durationCorrection"] as? JsonObject ?: return null
         val previous = (correction["previousMeasuredSeconds"] as? JsonPrimitive)?.doubleOrNull
@@ -63,11 +68,13 @@ internal object ListeningDuration {
         if (previous != null && previous <= demand.maximum) return null
         val source = correction.getValue("previousSourceText").jsonPrimitive.content.trim()
         val length = source.codePointCount(0, source.length)
+        // 범위 중앙을 목표로 글자 수를 줄인다. 최종 통과 여부는 새로 생성된 WAV를 디코딩한 길이로 정한다.
         val target = (demand.minimum + demand.maximum) / 2
         val ratio = previous?.let { target / it } ?: 0.8
         return floor(length * ratio).toInt().coerceAtLeast(1)
     }
 
+    /** 모델에게 전달할 목표 시간과 교정 안내를 만든다. 경험적 글자 수는 관찰이 있는 언어·음성 선택에서만 참고값으로 추가한다. */
     fun guidance(request: JsonObject): JsonObject {
         val demand = demand(request)
         val target = (demand.minimum + demand.maximum) / 2
@@ -99,6 +106,8 @@ internal object ListeningDuration {
                 )
             }
         }.toMutableMap()
+
+        // 필수 시간 계약과 교정 지시를 구성한 뒤 일치하는 음성 설정에서만 샘플 측정치를 부가 정보로 제공한다.
         val language = request.getValue("userContext").jsonObject.getValue("learningLanguage").jsonPrimitive.content
         val voice = (request["referenceVoice"] as? JsonObject)?.get("voiceKey")?.jsonPrimitive?.content
         if (language.lowercase().substringBefore('-') == "ja" && voice in setOf("marin", "Kore")) {
@@ -130,7 +139,7 @@ internal object ListeningDuration {
         return JsonObject(result)
     }
 
-    /** 실측 WAV frame으로만 길이를 판정하며 Provider가 신고한 duration은 사용하지 않는다. */
+    /** PCM WAV의 채널·샘플률·프레임을 읽어 초를 계산한다. MIME이나 WAV 구조가 맞지 않으면 AUDIO_DECODE_FAILED를 던진다. */
     fun measuredSeconds(bytes: ByteArray, contentType: String): Double {
         if (contentType.substringBefore(';').lowercase() !in setOf(
                 "audio/wav", "audio/x-wav", "audio/vnd.wave", "wav", "wave",
@@ -142,6 +151,8 @@ internal object ListeningDuration {
                 bytes.size >= 44 && bytes.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "RIFF" &&
                     bytes.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "WAVE",
             )
+
+            // RIFF 헤더를 확인한 뒤 little-endian 청크를 순회한다. 다음 청크로 이동하기 전에 현재 청크의 범위와 패딩을 적용한다.
             val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             var offset = 12
             var channels = 0
@@ -160,6 +171,8 @@ internal object ListeningDuration {
                 } else if (chunk == "data") audioSize = size
                 offset += 8 + size + size % 2
             }
+
+            // 형식 파라미터와 데이터 길이가 모두 있을 때만 완전한 프레임 수를 초 단위로 변환한다.
             require(channels in 1..2 && rate in 8000..96000 && width in 1..4)
             val size = checkNotNull(audioSize)
             require(size > 0 && size % (channels * width) == 0)

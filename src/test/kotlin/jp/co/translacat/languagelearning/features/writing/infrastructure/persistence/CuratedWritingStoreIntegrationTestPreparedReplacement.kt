@@ -24,6 +24,7 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
     private class Fixture(val runner: JdbcTransactionRunner, val generation: CuratedWritingGenerationStore,
                           val plans: CuratedWritingPlanStore, val original: JsonObject, val plan: JsonObject)
 
+    /** 답안 없는 문항 교체에서 원본을 보관하고 새 변경 번호만 접수하며, 재시작과 동일 요청에서 같은 계획을 반환하는지 확인한다. */
     @Test
     fun `미답안 교체는 원본 snapshot을 남기고 재시작과 같은 요청은 멱등이다`() = fixture { f ->
         // 준비: 학습 중인 원본과 동일 owner의 명시적 repair만 연결한다.
@@ -70,6 +71,7 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
         }
     }
 
+    /** 다른 소유자·언어·정책·변경 번호 또는 공급 작업 중인 교체를 각각 거절하고 원본과 보관 행이 바뀌지 않는지 확인한다. */
     @Test
     fun `다른 owner 언어 policy revision과 공급 중 교체는 모두 원본을 보존한다`() = fixture { f ->
         // 준비
@@ -108,6 +110,7 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
         }
     }
 
+    /** 답안이 있는 문항은 교체할 수 없고 삭제한 계획의 항목에도 접근할 수 없으며, 준비 이력은 계획 삭제 후 보존되는지 확인한다. */
     @Test
     fun `답안이 있는 문항은 교체하지 않으며 명시적 계획 삭제는 archive까지 삭제한다`() = fixture { f ->
         // 준비
@@ -126,6 +129,8 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
             assertEquals(1L, CuratedAnswersTable.selectAll().count())
             assertEquals(0L, CuratedWritingReplacementTable.selectAll().count())
         }
+
+        // 거부 이후 답안과 원본이 유지됨을 확인하고, 계획을 명시적으로 삭제했을 때만 이전 ID를 폐기한다.
         f.plans.delete(request, setId, 1)
         assertEquals("WRITING_ITEM_NOT_FOUND", assertFailsWith<IllegalStateException> {
             f.plans.replacePrepared(request, itemId, "repair", revision, 1)
@@ -142,6 +147,7 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
 
     private fun output(value: JsonObject) = ModelExecutionResult(value, 10, 20, "openai", "gpt-5.6-luna")
 
+    /** 분리 MySQL에 승인된 후보와 소유자 성장 정보를 만들고 원래 계획을 연 뒤, 준비한 저장 구현을 테스트에 넘긴다. */
     private fun fixture(block: suspend (Fixture) -> Unit) = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
             val runner = JdbcTransactionRunner(factory.database, 4)
@@ -151,6 +157,8 @@ class CuratedWritingStoreIntegrationTestPreparedReplacement {
             ExposedWritingSetUnitOfWork(runner, clock).write(owner) {
                 growth.saveProfile(GrowthProfile(userId = owner, state = "ACTIVE", baseLevelScore = 60.0, createdAt = nowUtc, updatedAt = nowUtc))
             }
+
+            // 카탈로그와 사용자 전제 조건이 충족된 뒤 원본 준비 요청을 완료하고 계획의 최초 항목으로 사용한다.
             val generation = CuratedWritingGenerationStore(runner, snapshots, manifest.releaseId, clock)
             generation.prepare(owner, "original", WritingType.FREE, 3, "library-use")
             generation.saveOutput(owner, "original", output(CuratedWritingGenerationPolicyTest.content(WritingType.FREE)))

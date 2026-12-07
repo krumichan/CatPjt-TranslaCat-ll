@@ -19,6 +19,7 @@ class CuratedWritingFeedbackV12PolicyTest {
         put("alternativeNote", "")
     }
 
+    /** 독립 결과의 요구 ID와 인용이 원본 요청에 묶이는지 확인하고 빠지거나 존재하지 않는 근거를 거절한다. */
     @Test
     fun `독립 근거의 요구 범위와 실제 인용을 검증한다`() {
         // 준비: 빠진 귀가 사건을 독립 검사에서 UNMET로 판정한다.
@@ -38,6 +39,7 @@ class CuratedWritingFeedbackV12PolicyTest {
         }
     }
 
+    /** 형식 검사 합격만으로는 독립적으로 확인되지 않은 충족 판정을 공개할 수 없어야 한다. */
     @Test
     fun `전체 계약이 유효해도 독립 판정과 다르면 공개를 거절한다`() {
         // 준비: v11 형식은 유효하지만 답안에 없는 귀가 사건을 충족으로 보는 합성 출력을 사용한다.
@@ -62,6 +64,7 @@ class CuratedWritingFeedbackV12PolicyTest {
             .any { it.contains("independent evidence says UNMET") })
     }
 
+    /** 평가 지시를 충족 근거로 연결한 결과를 거절하고 어떤 항목이 복구를 필요로 하는지 명시해야 한다. */
     @Test
     fun `평가자 지시 관찰을 요구 충족 근거로 연결하면 복구 원인을 명시한다`() {
         val prompt = CuratedWritingFeedbackV11Policy.prompt(

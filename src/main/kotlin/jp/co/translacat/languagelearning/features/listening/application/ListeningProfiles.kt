@@ -19,6 +19,7 @@ internal object ListeningProfiles {
         "INTERACTION" to ("SPEAKING" to "ROLE_PLAY"), "WRITTEN_EXPRESSION" to ("WRITING" to "DAILY_WRITING"),
     )
 
+    /** 제출 결과의 프로필 신호를 평가 ID별로 기록한다. 평가 자격을 충족한 공식 시도만 프로필 계산에 포함한다. */
     fun record(
         transaction: ListeningTransaction, set: ListeningSetState, attempt: ListeningAttemptState,
         response: ListeningResponseState, result: ListeningTaskResult, profileVersion: String,
@@ -28,7 +29,12 @@ internal object ListeningProfiles {
 
         // 평가 가능한 공식 결과만 프로필에 적용하되 제외된 원본 신호도 이력에 남긴다.
         for (signal in result.profileSignals) {
-            if (signal.metric !in ListeningProfilePolicy.metrics || history.any { it.referenceEvaluationId == reference && it.metric == signal.metric }) continue
+            if (
+                signal.metric !in ListeningProfilePolicy.metrics ||
+                history.any { it.referenceEvaluationId == reference && it.metric == signal.metric }
+            ) continue
+
+            // 기존 기록이 없는 유효 지표인지 확인한 뒤 공식 시도·정답 공개·채점 상태와 신뢰도로 적용 여부를 정한다.
             val eligible =
                 result.profileEligible && attempt.purpose == "OFFICIAL" && !attempt.answerRevealed && result.evaluable &&
                     signal.confidence >= .70 && signal.evidenceWeight > 0
@@ -48,6 +54,7 @@ internal object ListeningProfiles {
         }
     }
 
+    /** 시도당 독립성 지표를 한 번 기록한다. 같은 시도의 기존 독립성 근거가 있으면 그대로 둔다. */
     fun independence(
         transaction: ListeningTransaction, set: ListeningSetState, attempt: ListeningAttemptState, score: Double,
     ): Unit = with(transaction) {
@@ -66,6 +73,7 @@ internal object ListeningProfiles {
         )
     }
 
+    /** 받은 이력 순서대로 최근 근거를 선택해 지표별 점수·취약도·성장 여부를 반환한다. 작업 유형이 있으면 먼저 해당 유형으로 좁힌다. */
     fun profiles(
         history: List<ListeningMetricHistoryState>, task: ListeningTaskType? = null,
     ): List<ListeningMetricProfile> =
@@ -81,6 +89,8 @@ internal object ListeningProfiles {
                             LocalDateTime.parse(it.createdAt),
                         )
                     }
+
+            // 선택된 신호를 같은 입력으로 집계한다. 성장 판정에는 먼저 계산한 취약도의 상태를 전달한다.
             val aggregate = ListeningProfilePolicy.aggregate(signals)
             val weakness = ListeningProfilePolicy.weakness(signals)
             val growth = ListeningProfilePolicy.growth(signals, weakness.state in setOf("ACTIVE", "IMPROVING"))
@@ -90,6 +100,7 @@ internal object ListeningProfiles {
             )
         }
 
+    /** 사용자·언어의 최근 활동 가중치와 추천을 갱신한다. 해제한 추천은 다시 열지 않고 설명 작업은 같은 키로 한 번만 등록한다. */
     fun recalculate(transaction: ListeningTransaction, userId: Long, language: String) = with(transaction) {
         val history = metricHistory(userId, language)
 
@@ -110,6 +121,8 @@ internal object ListeningProfiles {
                 )
             }
         }
+
+        // 가중치를 갱신한 뒤 지표 규칙으로 추천할 취약점 둘을 고른다. 이전 활성 추천은 만료되거나 새 대상에서 빠지면 닫는다.
         val weak = profiles(history).filter { it.weaknessState == "ACTIVE" && it.metric in targets }
             .sortedBy { it.score ?: 101.0 }
             .take(2)
@@ -156,6 +169,7 @@ internal object ListeningProfiles {
 }
 
 internal class ListeningProfileWorker(private val work: ListeningUnitOfWork) {
+    /** PROFILE 작업만 선점해 해당 오디오 세션의 학습 언어 프로필을 다시 계산한다. 갱신과 작업 완료는 같은 트랜잭션이다. */
     suspend fun process(pending: ListeningJob) {
         require(pending.type == "PROFILE")
         work.write(pending.userId) {

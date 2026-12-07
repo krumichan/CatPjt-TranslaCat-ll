@@ -9,6 +9,7 @@ import kotlin.test.assertFalse
 internal class ListeningDictationGoldenTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    /** Python이 생성한 합성 원문·답변·허용 변형으로 정규화와 받아쓰기 평가를 계산한다. 실제 평가 결과 필드와 프로필 신호를 저장된 기대값과 대조한다. */
     @Test
     fun `Python 정규화 alignment 점수와 profile 신호를 보존한다`() {
         // 준비: Kotlin 기대값을 만들지 않고 현 Python 실행 결과를 읽는다.
@@ -19,6 +20,8 @@ internal class ListeningDictationGoldenTest {
                 ),
             ).bufferedReader().use { it.readText() },
         ).jsonArray
+
+        // 언어별 허용 변형을 원문 정규화에 함께 적용해 저장된 결과와 같은 비교 단위를 만든다.
         for (entry in cases) {
             val case = entry.jsonObject
             val locale = case.getValue("language").jsonPrimitive.content
@@ -41,6 +44,7 @@ internal class ListeningDictationGoldenTest {
         }
     }
 
+    /** 같은 완전 일치 답변을 일반 연습과 정답 공개 상태로 평가한다. 연습 점수는 표시할 수 있지만 두 조건 모두 프로필 근거를 만들 수 없다. */
     @Test
     fun `연습과 정답 공개는 공식 profile evidence를 만들지 않는다`() {
         // 준비

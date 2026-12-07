@@ -2,6 +2,7 @@ package jp.co.translacat.languagelearning.features.speaking.domain
 
 /** 기존 Python WAV 검사의 PCM 범위·완전한 frame·stream 길이 sentinel 정책을 보존한다. */
 internal object SpeakingWavDuration {
+    /** 지원하는 PCM WAV의 첫 데이터 청크에 포함된 프레임으로 재생 시간을 반환한다. 잘린 파일이나 지원하지 않는 형식은 예외로 돌려준다. */
     fun seconds(bytes: ByteArray): Double {
         require(bytes.size >= 44 && bytes.ascii(0, "RIFF") && bytes.ascii(8, "WAVE"))
         val riffSize = bytes.uint(4)
@@ -32,6 +33,8 @@ internal object SpeakingWavDuration {
                 // Python은 sentinel의 선언 frame 수로 양수 검사를 하고 실제 길이를 측정한다.
                 return frames.toDouble() / rate
             }
+
+            // fmt 데이터를 읽거나 다음 청크로 이동하기 전에 선언된 크기가 실제 RIFF 경계를 벗어나지 않는지 확인한다.
             require(size != 0xffffffffL && offset + 8 + size <= bytes.size && offset + 8 + size <= riffEnd)
             if (bytes.ascii(at, "fmt ") && channels == 0) {
                 require(size >= 16)

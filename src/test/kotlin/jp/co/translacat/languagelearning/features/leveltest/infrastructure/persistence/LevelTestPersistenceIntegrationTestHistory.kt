@@ -15,6 +15,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class LevelTestPersistenceIntegrationTestHistory {
+    /** 격리 DB에서 신규 공용 지문이 없는 예전 문항과 타 기능을 각각 읽고, 새 레벨 지문은 쓰기 기능의 교차 이력으로 조회되는지 검증한다. */
     @Test
     fun `기존LL 장기 문항과 다른기능 이력을 실제DB에서 보존하고 신규Level이력을 공유한다`() = LocalScratchMysql.use { db ->
         // 준비: fingerprint가 없는 기존 LL 문항120개와 다른 기능을 별도 scratch DB에 넣는다.
@@ -66,6 +67,7 @@ class LevelTestPersistenceIntegrationTestHistory {
 
                 // 실행: 원본 LL 문항은 수정하지 않고 현재·동일 기능·교차 기능을 함께 조회한다.
                 val before = work.read { records.items(latest.id) }
+                // 두 읽기 경로를 같은 실제 저장 연결에서 실행해 과거 데이터와 새 공용 지문이 함께 노출되는지 본다.
                 val result = work.read {
                     history.context(
                         123, "en", before, records.recentItems(123, "en", nowUtc.minusDays(90)), nowUtc,

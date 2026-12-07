@@ -15,9 +15,12 @@ import jp.co.translacat.languagelearning.shared.security.InternalAuthorizationEx
 import jp.co.translacat.languagelearning.features.webaiplan.domain.model.WebAiException
 import kotlinx.coroutines.CancellationException
 
+/** Ktor 예외 응답을 공통 오류 계약으로 매핑한다. 업무·인증·요청 오류는 안정적 상태와 코드로 응답하며 처리되지 않은 실패는 공통 경계에서 기록한다. */
 fun Application.configureStatusPages() {
     val logger = environment.log
 
+
+    // 보존할 상태가 있는 예외부터 매핑한다. 마지막 공통 처리는 취소를 전파하고 처리하지 못한 오류만 일반 실패로 응답한다.
     install(StatusPages) {
         exception<WebAiException> { call, cause ->
             call.respond(HttpStatusCode.fromValue(cause.status), InternalApiError(cause.code, cause.message))

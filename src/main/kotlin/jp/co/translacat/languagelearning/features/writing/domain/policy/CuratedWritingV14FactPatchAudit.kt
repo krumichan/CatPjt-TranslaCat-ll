@@ -7,6 +7,7 @@ internal object CuratedWritingV14FactPatchAudit {
     private data class Token(val text: String, val start: Int, val end: Int)
     private val relativeWeekdays = Regex("(?:再(?:再|々)*来|翌(?:翌|々)*|先(?:先|々)*|今|来)週(?:の)?[月火水木金土日]曜(?:日)?")
 
+    /** 한 교정이 권한을 가진 충돌 값을 기대값으로 바꾸고 해당 범위의 다른 정상 사실을 보존하는지 확인한다. */
     fun valid(row: JsonObject, plan: CuratedWritingFeedbackV13Policy.Plan, verified: JsonObject): Boolean {
         val segment = plan.segments.single { it.id == row.string("segmentId") }
         val patch = row.getValue("patch").jsonObject
@@ -14,6 +15,8 @@ internal object CuratedWritingV14FactPatchAudit {
         val replacement = patch.string("replacement")
         val start = segment.text.indexOf(original)
         require(start >= 0 && segment.text.lastIndexOf(original) == start)
+
+        // 인용 위치가 유일함을 확인한 뒤 교정 후 문장과 실제 차이가 있는 전후 구간을 계산한다.
         val changed = segment.text.replaceRange(start, start + original.length, replacement)
         val difference = difference(original, replacement)
         val oldStart = start + difference.first
@@ -24,6 +27,8 @@ internal object CuratedWritingV14FactPatchAudit {
             else row.string("sourceAuthorityId")
         val offsets = sourceOffsets(plan)
 
+
+        // 같은 구간에 실제 근거가 있는 사실만 검사한다. 영향받는 다른 사실도 각각 권한·보존 조건을 통과해야 한다.
         return plan.contract.facts.all { fact ->
             val binding = verified.getValue("facts").jsonObject.getValue(fact.key).jsonObject
             if (binding.string("slotRelation") != "MATCHED_EVENT") return@all true
@@ -58,6 +63,7 @@ internal object CuratedWritingV14FactPatchAudit {
         }
     }
 
+    /** 지정한 사실 충돌의 위치·권한과 변경 결과가 모두 맞아야 그 교정을 충돌 해결로 인정한다. */
     fun repairsExplicitConflict(row: JsonObject, plan: CuratedWritingFeedbackV13Policy.Plan, verified: JsonObject,
                                 fact: CuratedWritingMeaningContract.FactConstraint): Boolean {
         val binding = verified.getValue("facts").jsonObject.getValue(fact.key).jsonObject
@@ -67,6 +73,8 @@ internal object CuratedWritingV14FactPatchAudit {
         val segment = plan.segments.single { it.id == source.segmentId }.text
         val start = segment.indexOf(patch.string("original"))
         if (start < 0) return false
+
+        // 수정 대상 위치를 원래 사실 토큰의 절대 위치와 비교할 수 있도록 두 범위를 계산한다.
         val token = binding.string("valueToken")
         val tokenStart = sourceOffsets(plan).getValue(source.id) + source.text.indexOf(token)
         val original = patch.string("original")
@@ -87,6 +95,7 @@ internal object CuratedWritingV14FactPatchAudit {
         it.start < end && start < it.end
     }.map { fact.normalizedAlternatives.getValue(it.text) }.toSet()
 
+    /** 원 주차 표현의 등장 횟수를 기준으로 실제 변경 영역에 권한 없는 새로운 상대 요일이 들어왔는지 검사한다. */
     private fun preservesNormalDay(original: String, replacement: String,
                                    fact: CuratedWritingMeaningContract.FactConstraint,
                                    newStart: Int, newEnd: Int): Boolean {
@@ -102,6 +111,7 @@ internal object CuratedWritingV14FactPatchAudit {
         }
     }
 
+    /** 사실 사전에 실제 등장한 토큰과 위치를 추출한다. 더 긴 숫자·시간·주·인용 제목 속의 부분 일치는 제외한다. */
     private fun tokens(text: String, fact: CuratedWritingMeaningContract.FactConstraint): List<Token> {
         val weeks = relativeWeekdays.findAll(text).map { it.range }.toList()
         val quotedTitles = if (fact.slot == "borrowed_book_title") quotedBookTitles(text) else emptyList()
@@ -119,11 +129,14 @@ internal object CuratedWritingV14FactPatchAudit {
                 !leadingNumber && !trailingNumber && !minuteTail && !embeddedWeek && !wrongQuotedTitle
             }.map { Token(token, it.range.first, it.range.last + 1) }.toList()
         }
+
+        // 분명하게 인식한 긴 표기가 이미 덮고 있는 경우 짧은 표기를 별도 사실로 세지 않는다.
         return matches.filter { match -> matches.none { other ->
             other.start <= match.start && match.end <= other.end && other.end - other.start > match.end - match.start
         } }
     }
 
+    /** 일본어 책 제목 표기 또는 책·제목 표현과 맞닿은 홑인용 구간을 찾아 반환한다. */
     private fun quotedBookTitles(text: String): List<MatchResult> {
         val double = Regex("『([^』]+)』").findAll(text).toList()
         // V13의 제목 구문 경계를 그대로 유지한다. 일반 발화 인용 전체를 책 제목으로 오인하지 않는다.
@@ -133,6 +146,7 @@ internal object CuratedWritingV14FactPatchAudit {
             Regex("(?:借りている|借りた|書名(?:は|が)?|タイトル(?:は|が)?|本の(?:名前|題名)(?:は|が)?)\\s*$").containsMatchIn(before) ||
                 Regex("^\\s*(?:という|と呼ばれる)?(?:本|書籍)").containsMatchIn(after)
         }.toList()
+
         return double + single
     }
 

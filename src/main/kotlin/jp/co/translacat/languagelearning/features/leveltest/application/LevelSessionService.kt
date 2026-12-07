@@ -26,7 +26,7 @@ internal data class LevelHistoryDetail(val session: LevelSession, val items: Lis
 internal class LevelSessionService(
     private val work: LevelTestUnitOfWork, private val context: LevelTestContextProvider,
 ) {
-    /** 실측 테스트만 시작하며 직접 선택은 전용 초기화 요청으로 분리한다. */
+    /** 현재 언어쌍의 실측 테스트를 시작한다. 동일 키나 진행 중인 세션은 재사용하며 직접 선택·일일 한도 위반은 거절한다. */
     suspend fun start(userId: Long, type: LevelTestSessionType?, idempotencyKey: String?): LevelSession {
         if (type == LevelTestSessionType.SELF_SELECTED) levelInvalid("직접 선택 전용 요청을 사용해 주세요.")
         val policy = context.current(userId)
@@ -46,14 +46,18 @@ internal class LevelSessionService(
                 }
                 return@write it
             }
+
+            // 중복 요청이 없는 경우에만 현재 언어의 테스트를 찾고, 일일 응시 한도에는 사용자의 모든 실측 세션을 확인한다.
             val allSessions = records.sessions(userId)
             val sessions = allSessions.filter { it.matches(policy) }
             sessions.firstOrNull { it.status in activeStatuses }?.let { return@write recover(records, it, nowUtc) }
             val requested = type ?: LevelTestSessionType.INITIAL
             val initialDone =
                 sessions.any { it.isInitialPlacement() }
-            if (requested == LevelTestSessionType.INITIAL && initialDone) levelInvalid("최초 레벨 테스트가 이미 완료되었습니다.")
-            if (requested == LevelTestSessionType.RECHECK && !initialDone) levelInvalid("최초 레벨 테스트 완료 후 재측정할 수 있습니다.")
+            if (requested == LevelTestSessionType.INITIAL && initialDone)
+                levelInvalid("최초 레벨 테스트가 이미 완료되었습니다.")
+            if (requested == LevelTestSessionType.RECHECK && !initialDone)
+                levelInvalid("최초 레벨 테스트 완료 후 재측정할 수 있습니다.")
             val range = LevelTestRules.dayRange(nowUtc, policy.timezone)
             if (allSessions.any {
                 it.sessionType != LevelTestSessionType.SELF_SELECTED &&
@@ -76,7 +80,7 @@ internal class LevelSessionService(
         }
     }
 
-    /** 현재 언어쌍의 최초 기준점을 초기화하고, 답변이 없는 최초 테스트는 같은 트랜잭션에서 종료한다. */
+    /** 직접 선택으로 현재 언어쌍의 최초 기준점을 설정한다. 동일 입력 재전송은 기존 결과를 반환하고 답변한 실측 세션이 있으면 거절한다. */
     suspend fun selfSelect(userId: Long, band: String?, idempotencyKey: String?): LevelSession {
         val selected = LevelSelfSelectionPolicy.selection(band)
         val key = LevelSelfSelectionPolicy.requireKey(idempotencyKey)
@@ -129,6 +133,8 @@ internal class LevelSessionService(
                     idempotencyKey = key,
                 ),
             )
+
+            // 완료 세션을 먼저 저장해 학습 기준이 그 세션의 ID와 완료 시각을 그대로 참조하게 한다.
             records.saveBaseline(
                 LevelBaseline(userId, session.id, session.uid, session.sessionType, selected.score,
                     checkNotNull(session.proficiencyBand), date, now, now),
@@ -137,7 +143,7 @@ internal class LevelSessionService(
         }
     }
 
-    /** 현재 언어의 기준점, 진행 상태와 답변 저장 여부에 따른 직접 선택 가능 상태를 반환한다. */
+    /** 현재 언어쌍의 기준점과 진행 세션·재측정 안내를 반환한다. 임대 만료를 반영한 뒤 직접 선택 가능 여부를 판단한다. */
     suspend fun status(userId: Long): LevelStatus {
         val policy = context.current(userId)
         return work.write(userId) {
@@ -146,6 +152,8 @@ internal class LevelSessionService(
             val baseline = latestBaseline(all)
             val active = all.filter { it.status in activeStatuses }
                 .map { recover(records, it, nowUtc) }
+
+            // 기준점과 복구된 활성 상태가 모두 준비된 후 화면에서 사용할 선택 가능 조건을 조립한다.
             LevelStatus(
                 baseline,
                 all.any { it.isInitialPlacement() },
@@ -171,9 +179,12 @@ internal class LevelSessionService(
     suspend fun history(userId: Long): List<LevelSession> =
         work.write(userId) { records.sessions(userId).filter { it.status == LevelTestSessionStatus.COMPLETED } }
 
+    /** 완료된 본인 테스트의 문항·제출 원문·저장 평가를 반환한다. 진행 중이거나 타인 소유이면 조회 오류다. */
     suspend fun detail(userId: Long, sessionId: Long): LevelHistoryDetail = work.write(userId) {
         val session = owned(records, userId, sessionId)
         if (session.status != LevelTestSessionStatus.COMPLETED) levelNotFound()
+
+        // 완료된 세션에 속한 제출만 찾아 각 문항과 해당 평가 결과를 연결한다.
         LevelHistoryDetail(
             session,
             records.items(session.id).map { item ->
@@ -200,6 +211,7 @@ internal class LevelSessionService(
         private fun LevelSession.matches(policy: LevelTestContext): Boolean =
             ConfiguredLanguagePair(originLanguage, learningLanguage).matches(policy.originLanguage, policy.learningLanguage)
 
+        /** 완료된 세션 중 점수·등급·일자와 완료 시각이 모두 있는 최신 기록을 기준점으로 반환한다. */
         private fun latestBaseline(sessions: List<LevelSession>): LevelBaseline? = sessions
             .filter { it.status == LevelTestSessionStatus.COMPLETED }
             .sortedByDescending { it.completedAt }
@@ -216,13 +228,22 @@ internal class LevelSessionService(
         fun owned(records: LevelTestRepository, userId: Long, id: Long): LevelSession =
             records.session(id)?.takeIf { it.userId == userId } ?: levelNotFound()
 
-        /** 프로세스 재시작 후에도 만료된 lease는 다음 요청에서 회수한다. 늦은 결과는 token 비교로 차단한다. */
+        /** 만료된 활성 작업을 진행 상태로 되돌린다. 평가 작업이면 현재 문항의 평가 실패를 먼저 저장하고 임대를 해제한다. */
         fun recover(records: LevelTestRepository, value: LevelSession, now: LocalDateTime): LevelSession {
-            if (value.status !in activeStatuses || value.operationToken == null || value.leaseUntil == null || value.leaseUntil > now) return value
+            if (
+                value.status !in activeStatuses ||
+                value.operationToken == null ||
+                value.leaseUntil == null ||
+                value.leaseUntil > now
+            ) return value
+
+            // 평가 문항 상태를 먼저 실패로 남겨 임대 해제 후 재시도할 항목이 명확하게 보이도록 한다.
             if (value.operationKind == "EVALUATE") {
                 records.itemAt(value.id, value.currentQuestionNumber)
                     ?.let { records.saveItem(it.copy(status = LevelTestItemStatus.EVALUATION_FAILED)) }
             }
+
+            // 더 이상 현재 작업으로 인정되지 않도록 토큰과 만료 시각을 함께 지운다.
             return records.saveSession(
                 value.copy(
                     status = LevelTestSessionStatus.IN_PROGRESS, operationToken = null, operationKind = null,

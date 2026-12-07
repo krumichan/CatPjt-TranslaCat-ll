@@ -17,6 +17,7 @@ internal object SpeakingEvaluationContract {
     fun schema(kind: String, target: String): JsonObject = assets.getValue(kind + target).jsonObject
     fun instructions(kind: String): String = assets.getValue(kind + "Instructions").jsonPrimitive.content
 
+    /** 실행 종류의 요청 스키마를 해석하고 발화 ID·시간 구간과 코칭 범위를 확인해 정규화한 입력을 반환한다. */
     fun request(kind: String, raw: JsonObject): JsonObject {
         val value = decoder.decode(raw, schema(kind, "Request"))
         // 사용자·참고 발화의 식별자와 원본 STT 구간 validator를 먼저 확인한다.
@@ -27,6 +28,8 @@ internal object SpeakingEvaluationContract {
         value.objects("userTurns").flatMap { it.objects("segments") }.forEach {
             require(it.integer("endMs") >= it.integer("startMs"))
         }
+
+        // 공통 발화 검증이 끝난 뒤 코칭 요청에만 FREE 세션 범위를 강제한다.
         if (kind == "coaching") {
             require(value.string("resultKind") == "SESSION_COACHING")
             require(value.string("practiceMode") == "FREE" && value.string("evaluationScope") == "SESSION")
@@ -57,6 +60,7 @@ internal object SpeakingEvaluationContract {
         return users.associate { it.string("turnId") to assistants[it.integer("turnIndex") - 1] }
     }
 
+    /** 검증된 평가 요청을 기준으로 제공자의 출력 스키마를 제한한다. 허용하는 발화와 평가 축은 현재 요청에서 산출한다. */
     fun providerSchema(kind: String, request: JsonObject): JsonObject {
         val original = schema(kind, "Payload")
         val definitions = original.getValue("\$defs").jsonObject.toMutableMap()
@@ -107,6 +111,8 @@ internal object SpeakingEvaluationContract {
                 )
             }
         }
+
+        // 가능한 발화 범위를 고정한 뒤 해당 모드에서 점수를 낼 수 있는 축만 출력 후보로 묶는다.
         val metric = definitions.getValue("SpeakingMetricPayload").jsonObject
         val supported = SpeakingPolicy.weights.keys.map { it.name }.filter { it !in unavailable(request) }
         val branches = supported.map { axis ->
@@ -128,12 +134,15 @@ internal object SpeakingEvaluationContract {
         return result
     }
 
+    /** 모델 응답을 저장용으로 정규화한다. 스키마 통과 뒤에도 제출 발화와 평가 종류의 근거 조건을 검증한다. */
     fun payload(kind: String, request: JsonObject, raw: JsonElement): JsonObject {
         // 기존 서버 소유 축의 사유 보완만 수행하고 이후 모든 원본 검증을 적용한다.
         val value = decoder.decode(
             if (kind == "evaluation") completeMetrics(request, raw) else raw,
             schema(kind, "Payload"),
         )
+
+        // 기본 형식을 해석한 값으로 문장 인용이나 평가 근거의 소유권 등 종류별 계약을 검증한다.
         if (kind == "coaching") {
             validateCoaching(request, value)
         } else {
@@ -142,12 +151,15 @@ internal object SpeakingEvaluationContract {
         return value
     }
 
+    // 제공자가 평가 가능한 축을 빠짐없이 반환하면 서버 전용 축만 채운다. 해당하지 않으면 이미 근거 없는 축의 누락 사유만 보완한다.
     private fun completeMetrics(request: JsonObject, raw: JsonElement): JsonElement {
         val value = raw as? JsonObject ?: return raw
         val metrics = value["metrics"] as? JsonArray ?: return raw
         val unavailable = unavailable(request)
         val supported = SpeakingPolicy.weights.keys.map { it.name }.filter { it !in unavailable }.toSet()
         val returned = metrics.map { (it as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull }
+
+        // 정확히 예상한 축 집합을 받았을 때만 원래 정책 순서로 확대한다. 다른 축 누락이나 중복은 이후 검증까지 남겨 둔다.
         val completed = if (returned.size == supported.size && returned.toSet() == supported) {
             val byType = metrics.associateBy { it.jsonObject.string("type") }
             SpeakingPolicy.weights.keys.map { axis ->
@@ -171,6 +183,7 @@ internal object SpeakingEvaluationContract {
         return JsonObject(value + ("metrics" to JsonArray(completed)))
     }
 
+    // 발화 시간·소유권, 점수 가능 축, 성장 근거가 같은 요청에 속하는지 확인하고 잘못된 응답은 거절한다.
     private fun validateEvaluation(request: JsonObject, payload: JsonObject) {
         val metrics = payload.objects("metrics")
         val bounds = bounds(request)
@@ -209,6 +222,8 @@ internal object SpeakingEvaluationContract {
                 metric.objects("evidence").all { it.string("turnId") in usable },
             )
         }
+
+        // 개별 지표를 검사한 뒤 전체 프로필·추천 표현이 점수를 받은 축과 사용 가능한 증거만 가리키는지 확인한다.
         require(payload.objects("pronunciationPractice").isEmpty())
         if (mode(request) == SpeakingPracticeMode.READ_ALOUD) require(payload.objects("profileSignals").isEmpty())
         for (signal in payload.objects("profileSignals")) {
@@ -225,6 +240,7 @@ internal object SpeakingEvaluationContract {
         if (usable.isNotEmpty() && hasReference) require(evaluated.isNotEmpty())
     }
 
+    // 코칭 항목의 고유성과 상태를 확인하고, 학습자에게 보일 인용이 사용 가능한 실제 전사에서 나왔는지 검증한다.
     private fun validateCoaching(request: JsonObject, payload: JsonObject) {
         val items = payload.objects("items")
         val ids = items.map { it.string("observationId") }

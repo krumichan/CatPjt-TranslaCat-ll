@@ -24,6 +24,7 @@ internal class CuratedWritingManifestTest {
         assertEquals(setOf(CuratedReviewStatus.DRAFT), manifest.items.map { it.status }.toSet())
     }
 
+    /** 내용 지문과 일치하지 않는 수정과 승인되지 않은 제품용 선택을 거절하면서 QA 선택은 재현한다. */
     @Test
     fun `내용 변조와 승인 없는 공개 선택을 거절한다`() {
         // 준비: 첫 참고 답안만 바꾸고 contentHash는 그대로 두어 내용 무결성을 확인한다.
@@ -47,6 +48,7 @@ internal class CuratedWritingManifestTest {
             WritingType.TRANSLATION, 3, emptySet(), false, "test", qaOnly = true))
     }
 
+    /** 실제 후보팩의 각 유형과 단계에서 재현 가능한 선택을 실행해 다섯 슬롯의 단계와 고유성을 확인한다. */
     @Test
     fun `세 유형 다섯 단계의 사전 고정 100 seed는 QA에서 온전한 다섯 문항을 고른다`() {
         // 준비: 실제 제품 후보팩과 고정된 100개 선택 seed를 사용한다.
@@ -66,6 +68,7 @@ internal class CuratedWritingManifestTest {
         }
     }
 
+    /** 승인 항목의 버전과 내용 지문을 모두 대조해 다른 문항 내용에 승인 상태를 전파하지 않아야 한다. */
     @Test
     fun `별도 소유자 승인 기록은 정확한 문항 버전과 내용 hash에만 적용된다`() {
         val manifest = CuratedWritingManifestCodec.parse(source)

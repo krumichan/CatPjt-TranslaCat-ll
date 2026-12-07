@@ -34,6 +34,7 @@ class CuratedWritingStoreIntegrationTestSemantic {
     @Test
     fun `위조 근거는 교정 단계 전에 실패로 저장하고 제출 재전송은 자동 재시도하지 않는다`() = exercise(invalidEvidence = true)
 
+    /** 저장만 실패한 V13 처리의 검증 결과를 다른 사용자가 재시도해도 지울 수 없으며, 소유자가 모델 호출 없이 다시 저장할 수 있는지 확인한다. */
     @Test
     fun `타인 재시도는 DB 저장 실패의 검증 캐시를 지우지 않고 본인 무과금 복구를 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -83,6 +84,8 @@ class CuratedWritingStoreIntegrationTestSemantic {
                 assertTrue(generateSequence(saveFailure as Throwable?) { it.cause }.filterIsInstance<SQLException>()
                     .any { it.sqlState == "45000" }, saveFailure.javaClass.name)
                 assertEquals(3, calls)
+
+                // 모델이 이미 세 번 호출된 뒤 그 답안의 ID와 처리 중 상태를 고정해 복구 전후를 비교한다.
                 val answerId = runner.read { CuratedWritingFeedbackTable.selectAll().single()[CuratedWritingFeedbackTable.answerId] }
                 suspend fun pendingState(): JsonObject {
                     runner.read {
@@ -125,6 +128,7 @@ class CuratedWritingStoreIntegrationTestSemantic {
         } }
     }
 
+    /** V13 대기 작업에 합성 근거를 연결해 저장 결과를 확인한다. 국소 수리와 잘못된 근거를 선택할 수 있으며 재시작·중복 제출 시 모델 재호출 여부를 대조한다. */
     private fun exercise(localRepair: Boolean = false, invalidEvidence: Boolean = false) = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
             // 준비: 기존 공개 과제의 DRAFT 하나와 격리 owner를 사용한다. 채점·공식 평가를 생성하지 않는다.
@@ -151,6 +155,8 @@ class CuratedWritingStoreIntegrationTestSemantic {
                 }
                 assertEquals(ModelTier.MINI, command.tier)
                 assertEquals(4096, command.maxOutputTokens)
+
+                // 원래 교정에 전달된 근거를 기억해 보정 호출에서도 같은 값으로 유지되는지 검사한다.
                 if (command.schemaName == "writing_local_corrections") frozenEvidence = input.getValue("frozenEvidence")
                 if (command.schemaName == "writing_local_correction_repair") {
                     assertEquals(frozenEvidence, input.getValue("frozenEvidence"))

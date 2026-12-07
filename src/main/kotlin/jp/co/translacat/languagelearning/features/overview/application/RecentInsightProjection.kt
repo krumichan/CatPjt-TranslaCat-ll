@@ -19,8 +19,15 @@ internal object RecentInsightProjection {
         var focus: String? = null, val sources: MutableMap<String, Int> = linkedMapOf(),
     )
 
+    /** 쓰기·말하기 최근 활동과 듣기 지표를 합쳐 출처와 근거 수가 포함된 통찰을 반환한다.
+     * 선택 출처와 limit를 적용하되 쓰기·말하기의 최신 활동 창은 전체 기준으로 계산한다.
+     */
     fun project(
-        writing: JsonObject, speaking: JsonObject, listeningMetrics: JsonArray, source: String?, limit: Int,
+        writing: JsonObject,
+        speaking: JsonObject,
+        listeningMetrics: JsonArray,
+        source: String?,
+        limit: Int,
     ): JsonArray {
         // 출처 필터보다 먼저 합쳐진 활동의 최신 30개를 고른다. 동시각은 Writing을 우선한다.
         val activities = (writing.rows("evaluations").map(::writingActivity) +
@@ -28,6 +35,8 @@ internal object RecentInsightProjection {
                 .filter { it.text("status").equals("EVALUATED", true) && it.number("overallScore") != null }
                 .map(::speakingActivity)).sortedByDescending { it.time }.take(30)
         val aggregates = linkedMapOf<String, Aggregate>()
+
+        // 방향·패턴이 같은 근거를 합치면서 출처별 개수와 마지막 유효 초점을 보존한다.
         fun add(sourceName: String, signal: Signal, weight: Double) {
             val value = aggregates.getOrPut("${signal.direction}:${signal.pattern.lowercase()}") {
                 Aggregate(
@@ -39,6 +48,8 @@ internal object RecentInsightProjection {
             value.sources[sourceName] = (value.sources[sourceName] ?: 0) + 1
             signal.focus?.takeUnless(String::isBlank)?.let { value.focus = it }
         }
+
+        // 전체 최신순 인덱스로 가중치를 정한다. 출처를 고른 뒤 인덱스를 다시 매기면 동일 활동의 점수가 달라진다.
         activities.forEachIndexed { index, activity ->
             if (source != null && source != activity.source) return@forEachIndexed
             activity.signals.forEach { signal ->
@@ -72,6 +83,8 @@ internal object RecentInsightProjection {
                 repeat(row.count("sampleCount").coerceAtLeast(1)) { add("LISTENING", signal, 1.0) }
             }
         }
+
+        // 모든 출처의 가중치가 합쳐진 뒤 최소 근거 기준으로 거르고 표시 개수를 적용한다.
         return JsonArray(
             aggregates.values.filter { it.sources.values.any { count -> count >= 2 } || unified(it) }
                 .sortedByDescending { it.weight }.take(limit.coerceAtLeast(1)).map { value ->
@@ -88,6 +101,7 @@ internal object RecentInsightProjection {
         )
     }
 
+    /** 기존 가중치 순서의 통찰에서 강점·약점·추천 초점을 각각 최대 10개로 투영한다. 초점 문구는 중복을 제거한다. */
     fun dashboard(insights: JsonArray): JsonObject = buildJsonObject {
         put(
             "strengths",
@@ -106,8 +120,11 @@ internal object RecentInsightProjection {
         )
     }
 
+    /** 쓰기 평가 행의 태그를 하나의 출처별 근거로 바꾼다. 같은 방향의 반복 태그는 한 번만 반영한다. */
     private fun writingActivity(row: JsonObject): Activity {
         val data = parseObject(row.text("profileSignalsJson"))
+
+        // 태그를 원래 필드에 따라 강점과 약점으로 분류한 후 근거를 중복 제거한다.
         val signals = listOf(
             "strengthTags", "weaknessTags", "grammarPatterns", "vocabularyPatterns", "naturalnessPatterns",
             "expressionPatterns", "meaningPatterns",
@@ -118,9 +135,12 @@ internal object RecentInsightProjection {
         return Activity("WRITING", row.time("evaluatedAt"), 1.0, 1.0, emptyList(), deduplicate(signals))
     }
 
+    /** 평가된 말하기 행의 태그와 도움 사용·평가 유효 비율을 가중치 계산에 필요한 활동으로 변환한다. */
     private fun speakingActivity(row: JsonObject): Activity {
         val data =
             row.text("profileSignalsJson")?.let { Json.parseToJsonElement(it) as? JsonArray } ?: JsonArray(emptyList())
+
+        // 저장 배열의 null·빈 패턴을 걸러야 이름 없는 태그가 집계되지 않는다.
         val signals = data.mapNotNull { element ->
             if (element == JsonNull) return@mapNotNull null
             val signal = element.jsonObject
@@ -130,6 +150,8 @@ internal object RecentInsightProjection {
                 signal.text("recommendedFocus"), signal.number("confidence") ?: 0.0, signal.text("metricType"),
             )
         }
+
+        // 태그를 정규화한 뒤 평가·음성인식 신뢰도와 도움 사용을 함께 전달한다.
         return Activity(
             "SPEAKING", row.time("evaluatedAt"), row.number("evaluationConfidence") ?: 0.0,
             parseObject(row.text("eligibilityJson")).number("validSttTurnRatio") ?: 1.0,

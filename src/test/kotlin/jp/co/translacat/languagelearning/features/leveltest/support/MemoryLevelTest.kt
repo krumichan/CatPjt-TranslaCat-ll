@@ -27,6 +27,7 @@ internal class MemoryLevelTest : LevelTestUnitOfWork {
     }
 
     override suspend fun <T> read(block: LevelTestTransaction.() -> T): T = mutex.withLock { block(scope()) }
+    /** 메모리 상태와 테스트 시각을 Unit of Work 계약으로 노출한다. 공용 이력의 다른 기능 조회는 실제 DB 테스트에서 별도로 확인한다. */
     private fun scope() = object : LevelTestTransaction {
         override val records = repo;
         override val history = object : LevelGenerationHistoryRepository {
@@ -52,6 +53,7 @@ internal class MemoryLevelTest : LevelTestUnitOfWork {
         val audio = linkedMapOf<String, LevelAudio>()
         var maintenance: Pair<String, LocalDateTime>? = null
         var failBaseline = false
+        /** 쓰기 시작 전 저장소의 스냅샷을 잡아 예외 처리에서 복구하는 함수를 만든다. 맵과 maintenance lease 상태를 함께 되돌린다. */
         fun backup(): () -> Unit {
             val a = sessions.toMap();
             val b = baselines.toMap();
@@ -62,6 +64,8 @@ internal class MemoryLevelTest : LevelTestUnitOfWork {
             val g = pool.toMap();
             val h = audio.toMap();
             val lease = maintenance
+
+            // 이전 행을 다시 넣기 전에 현재 맵을 비워 실패한 블록이 넣은 새 행까지 제거한다.
             return {
                 sessions.clear(); sessions.putAll(a); baselines.clear(); baselines.putAll(
                 b,
@@ -188,11 +192,16 @@ internal class TestLevelContext : LevelTestContextProvider {
 
 internal object LevelFixtures {
     val wav = "RIFF0000WAVEdata00000000".toByteArray()
+    /** 지정 슬롯의 레벨 문항 fixture를 만든다. 기본 난이도는 현재 세션에서 얻고 답안 형식과 참고 자료는 슬롯 순서를 따른다. */
     fun question(session: LevelSession, number: Int, band: Int = session.currentComplexityBand): LevelQuestionData {
         val slot = LevelTestRules.slot(number)
+
+        // 슬롯이 선택지·텍스트·음성 중 어떤 제출을 기대하는지 먼저 정해 호환되는 답안과 자료를 만든다.
         val mode = when (number) {
             in 1..12 -> LevelTestAnswerMode.CHOICE; in 13..17 -> LevelTestAnswerMode.TEXT; else -> LevelTestAnswerMode.AUDIO
         }
+
+        // 같은 번호를 바탕으로 정답 키와 공개 질문 형식을 구성해 제출 경로 테스트에서 재사용한다.
         return LevelQuestionData(
             "test", session.id, number, 20, slot.domain, slot.itemType, band, "選択してください。", "ja", mode,
             if (mode == LevelTestAnswerMode.CHOICE) null else if (number == 14) "ko" else "ja", "明日は駅へ行きます。",

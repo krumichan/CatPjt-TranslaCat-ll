@@ -20,6 +20,7 @@ import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 
 /** 명시적인 활성화와 안전한 QA DB가 없으면 신규 후보팩을 사용자 경로에 연결하지 않는다. */
+/** 큐레이션이 명시적으로 켜진 환경에서 문제 목록과 승인 자료를 검증한 뒤 요청 경로를 등록한다. QA 공개는 지정 DB와 루프백 조건을 만족해야 한다. */
 internal suspend fun Application.configureCuratedWriting() {
     fun setting(key: String): String? = environment.config.propertyOrNull(key)?.getString()
     if (setting("writing.curated.enabled")?.toBooleanStrictOrNull() != true) return
@@ -43,6 +44,8 @@ internal suspend fun Application.configureCuratedWriting() {
         "Curated Writing approval manifest가 없습니다."
     }.bufferedReader(Charsets.UTF_8).use { it.readText() }
     val approvals = CuratedWritingApprovalCodec.parse(approvalSource, manifest)
+
+    // 승인 목록이 실제 문제 매니페스트와 맞는지 확인한 다음 동일 자료를 저장소와 기능에 전달한다.
     val transactions = dependencies.resolve<JdbcTransactionRunner>()
     val store = CuratedWritingStore(transactions, manifest, approvals = approvals,
         approvalManifestHash = CuratedWritingManifestCodec.sha256(approvalSource))

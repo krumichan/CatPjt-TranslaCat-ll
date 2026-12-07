@@ -16,6 +16,7 @@ import kotlin.test.*
 class WritingSetStateIntegrationTestLanguage {
     private val date = LocalDate.parse("2026-10-04")
 
+    /** 작업자의 현재 언어와 저장 언어가 다를 때 저장 언어로 한 번만 평가하며, 재시작해도 같은 언어의 성장 기록을 중복 갱신하지 않는지 검사한다. */
     @Test
     fun `현재 설정이 달라도 저장 언어로 한번 평가하고 중복 성장을 막는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -51,6 +52,7 @@ class WritingSetStateIntegrationTestLanguage {
         }
     }
 
+    /** 원래 언어를 모르는 저장 과제는 현재 설정을 추측하지 않고 실패로 남기며, 원문과 기존 성장 기록을 보존하는지 검사한다. */
     @Test
     fun `불명 언어 과제는 모델과 성장 호출 없이 답안을 실패 상태로 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -80,6 +82,7 @@ class WritingSetStateIntegrationTestLanguage {
                 }
             }
         }
+        // 워커와 저장소가 닫힌 뒤 새 연결로 실패 이유가 실제 평가 행에 저장됐는지 확인한다.
         db.connect().use { connection ->
             connection.prepareStatement("SELECT failure_message FROM language_learning_writing_evaluation WHERE user_id=?").use { statement ->
                 statement.setLong(1, 731)
@@ -92,6 +95,7 @@ class WritingSetStateIntegrationTestLanguage {
         }
     }
 
+    /** 지정한 사용자와 원본 스냅샷으로 문항을 게시하고 기준 성장 프로필을 만든 뒤 고정 답안을 접수해 반환한다. */
     private suspend fun prepare(work: ExposedWritingSetUnitOfWork, userId: Long, snapshot: String): WritingAnswer {
         val generation = WritingGenerationState(work)
         val set = generation.getOrCreate(NewWritingSet(userId, date, WritingType.FREE, "language-$userId", 1, snapshot))
@@ -106,6 +110,8 @@ class WritingSetStateIntegrationTestLanguage {
                 snapshotLanguages["learningLanguage"]?.jsonPrimitive?.contentOrNull,
             ).saveProfile(GrowthProfile(userId, state = "ACTIVE", createdAt = nowUtc, updatedAt = nowUtc))
         }
+
+        // 게시와 성장 범위 설정이 완료돼야 저장 문항을 조회해서 같은 사용자로 제출할 수 있다.
         val item = work.read { items.list(userId, set.id).single() }
         return WritingAnswerState(work).submit(userId, item.id, "合成の回答です。", null, date, 7, true)
     }

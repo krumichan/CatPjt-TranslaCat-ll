@@ -31,6 +31,7 @@ class OverviewHistoryRouteTest {
         .withArrayClaim("roles", arrayOf("USER")).withIssuedAt(Date.from(Instant.now()))
         .withExpiresAt(Date.from(Instant.now().plusSeconds(60))).sign(Algorithm.HMAC256(key))
 
+    /** 인증 사용자 ID가 말하기 상세 조회로 전달되는지 확인한다. URL의 사용자 값이 권한을 바꾸거나 접근 실패에서 비공개 본문을 드러내면 안 된다. */
     @Test
     fun `Speaking 원본 접근 차단은 직접 조회와 같은 오류를 반환하고 인증 owner만 전달한다`() = testApplication {
         // 준비: 실제 route/auth/error 매핑에 기능 읽기 경계의 정상·차단 응답만 주입한다.
@@ -67,6 +68,7 @@ class OverviewHistoryRouteTest {
         assertEquals(listOf(41L, 42L), calls)
     }
 
+    /** 동일 라우트에 기능 접근 금지와 저장소 예외를 각각 발생시켜 403과 500 응답 계약을 대조한다. */
     @Test
     fun `Speaking의 명시적 금지와 저장소 장애는 서로 다른 실패 상태로 유지한다`() = testApplication {
         // 준비

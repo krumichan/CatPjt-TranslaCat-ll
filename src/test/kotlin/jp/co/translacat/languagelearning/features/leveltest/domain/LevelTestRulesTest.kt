@@ -12,17 +12,27 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class LevelTestRulesTest {
+    /** 20문항 배분과 점수·평가 모드·상하한에 따른 난이도 전환이 기준값을 유지하는지 확인한다. */
     @Test
     fun `20문항의 영역별 수와 적응 난이도를 보존한다`() {
         assertEquals(
             listOf(3, 3, 4, 4, 3, 3),
             LevelTestDomain.entries.map { d -> LevelTestRules.recipe.count { it.domain == d } },
         )
-        assertEquals(3, LevelTestRules.nextBand(2, 100, true)); assertEquals(1, LevelTestRules.nextBand(2, 90, true))
-        assertEquals(3, LevelTestRules.nextBand(2, 80, false)); assertEquals(
-            2, LevelTestRules.nextBand(2, 55, false),
-        ); assertEquals(1, LevelTestRules.nextBand(2, 54, false))
-        assertEquals(1, LevelTestRules.nextBand(1, 0, false)); assertEquals(5, LevelTestRules.nextBand(5, 100, false))
+
+        // 문항 배분을 확인한 후 반응 모드별 전환과 하한·상한의 경계를 따로 검증한다.
+        assertEquals(3, LevelTestRules.nextBand(2, 100, true));
+        assertEquals(1, LevelTestRules.nextBand(2, 90, true))
+
+        assertEquals(3, LevelTestRules.nextBand(2, 80, false));
+        assertEquals(
+            2,
+            LevelTestRules.nextBand(2, 55, false),
+        );
+        assertEquals(1, LevelTestRules.nextBand(2, 54, false))
+
+        assertEquals(1, LevelTestRules.nextBand(1, 0, false));
+        assertEquals(5, LevelTestRules.nextBand(5, 100, false))
     }
 
     @Test

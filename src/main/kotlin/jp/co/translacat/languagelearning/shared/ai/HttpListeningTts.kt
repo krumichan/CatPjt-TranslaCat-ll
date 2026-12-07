@@ -58,6 +58,7 @@ internal class HttpListeningTts(
      * 상위 취소를 전달하고 기한·격리 공급자 오류는 기존 LL의 기술 오류 타입으로 변환한다.
      */
     override suspend fun synthesize(command: SpeechSynthesisCommand): SpeechSynthesisResult {
+        // 상위 기한을 현재 호출의 상한과 교차하고 요청 언어와 음성 설정부터 확인한다. 이 기준이 모든 구간에 그대로 적용된다.
         val deadline = minOf(command.deadlineUtc, clock.instant().plusSeconds(QWEN_LISTENING_TIMEOUT_SECONDS))
         val language = command.language.lowercase(Locale.ROOT).substringBefore('-')
         val voice = voices[command.voice] ?: throw ModelExecutionFailure("SPEECH_VOICE_UNMAPPED", 502, false)
@@ -77,6 +78,8 @@ internal class HttpListeningTts(
                     }
                     part
                 }
+
+                // 모든 구간이 응답과 전체 바이트 한도를 만족한 뒤에만 PCM 규격을 대조해 WAV를 만든다.
                 combineWave(parts)
             }
         } catch (_: TimeoutCancellationException) {
@@ -90,7 +93,7 @@ internal class HttpListeningTts(
         }
     }
 
-    // 접수 응답을 잃어도 상위 재시도는 기존 작업을 조회한다. 이 포트는 POST를 자체 재시도하지 않는다.
+    // 요청 ID와 구간 번호로 작업을 접수하고 같은 ID의 WAV와 음성 프로필을 반환한다. 접수 응답 유실은 상위 재시도의 같은 키로 처리한다.
     private suspend fun synthesizeSegment(
         command: SpeechSynthesisCommand,
         text: String,
@@ -107,6 +110,8 @@ internal class HttpListeningTts(
             put("speed", if (command.speed == "SLOW") 0.8 else 1.0)
             put("deadline_ms", deadline.toEpochMilli())
         }
+
+        // 구간마다 고정 키로 먼저 접수한다. 유효한 작업 ID를 확보한 뒤에만 조회와 오디오 URL을 만들어 같은 작업을 추적한다.
         val key = "${command.requestId}:segment:$index"
         var status = readStatus(send(jobs, deadline, JSON_LIMIT, payload, key))
         val id = field(status, "job_id")
@@ -133,7 +138,7 @@ internal class HttpListeningTts(
         return WavePart(response.bytes, field(status, "profile"))
     }
 
-    // 신뢰하는 origin과 현재 기한으로만 HTTP를 열고 전체 응답 본문의 메모리 한도를 적용한다.
+    // 고정 주소로 남은 시간만큼 요청하고 제한된 본문을 돌려준다. JSON이 있을 때만 키를 포함한 POST를 사용하며 응답 스트림은 항상 닫는다.
     private suspend fun send(
         uri: URI,
         deadline: Instant,
@@ -150,6 +155,7 @@ internal class HttpListeningTts(
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString()))
         }
 
+        // 요청을 구성한 뒤 중단 가능한 IO에서 전송한다. 오류 상태를 먼저 해석해 성공 상태 응답만 바이트로 읽는다.
         return runInterruptible(Dispatchers.IO) {
             val response = http.send(request.build(), HttpResponse.BodyHandlers.ofInputStream())
             response.body().use { stream ->
@@ -182,12 +188,13 @@ internal class HttpListeningTts(
         (status[name] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull
             ?.takeIf(String::isNotBlank) ?: protocolFailure()
 
-    // 가능한 곳에서 단어 경계를 사용하고 공백이 없는 문장은 코드포인트 수로 제한한다.
+    // 원문을 합성 한도 내 구간으로 나눈다. 단어 경계가 없으면 코드포인트에서 자르고 공백뿐인 조각은 제외한다.
     private fun textSegments(text: String): List<String> = buildList {
         var offset = 0
         while (offset < text.length) {
             val length = text.codePointCount(offset, text.length)
             val limit = text.offsetByCodePoints(offset, minOf(length, TEXT_LIMIT))
+            // 코드포인트 한계로 최대 위치를 정한 다음 그 안의 공백으로만 되돌아가 문자를 잘못 쪼개거나 길이를 넘지 않게 한다.
             val space = text.lastIndexOf(' ', limit - 1)
             val end = if (limit < text.length && space > offset) space + 1 else limit
             text.substring(offset, end).trim().takeIf(String::isNotEmpty)?.let(::add)
@@ -195,7 +202,7 @@ internal class HttpListeningTts(
         }
     }
 
-    // PCM 구간의 규격을 대조한 뒤 새 RIFF 헤더를 작성한다. 불완전한 오디오는 반환하지 않는다.
+    // 구간마다 같은 음성 프로필과 PCM 규격을 확인해 하나의 WAV를 생성한다. 헤더와 프레임 수가 맞지 않으면 기존 프로토콜 오류로 처리한다.
     private fun combineWave(parts: List<WavePart>): SpeechSynthesisResult {
         try {
             val pcm = ByteArrayOutputStream()
@@ -205,13 +212,18 @@ internal class HttpListeningTts(
                 if (part.profile != profile) protocolFailure()
                 AudioSystem.getAudioInputStream(ByteArrayInputStream(part.bytes)).use { wav ->
                     val current = wav.format
-                    if (current.encoding != AudioFormat.Encoding.PCM_SIGNED || current.sampleSizeInBits != 16 ||
-                        current.channels != 1 || current.frameSize != 2 || current.isBigEndian ||
-                        !current.sampleRate.isFinite() || current.sampleRate <= 0 ||
+                    if (
+                        current.encoding != AudioFormat.Encoding.PCM_SIGNED ||
+                        current.sampleSizeInBits != 16 ||
+                        current.channels != 1 ||
+                        current.frameSize != 2 ||
+                        current.isBigEndian ||
+                        !current.sampleRate.isFinite() ||
+                        current.sampleRate <= 0 ||
                         format?.sampleRate?.let { it != current.sampleRate } == true
                     ) protocolFailure()
                     format = current
-                    // AudioInputStream reads whole frames. The extra frame detects aggregate overflow.
+                    // 규격을 먼저 확인한 뒤 한 프레임을 더 읽어 구간 누락과 합산 한도 초과를 모두 판정한다.
                     val frames = wav.readNBytes(MAX_WAVE_BYTES - pcm.size() + 2)
                     if (frames.isEmpty() || frames.size.toLong() != wav.frameLength * current.frameSize ||
                         frames.size + pcm.size() > MAX_WAVE_BYTES - WAVE_HEADER_BYTES
@@ -220,6 +232,7 @@ internal class HttpListeningTts(
                 }
             }
 
+            // PCM 전체를 모은 뒤 실제 프레임 수로 RIFF 헤더와 재생 시간을 함께 계산한다.
             val wave = ByteArrayOutputStream()
             val waveFormat = checkNotNull(format)
             val frameCount = pcm.size() / waveFormat.frameSize

@@ -55,6 +55,7 @@ class CuratedWritingHttpDatabaseIntegrationTestFeedback {
         override suspend fun listeningPolicy(): ListeningPolicy = error("not used")
     }
 
+    /** 첫 모델 실패 후 소유자의 조회·중복 제출과 다른 사용자의 시도가 호출을 늘리지 않고, 명시적 재시도만 그 답안의 피드백을 완료하는지 확인한다. */
     @Test
     fun `인증 HTTP 제출 조회 실패 재시도는 답안 하나에만 호출을 추가한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -118,7 +119,7 @@ class CuratedWritingHttpDatabaseIntegrationTestFeedback {
                     """{"answer":"欠席した生徒も増えていました。","contentRevision":"$revision"}""").status)
                 assertEquals(1, calls)
 
-                // 실행·검증: 실패 답안에 대한 명시적 retry만 두 번째 호출을 만든다.
+                // 조회·재제출이 호출 수를 유지한 뒤, 실패한 답안의 명시 재시도만 모델 호출을 추가하는지 확인한다.
                 val retried = post("/answers/$answerId/feedback/retry", "{}")
                 assertEquals(HttpStatusCode.OK, retried.status, retried.bodyAsText())
                 val after = Json.parseToJsonElement(retried.bodyAsText()).jsonObject
@@ -133,6 +134,7 @@ class CuratedWritingHttpDatabaseIntegrationTestFeedback {
         }
     }
 
+    /** 18개 답안의 피드백을 저장하고 실패한 두 건만 재시도한다. 기존 성공 결과, 원래 답안과 ID, 중복 조회의 호출 수를 검증한다. */
     @Test
     fun `합성 모델 장애 두 건만 복구하고 열여덟 답안과 정상 피드백은 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->

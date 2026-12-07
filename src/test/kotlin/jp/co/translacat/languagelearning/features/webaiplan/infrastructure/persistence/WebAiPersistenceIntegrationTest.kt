@@ -33,6 +33,7 @@ class WebAiPersistenceIntegrationTest {
     private val keywords = listOf(WebAiKeyword("SYSTEM:1", "요건정의", "requirements"))
     private val context = WebAiContextProvider { WebAiContext("ko", "ja", "ko", keywords, keywords) }
 
+    /** 기존 V037 스키마에 관리자 기본 문항 수를 기록하고 V038만 적용한다. 기본값과 새 Web AI 저장 테이블 네 개를 확인한다. */
     @Test
     fun `V037에서 V038로 이행하며 기존 설정과 네 개의 저장 테이블을 유지한다`() {
         LocalScratchMysql.use { db ->
@@ -56,6 +57,7 @@ class WebAiPersistenceIntegrationTest {
         }
     }
 
+    /** 같은 사용자와 일정의 실행·제출을 두 풀에서 동시에 요청한다. 검사 중인 제출은 같은 결과를 가리키며 평가와 성장 점수는 한 번만 기록해야 한다. */
     @Test
     fun `두 풀의 같은 실행과 제출은 한 번만 평가하고 성장 점수도 한 번만 반영한다`() = withDatabase { db, factory ->
         DatabaseFactory(db.settings()).use { otherFactory ->
@@ -87,6 +89,8 @@ class WebAiPersistenceIntegrationTest {
                 release.complete(Unit)
                 pending.await().also { assertEquals(duplicate.id, it.id) }
             }
+
+            // 첫 실행이 저장된 뒤 같은 ID의 재시도와 제출을 각각 보내 평가가 다시 시작되지 않는지 확인한다.
             val retried = second.retry(123, firstResult.id)
             val repeated = second.submit(123, submission)
 
@@ -111,6 +115,7 @@ class WebAiPersistenceIntegrationTest {
         }
     }
 
+    /** 실제 격리 DB의 한 트랜잭션에서 결과·예약·성장 반영을 완료하기 직전에 예외를 일으킨다. 전부 롤백돼 같은 결과를 정상 제출할 수 있어야 한다. */
     @Test
     fun `성장 기록 뒤 저장 오류가 나면 결과와 프로필 활동이 모두 롤백된다`() = withDatabase { db, factory ->
         // 준비
@@ -142,6 +147,7 @@ class WebAiPersistenceIntegrationTest {
         assertEquals(1L, scalar(db, "SELECT evaluation_count FROM language_learning_profile WHERE user_id=123 AND language_scope='${GrowthLanguageScope.key("ko", "ja")}'"))
     }
 
+    /** 동일 계획의 연결 키를 회전하고 폐기한 뒤 외부 호출과 타 사용자 조회를 검증한다. 오래된 키는 거부하고 기존 소유자의 저장 결과는 보존해야 한다. */
     @Test
     fun `연결 키 회전과 폐기는 과거 키를 거부하고 다른 사용자의 기록을 숨긴다`() = withDatabase { db, factory ->
         // 준비
@@ -162,11 +168,14 @@ class WebAiPersistenceIntegrationTest {
         assertEquals(409, assertFailsWith<WebAiException> { service.save(456, null, change().copy(id = plan.id)) }.status)
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM ll_web_ai_plans"))
         assertTrue(service.results(456, 20).isEmpty())
+
+        // 새 키의 성공과 다른 사용자 차단을 확인하고 나서 키를 폐기해 자체 결과가 보존되는지도 본다.
         service.revoke(123, plan.id)
         assertEquals(401, assertFailsWith<WebAiException> { service.externalRun(token, "external-2") }.status)
         assertEquals(result.id, service.result(123, result.id).id)
     }
 
+    /** 같은 연결과 일정에서 외부 키만 바꿔 실행을 두 번 요청한다. 응답 ID와 저장된 실행은 하나로 수렴해야 한다. */
     @Test
     fun `외부 실행 키를 바꿔도 같은 일정의 문항 할당을 다시 만들지 않는다`() = withDatabase { db, factory ->
         // 준비
@@ -183,6 +192,7 @@ class WebAiPersistenceIntegrationTest {
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM ll_web_ai_runs"))
     }
 
+    /** 같은 일정에서 학습 언어를 일본어에서 영어로 바꾼다. 새 영어 문제는 다른 실행을 쓰고 과거 언어 제출은 평가 전 거절돼야 한다. */
     @Test
     fun `기본 학습 언어 변경은 같은 일정에서도 새 실행을 만들고 이전 언어 점수는 합산하지 않는다`() = withDatabase { db, factory ->
         // 준비
@@ -212,6 +222,7 @@ class WebAiPersistenceIntegrationTest {
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_activity"))
     }
 
+    /** 일본어 실행 이후 활성 설정을 영어로 바꾼 채 늦은 결과를 저장한다. 이전 실행의 언어를 성장 경계로 사용하고 현재 영어 기록의 점수·횟수는 보존해야 한다. */
     @Test
     fun `늦은 WebAI 결과 저장은 현재 영어 프로필 대신 실행 당시 일본어 프로필에만 반영한다`() = withDatabase { db, factory ->
         // 준비: 일본어로 만든 실행을 보존한 채 활성 설정과 별도의 성장 자료를 영어로 전환한다.
@@ -256,6 +267,7 @@ class WebAiPersistenceIntegrationTest {
         assertEquals("ja", service.result(123, resultId).learningLanguage)
     }
 
+    /** 정상 결과를 먼저 저장한 뒤 학습자를 비활성화한다. 일반 목록, 최근 결과, 상세 조회가 모두 학습자 오류로 거절돼야 한다. */
     @Test
     fun `비활성 학습자는 저장된 원문과 피드백도 조회할 수 없다`() = withDatabase { db, factory ->
         // 준비
@@ -272,6 +284,7 @@ class WebAiPersistenceIntegrationTest {
         assertFailsWith<LearnerUnavailableException> { store.result(123, result.id) }
     }
 
+    /** 두 결과를 대기에 저장한 뒤 별도 풀의 작업자가 사용자의 후보 하나를 처리한다. 결과·호출 횟수·성장 기록이 중복 확정되지 않아야 한다. */
     @Test
     fun `비동기 제출은 평가 전에 저장되고 새 풀의 작업자가 사용자별 대기 결과를 한 번만 확정한다`() = withDatabase { db, factory ->
         // 준비: HTTP 요청은 Provider를 기다리지 않고 원문과 문항 예약을 먼저 저장한다.
@@ -315,6 +328,7 @@ class WebAiPersistenceIntegrationTest {
         }
     }
 
+    /** 재시도 상한에 도달한 종전 작업의 만료 상태를 실제 DB에 만든다. 회수하면 발생 원인과 원문을 남기고 추가 평가 없이 종결해야 한다. */
     @Test
     fun `세 번 시도 후 만료된 비동기 lease는 추가 평가 없이 실패로 종결한다`() = withDatabase { db, factory ->
         // 준비: 프로세스 중단으로 마지막 시도의 lease만 남은 상태를 실제 DB에 저장한다.
@@ -352,6 +366,7 @@ class WebAiPersistenceIntegrationTest {
         }
     }
 
+    /** 공급자 처리 중에 다른 답안을 제출해 동시 요청을 거부하는지 확인한다. 기존 실패 결과의 재시도 한도와 원문 보존도 검증한다. */
     @Test
     fun `다른 결과 검증 중에는 새 제출을 막고 실패한 검증은 세 번까지만 시도한다`() = withDatabase { db, factory ->
         // 준비
@@ -377,6 +392,8 @@ class WebAiPersistenceIntegrationTest {
             release.complete(Unit)
             first.await()
         }
+
+        // 처음 평가가 실패로 저장된 뒤 두 번 더 시도해 최초 호출을 포함한 총 세 번의 경계까지 맞춘다.
         service.retry(123, failed.id)
         service.retry(123, failed.id)
 

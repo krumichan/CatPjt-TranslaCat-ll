@@ -74,6 +74,10 @@ internal object CuratedWritingSelection {
         )
     }
 
+    /**
+     * 승인·릴리스·언어·유형이 일치하는 후보의 중복 없는 슬롯 조합을 시드에 따라 선택한다.
+     * QA 플래그는 검수 후보 범위를 넓히며, 요청 슬롯을 전부 채울 조합이 없으면 null을 반환한다.
+     */
     fun select(
         candidates: List<CuratedWritingItem>,
         releaseId: String,
@@ -89,15 +93,27 @@ internal object CuratedWritingSelection {
         blockedIds: Set<String> = emptySet(),
         blockedSemanticKeys: Set<String> = emptySet(),
     ): CuratedSelection? {
+        // 접근할 수 없는 상태와 제외 목록을 먼저 적용해 탐색 중에는 슬롯 난이도와 중복만 고려하게 한다.
         val available = candidates.filter { item ->
-            item.releaseId == releaseId && item.originLanguage == originLanguage &&
-                item.learningLanguage == learningLanguage && item.writingType == writingType &&
-                (item.status == CuratedReviewStatus.APPROVED ||
-                    (qaOnly && item.status in setOf(CuratedReviewStatus.DRAFT,
-                        CuratedReviewStatus.AUTO_REVIEWED))) &&
-                (rePractice || item.id !in recentIds) && item.id !in blockedIds &&
-                item.semanticKey !in blockedSemanticKeys
+            item.releaseId == releaseId
+            && item.originLanguage == originLanguage
+            && item.learningLanguage == learningLanguage
+            && item.writingType == writingType
+            && (
+                item.status == CuratedReviewStatus.APPROVED
+                || (
+                    qaOnly && item.status in setOf(
+                        CuratedReviewStatus.DRAFT,
+                        CuratedReviewStatus.AUTO_REVIEWED
+                    )
+                )
+            )
+            && (rePractice || item.id !in recentIds)
+            && item.id !in blockedIds
+            && item.semanticKey !in blockedSemanticKeys
         }
+
+        // 요청 순번이 유일한 상태에서 각 난이도의 후보를 고정 순서로 마련해야 같은 입력을 재현할 수 있다.
         val slots = requestedSlots
         require(slots.isNotEmpty() && slots.distinctBy { it.order }.size == slots.size)
         val options = slots.map { slot ->
@@ -111,6 +127,8 @@ internal object CuratedWritingSelection {
         val chosen = arrayOfNulls<CuratedWritingItem>(slots.size)
         val usedIds = mutableSetOf<String>()
         val usedMeanings = mutableSetOf<String>()
+
+        /** 남은 슬롯에 빈 ID와 의미 키를 배정한다. 뒤의 슬롯이 실패하면 현재 선택을 취소해 다음 조합을 시험한다. */
         fun solve(depth: Int): Boolean {
             if (depth == traversal.size) return true
             val index = traversal[depth]
@@ -120,12 +138,16 @@ internal object CuratedWritingSelection {
                 usedIds += item.id
                 usedMeanings += item.semanticKey
                 if (solve(depth + 1)) return true
+
+                // 이 후보를 사용한 경로만 되돌려 남은 탐색을 이전의 공통 상태에서 다시 시작한다.
                 chosen[index] = null
                 usedIds -= item.id
                 usedMeanings -= item.semanticKey
             }
             return false
         }
+
+        // 탐색 우선순위와 무관하게 응답의 슬롯 순서는 호출자가 제공한 순서를 사용한다.
         if (!solve(0)) return null
         return CuratedSelection(slots.indices.map { slots[it] to checkNotNull(chosen[it]) })
     }

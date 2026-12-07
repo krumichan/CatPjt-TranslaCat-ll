@@ -18,9 +18,12 @@ internal class LocalLevelTestAudioStore(directory: Path) : LevelTestAudioStore {
         return root.resolve(key).also { require(!Files.isSymbolicLink(it)) }
     }
 
+    /** 서버 음성 키에 바이트를 게시한다. 같은 키·같은 내용의 재시도는 허용하며, 다른 내용의 덮어쓰기는 409로 거절한다. */
     override suspend fun store(key: String, bytes: ByteArray) = withContext(Dispatchers.IO) {
         require(bytes.size in 1..LevelTestRules.MAX_AUDIO_BYTES)
         val target = path(key)
+
+
         // 완성된 임시 파일에만 원자적으로 이름을 붙인다. 중간 바이트를 다른 요청에 노출하지 않는다.
         // 동일 파일 시스템의 hard link를 사용하므로 대상이 있으면 덮어쓰지 않고 충돌을 검사한다.
         val temporary = Files.createTempFile(root, "upload-", ".part")
@@ -29,7 +32,11 @@ internal class LocalLevelTestAudioStore(directory: Path) : LevelTestAudioStore {
             try {
                 Files.createLink(target, temporary)
             } catch (_: java.nio.file.FileAlreadyExistsException) {
-                if (!Files.isRegularFile(target) || Files.size(target) != bytes.size.toLong() ||
+
+                // 이미 게시된 파일과 내용이 같을 때만 동일 업로드의 재시도로 받아들인다.
+                if (
+                    !Files.isRegularFile(target) ||
+                    Files.size(target) != bytes.size.toLong() ||
                     !MessageDigest.isEqual(Files.readAllBytes(target), bytes)
                 ) {
                     throw LevelTestException("LEVEL_TEST_UPLOAD_CONFLICT", 409, "기존 음성과 내용이 다릅니다.")

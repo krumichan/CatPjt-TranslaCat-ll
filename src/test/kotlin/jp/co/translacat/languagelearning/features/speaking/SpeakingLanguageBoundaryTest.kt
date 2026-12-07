@@ -18,6 +18,7 @@ import java.lang.reflect.Proxy
 import kotlin.test.*
 
 class SpeakingLanguageBoundaryTest {
+    /** 일본어 진행 세션이 있어도 영어로 새 세션을 만들 수 있으며, 옛 ID를 지정하면 일본어로 저장된 상세가 보존되는지 확인한다. */
     @Test
     fun `새 영어 세션은 이전 일본어 active를 재사용하지 않고 명시한 옛 상세는 보존한다`() = runBlocking {
         // 준비
@@ -34,10 +35,12 @@ class SpeakingLanguageBoundaryTest {
         assertEquals(2, fixture.sessions.size)
     }
 
+    /** 현재 학습 언어의 진행 세션이 다른 언어의 세션보다 오래되어도 활성 조회에 반환하고 중복 생성을 거절하는지 확인한다. */
     @Test
     fun `현재 언어 active가 이전 언어보다 오래되어도 조회하고 중복 생성을 거부한다`() = runBlocking {
         // 준비
         val fixture = Fixture()
+        // ID 순서에서 일본어가 최신이 되도록 뒤에 추가해 최신성보다 언어 범위가 우선인지 확인한다.
         val english = fixture.add(20, "en")
         fixture.add(21, "ja")
 
@@ -51,6 +54,7 @@ class SpeakingLanguageBoundaryTest {
         assertEquals(2, fixture.sessions.size)
     }
 
+    /** 다른 언어의 진행 세션을 활성 상태로 보여주지 않으며 오늘 요약에 현재 언어의 완료 세션만 포함하는지 확인한다. */
     @Test
     fun `이전 언어만 진행 중이면 active가 없고 당일 완료도 현재 언어만 집계한다`() = runBlocking {
         // 준비
@@ -69,6 +73,7 @@ class SpeakingLanguageBoundaryTest {
         assertTrue(free.getValue("completed").jsonPrimitive.boolean)
     }
 
+    /** 이전 일본어 세션의 멱등 키를 영어 생성에 쓰면 409 언어 변경 오류를 반환하고 새 행을 만들지 않는지 확인한다. */
     @Test
     fun `다른 언어 세션의 멱등 키를 재사용하면 명시적으로 거부한다`() = runBlocking {
         // 준비
@@ -84,10 +89,12 @@ class SpeakingLanguageBoundaryTest {
         assertEquals(1, fixture.sessions.size)
     }
 
+    /** 다른 언어에서 당일 최대 세션을 모두 사용했으면 언어를 변경해도 신규 세션이 전체 비용 한도를 넘지 못하는지 확인한다. */
     @Test
     fun `언어를 바꿔도 전체 언어 일일 비용 한도는 유지한다`() = runBlocking {
         // 준비
         val fixture = Fixture()
+        // 현재 언어가 아닌 완료 세션만 가득 채워 전체 한도에 포함되는지 대조한다.
         repeat(SettingsFixtures.admin().dailySpeakingSessionLimit) { index ->
             fixture.add(20L + index, "ja", SpeakingSessionStatus.COMPLETED)
         }
@@ -100,6 +107,7 @@ class SpeakingLanguageBoundaryTest {
         assertEquals(SettingsFixtures.admin().dailySpeakingSessionLimit, fixture.sessions.size)
     }
 
+    /** 생성 문맥을 읽은 뒤 설정이 바뀌더라도 저장 스냅샷에 캡처한 언어쌍의 성장 정보만 붙이는지 확인한다. */
     @Test
     fun `설정 승격이 문맥 준비 뒤 겹쳐도 생성 snapshot 언어의 성장만 읽는다`() = runBlocking {
         // 준비: settings 응답은 일본어이고 잠금을 얻을 때 실제 활성 설정은 영어로 바뀌었다고 가정한다.

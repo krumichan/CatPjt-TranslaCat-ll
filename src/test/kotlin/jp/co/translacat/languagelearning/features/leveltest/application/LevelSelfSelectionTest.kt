@@ -154,7 +154,7 @@ class LevelSelfSelectionTest {
         assertEquals(selected, service.selfSelect(1, "B3", "skip"))
     }
 
-    /** 첫 문항에 머물러 있어도 이미 저장한 답변이 있으면 직접 선택을 막는다. */
+    /** 첫 평가 실패 뒤에도 이미 저장된 답변을 보호한다. 상태 조회와 직접 선택 호출에서 모두 이를 확인하고 기존 세션·답변이 남는지 검증한다. */
     @Test
     fun aSubmittedFirstAnswerIsProtectedEvenWhenEvaluationFailed() = runBlocking {
         // 준비: 첫 답변은 저장됐지만 평가에 실패해 다음 문항으로 이동하지 않았다.
@@ -164,8 +164,13 @@ class LevelSelfSelectionTest {
         val item = work.write(1) {
             val failed = records.saveItem(LevelFixtures.item(active, 1).copy(status = LevelTestItemStatus.EVALUATION_FAILED))
             records.saveSubmission(
-                LevelSubmission(itemId = failed.id, idempotencyKey = "answer", fingerprint = "answer",
-                    selectedOptionKey = "A", submittedAt = nowUtc),
+                LevelSubmission(
+                    itemId = failed.id,
+                    idempotencyKey = "answer",
+                    fingerprint = "answer",
+                    selectedOptionKey = "A",
+                    submittedAt = nowUtc
+                ),
             )
             failed
         }
@@ -174,6 +179,8 @@ class LevelSelfSelectionTest {
         assertFalse(service.status(1).selfSelectionAvailable)
         val conflict = assertFailsWith<LevelTestException> { service.selfSelect(1, "B1", "skip") }
         assertEquals("LEVEL_TEST_IN_PROGRESS", conflict.code)
+
+        // 상태 조회와 저장 요청이 모두 직접 선택을 막은 후, 원래 제출과 세션이 변경되지 않았는지 확인한다.
         assertNotNull(work.repo.submission(item.id))
         assertFailsWith<LevelTestException> { service.start(2, LevelTestSessionType.SELF_SELECTED, "bypass") }
         assertEquals(active, service.session(1, active.id))

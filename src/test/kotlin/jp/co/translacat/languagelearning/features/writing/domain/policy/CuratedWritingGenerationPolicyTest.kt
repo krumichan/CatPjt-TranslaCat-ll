@@ -5,11 +5,19 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingGenerationPolicyTest {
+    /** 세 작성 유형에 동일한 서버 메타데이터를 부여한다. 조립 결과를 저장 형식으로 먼저 읽고 DRAFT 상태와 공개 체크리스트를 대조한다. */
     @Test
     fun `세 유형 콘텐츠에서 서버 metadata와 공개 조건을 조립한다`() {
         // 준비 / 실행
         for (type in WritingType.entries) {
-            val manifest = CuratedWritingGenerationPolicy.assemble(content(type), "gen-fixture-001", "qa-generation-v1", type, 3, "library-plan")
+            val manifest = CuratedWritingGenerationPolicy.assemble(
+                content(type),
+                "gen-fixture-001",
+                "qa-generation-v1",
+                type,
+                3,
+                "library-plan"
+            )
             val item = CuratedWritingManifestCodec.parse(manifest.toString()).items.single()
 
             // 검증: 승인과 점수가 없고 공개 조건만 checklist와 연결된다.
@@ -21,6 +29,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 유효한 콘텐츠에서 입력 오류를 하나씩 만든다. 외부 식별자·대안 형태·조건 누락을 조립 전에 각기 거절하는지 확인한다. */
     @Test
     fun `외부 metadata와 설명형 대안 및 누락 조건은 거절한다`() {
         // 준비
@@ -41,6 +50,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 각 안내 필드의 언어 위반을 같은 정상 입력에서 따로 재현한다. 지정 오류가 발생하고 후보가 변경되지 않아야 한다. */
     @Test
     fun `한국어 안내 영역 전체에서 일본어와 실제 혼입 반례를 거절한다`() {
         // 준비: 첫 실모델 검증에서 저장됐던 일본어 안내와 혼합 설명을 동일 문자열로 재현한다.
@@ -66,6 +76,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 한국어 안내 안의 합법적 인용을 필드별로 적용하고 저장 결과의 안내와 일본어 모범 답안을 비교한다. */
     @Test
     fun `한국어 설명 안에서 인용한 일본어 표현과 시간 표기는 보존한다`() {
         // 준비: 일본어 예문 자체를 한국어 설명으로 오인하지 않으며, 필요한 인용은 허용한다.
@@ -85,6 +96,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 같은 생성 요청을 일반·복구용으로 만든다. 복구 후보와 결함 설명을 제거하면 일반 입력 전체가 다시 일치해야 한다. */
     @Test
     fun `국소 복구 입력은 원래 후보와 결함 근거를 함께 보존한다`() {
         // 준비
@@ -104,6 +116,7 @@ class CuratedWritingGenerationPolicyTest {
         assertEquals("curated-writing-generation-v2", CuratedWritingGenerationPolicy.version)
     }
 
+    /** 후보·근거 중 하나가 없거나 근거가 비어 있으면 모델 실행 입력을 만들 수 없다는 계약을 오류 코드로 고정한다. */
     @Test
     fun `후보 또는 결함 근거가 없는 불완전 복구 입력은 거절한다`() {
         // 준비
@@ -119,6 +132,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 기준 버전의 포함 여부만 바꾼 요청을 비교한다. 모델 입력 지시에는 기준이 적용되고 콘텐츠 스키마와 저장 결과는 동일해야 한다. */
     @Test
     fun `새 생성과 국소 복구는 공개 의미 기준을 선언하고 출력 schema와 저장 결과는 보존한다`() {
         // 준비: 고정 코어를 쓰지 않는 세 유형의 신규 요청과 복구 요청을 비교한다.
@@ -145,6 +159,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 저장됐던 일반·복구 요청과 고정 B2 요청을 재현한다. 버전이 없는 과거 입력의 지시문 해시와 입력 자체를 확인한다. */
     @Test
     fun `기존 저장 일반 생성과 복구 및 B2 선택의 지시는 원본 hash를 유지한다`() {
         // 준비: 변경 직전 저장 계약의 지시문 hash를 고정하여 과거 요청이 새 기준으로 바뀌지 않게 한다.
@@ -177,6 +192,7 @@ class CuratedWritingGenerationPolicyTest {
             CuratedWritingManifestCodec.sha256(CuratedWritingGenerationPolicy.instructions(replacement)))
     }
 
+    /** 미등록·잘못된 타입의 기준 버전으로 지시를 만들면 같은 도메인 오류가 발생하는지 확인한다. */
     @Test
     fun `알 수 없거나 손상된 의미 기준은 다른 지시로 폴백하지 않는다`() {
         // 준비: 저장 버전을 알아볼 수 없는 경우 유료 실행 전에 중단해야 한다.
@@ -192,6 +208,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 등록 주제에서 얻은 허용 ID로만 조립한다. 저장본의 참조 답안과 공개 조건을 확인한 뒤 스무 원문의 고유성을 대조한다. */
     @Test
     fun `B2 고정 골격의 스무 변형은 날짜와 핵심 사실을 보존한 DRAFT로 조립된다`() {
         // 준비: 기존 다섯 골격과 이유·요청·조건·대조를 더한 다섯 골격을 각각 검사한다.
@@ -223,6 +240,7 @@ class CuratedWritingGenerationPolicyTest {
         assertEquals(20, prompts.size)
     }
 
+    /** 정답·경계·명확한 오류 사례를 비교해 사건 시각과 조건절을 독립적으로 확인할 수 있는지 검사한다. */
     @Test
     fun `새 B2 골격은 요청과 조건의 구별을 답안과 오답 사례에 유지한다`() {
         // 준비
@@ -242,11 +260,14 @@ class CuratedWritingGenerationPolicyTest {
         assertTrue(gym.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("利用しにくく"))
     }
 
+    /** 출력 모양 검증, 사용한 변형 제외, 과거 복구 요청과 재고 소진을 순서대로 확인한다. */
     @Test
     fun `B2 선택은 허용된 ID만 받아들이고 사용한 두 변형 뒤에는 종료한다`() {
         val topic = "library-use"
         val input = CuratedWritingGenerationPolicy.input(WritingType.TRANSLATION, 2, topic, emptyList())
         val ids = input.getValue("allowedCoreIds").jsonArray.map { it.jsonPrimitive.content }
+
+        // 허용 목록을 먼저 고정하고, 대상 외 ID나 추가 필드를 보내도 조립 결과가 남지 않는지 검사한다.
         listOf(
             buildJsonObject { put("coreId", "home-task-sat") },
             buildJsonObject { put("coreId", ids.first()); put("prompt", "주입") },
@@ -257,6 +278,8 @@ class CuratedWritingGenerationPolicyTest {
                     WritingType.TRANSLATION, 2, topic, input)
             }
         }
+
+        // 첫 변형을 사용한 후의 일반 호출과 복구가 모두 같은 남은 ID만 제시해야 한다.
         val second = CuratedWritingGenerationPolicy.input(WritingType.TRANSLATION, 2, topic, emptyList(),
             recentCoreIds = setOf(ids.first()))
         assertEquals(listOf(ids.last()), second.getValue("allowedCoreIds").jsonArray.map { it.jsonPrimitive.content })
@@ -268,6 +291,8 @@ class CuratedWritingGenerationPolicyTest {
         val legacyRepair = CuratedWritingGenerationPolicy.assemble(buildJsonObject { put("coreId", ids.last()) },
             "gen-legacy-repair", "qa-generation-v1", WritingType.TRANSLATION, 2, topic, repair)
         assertEquals(topic, CuratedWritingManifestCodec.parse(legacyRepair.toString()).items.single().topicKey)
+
+        // 유효한 주제의 재고 소진과 등록되지 않은 주제를 다른 오류로 구분한다.
         val exhausted = assertFailsWith<IllegalArgumentException> {
             CuratedWritingGenerationPolicy.input(WritingType.TRANSLATION, 2, topic, emptyList(),
                 recentCoreIds = ids.toSet())
@@ -279,6 +304,7 @@ class CuratedWritingGenerationPolicyTest {
         assertEquals("WRITING_REQUEST_INVALID", unsupported.message)
     }
 
+    /** 선택지에서 원래 주제와 사용한 ID를 제외한다. 선택한 다른 주제의 저장본을 비교하고 원본·사용자 보고가 유지되는지 확인한다. */
     @Test
     fun `B2 의미 대체는 원본 주제와 사용 코어를 제외하고 선택한 실제 주제로 조립한다`() {
         // 준비: 날짜 교체로 해결할 수 없는 사용자 보고와 서버 관측은 서로 구분해서 전달한다.
@@ -301,10 +327,18 @@ class CuratedWritingGenerationPolicyTest {
 
         // 검증: 서버 문구·조건을 비교할 수 있고 사용자 보고를 확정 결함이나 승인으로 바꾸지 않는다.
         assertEquals(17, options.size)
-        assertTrue(options.none { it.getValue("topicKey").jsonPrimitive.content == topic ||
-            it.getValue("coreId").jsonPrimitive.content == usedId })
-        assertTrue(options.all { it.getValue("prompt").jsonPrimitive.content.isNotBlank() &&
-            it.getValue("requirements").jsonArray.isNotEmpty() })
+        assertTrue(
+            options.none {
+                it.getValue("topicKey").jsonPrimitive.content == topic
+                    || it.getValue("coreId").jsonPrimitive.content == usedId
+            }
+        )
+        assertTrue(
+            options.all {
+                it.getValue("prompt").jsonPrimitive.content.isNotBlank()
+                    && it.getValue("requirements").jsonArray.isNotEmpty()
+            }
+        )
         assertEquals(CuratedWritingB2Core.content(originalId, topic), input.getValue("repairCandidateContent"))
         assertEquals(selected.getValue("topicKey").jsonPrimitive.content, item.topicKey)
         assertNotEquals(topic, item.topicKey)
@@ -316,6 +350,7 @@ class CuratedWritingGenerationPolicyTest {
         }
     }
 
+    /** 코어 ID가 없는 과거 후보를 복구할 때 원본을 전달하고 실제로 고른 새 코어의 주제가 저장되는지 확인한다. */
     @Test
     fun `과거 자유 생성 B2 원본의 주제도 현재 코어로 의미 대체할 수 있다`() {
         // 준비: 고정 코어 이전에 저장한 원본에는 coreId가 없고 주제도 현재 목록 밖일 수 있다.
@@ -336,6 +371,7 @@ class CuratedWritingGenerationPolicyTest {
             CuratedWritingManifestCodec.parse(manifest.toString()).items.single().topicKey)
     }
 
+    /** 현재 대체 후보 전부를 사용 이력으로 넘긴다. 빈 선택지를 보내기 전에 재고 소진 오류가 발생해야 한다. */
     @Test
     fun `B2 의미 대체 재고가 모두 소진되면 호출 입력을 만들지 않는다`() {
         // 준비
@@ -352,23 +388,30 @@ class CuratedWritingGenerationPolicyTest {
         assertEquals("WRITING_CONTENT_NOT_AVAILABLE", failure.message)
     }
 
+    /** 편집으로 고정한 다섯 골격의 답안과 설명을 각각 확인한다. 한 골격의 수정이 다른 골격의 경계 사례를 바꾸는 회귀를 잡는다. */
     @Test
     fun `B2 편집 검토에서 찾은 결제 장소와 경계 사례의 독립 결함은 재발하지 않는다`() {
+        // 집에서의 행동과 대중교통의 결제 장소는 서로 다른 골격의 단일 조건으로 유지한다.
         val home = CuratedWritingB2Core.content("home-task-sat", "home-task")
         assertTrue(home.getValue("clearError").jsonObject.getValue("answer").jsonPrimitive.content.contains("一緒にお茶"))
         val transport = CuratedWritingB2Core.content("public-transport-mon", "public-transport")
         assertTrue(transport.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("車内で"))
         assertTrue(transport.getValue("boundaryAnswer").jsonObject.getValue("explanation").jsonPrimitive.content.contains("정류장"))
+
+        // 경계 답안의 시간 표현과 회의 주제는 각 과제의 사실을 바꾼 반례로 남겨 둔다.
         val library = CuratedWritingB2Core.content("library-use-wed", "library-use")
         assertTrue(library.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("一時間ぐらい"))
         val community = CuratedWritingB2Core.content("community-meeting-fri", "community-meeting")
         assertTrue(community.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("公園について"))
         assertTrue(community.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("地域の会議"))
+
+        // 주말의 모범 답안과 경계 답안을 함께 비교해 허용 행동과 누락 조건을 분리한다.
         val weekend = CuratedWritingB2Core.content("weekend-plan-sat", "weekend-plan")
         assertTrue(weekend.getValue("referenceAnswers").jsonArray.none { it.jsonPrimitive.content.contains("歩きながら写真") })
         assertTrue(weekend.getValue("boundaryAnswer").jsonObject.getValue("answer").jsonPrimitive.content.contains("近くの食堂"))
     }
 
+    // 요청한 필드의 한국어 값만 바꾼 사본을 만든다. 배열·설명 객체의 모양과 일본어 답안은 유지한다.
     private fun withKoreanField(content: JsonObject, field: String, value: String): JsonObject {
         val replacement = when (field) {
             "providedFacts", "requiredIntents", "responseConstraints", "requirements" -> buildJsonArray { add(value) }
@@ -376,10 +419,13 @@ class CuratedWritingGenerationPolicyTest {
                 ("explanation" to JsonPrimitive(value)))
             else -> JsonPrimitive(value)
         }
+
+        // 원래 후보는 다음 필드의 독립 실험에도 사용하므로 복사본에서만 값을 교체한다.
         return JsonObject(content + (field to replacement))
     }
 
     companion object {
+        /** 작성 유형을 입력받아 같은 도서관 주제의 합성 콘텐츠를 만든다. GUIDED만 안내 사실·의도·제약을 반환한다. */
         internal fun content(type: WritingType): JsonObject = buildJsonObject {
             put("prompt", when (type) {
                 WritingType.TRANSLATION -> "지역의 역사를 조사하려고 도서관에서 향토 자료를 읽을 계획입니다."
@@ -391,11 +437,15 @@ class CuratedWritingGenerationPolicyTest {
             listOf("providedFacts", "requiredIntents", "responseConstraints").forEach { key ->
                 put(key, buildJsonArray { if (type == WritingType.GUIDED) add("도서관 자료의 이용 방법과 이유를 밝히세요.") })
             }
+
+            // 유형별 안내를 만든 뒤 모든 유형에 공통 공개 조건과 예문을 연결해 정책의 차이를 비교할 수 있게 한다.
             put("requirements", buildJsonArray { add("이용할 자료와 방법을 밝히세요."); add("이용 이유를 설명하세요.") })
             put("referenceAnswers", buildJsonArray {
                 add("地域の歴史を調べたいので、図書館で郷土資料を読みます。")
                 add("小説の表現を学ぶため、図書館で短編集を借ります。")
             })
+
+            // 대안·오류·경계 사례는 같은 조건과 비교할 수 있도록 별도 설명과 함께 제공한다.
             put("validAlternative", buildJsonObject { put("answer", "旅行の準備のため、図書館で地図を調べます。"); put("explanation", "다른 목적과 자료도 조건을 충족합니다.") })
             put("clearError", buildJsonObject { put("answer", "図書館に資料がありますが、何をするか決めていません。"); put("explanation", "자료와 이용 방법이 없습니다.") })
             put("boundaryAnswer", buildJsonObject { put("answer", "調べたいことがあるので、図書館へ行きます。"); put("explanation", "자료와 구체적 방법이 불분명합니다.") })

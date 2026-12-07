@@ -23,6 +23,7 @@ internal class LevelGenerationExecution(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val logger = LoggerFactory.getLogger(javaClass)
 
+    /** 슬롯에 맞는 문항을 정해진 생성·검증 예산 안에서 만들고, 필요한 경우 예약 음성을 함께 게시한다. 잘못된 요청이나 후보 소진은 LevelTestException으로 알린다. */
     suspend fun generate(rawRequest: JsonObject, upload: LevelAudioUpload?, deadline: Instant): LevelQuestionData {
         // HTTP DTO 대신 같은 Pydantic 계약으로 문맥을 정규화하여 기본값·필드 순서와 프롬프트를 보존한다.
         val request = try {
@@ -30,8 +31,12 @@ internal class LevelGenerationExecution(
         } catch (_: LevelSchemaFailure) {
             throw LevelTestException("LEVEL_TEST_GENERATION_REQUEST_INVALID", 422, "Level Test 생성 요청 계약이 유효하지 않습니다.")
         }
+
+        // 스키마 통과 뒤 슬롯의 예상 영역과 유형을 확인한다. 잘못된 슬롯으로 모델 호출 비용을 쓰지 않는다.
         val slot = LevelTestRules.slot(request.getValue("questionNumber").jsonPrimitive.int)
-        if (request["domain"] != JsonPrimitive(slot.domain.name) || request["itemType"] != JsonPrimitive(
+        if (
+            request["domain"] != JsonPrimitive(slot.domain.name) ||
+            request["itemType"] != JsonPrimitive(
                 slot.itemType.name,
             )
         )
@@ -60,6 +65,8 @@ internal class LevelGenerationExecution(
                 if (stage.value == null) totals.increment("designFallbacks")
                 stage.value
             } else null
+
+            // 설계 결과가 있으면 같은 시도의 생성 스키마와 프롬프트에 반영한다. 생성 호출은 전체 기한도 함께 지킨다.
             val started = clock.millis()
             totals.increment("generationCalls")
             val result = try {
@@ -90,6 +97,8 @@ internal class LevelGenerationExecution(
                     failure.code, LevelModelFailurePolicy.status(failure), "Level Test 문제 생성 Provider 호출에 실패했습니다.",
                 )
             }
+
+            // 형식 보정 뒤 후보별 스키마를 적용해야 이전 응답 형식을 허용하면서 오류 통계를 따로 집계할 수 있다.
             totals.add(result.inputTokens, result.outputTokens, elapsed(started))
             provider = result.provider
             modelName = result.model
@@ -116,6 +125,8 @@ internal class LevelGenerationExecution(
                     design = binding.first
                     reason = binding.second
                 }
+
+                // 서식과 설계 연결을 통과한 선택형 후보에만 의미 검증을 요청한다. 보정 후에도 동일한 검사 순서를 적용한다.
                 val selection = selection(candidate)
                 if (reason == null && selection != null) {
                     val verifyStarted = clock.millis()
@@ -164,6 +175,8 @@ internal class LevelGenerationExecution(
                         }
                     }
                 }
+
+                // 유도형 문항은 별도 과제 검증을 거친다. 실패 후보는 이력 다양성 검사 전에 제외한다.
                 if (reason == null && kind in LevelGenerationAssets.guided) {
                     val taskStarted = clock.millis()
                     val task = verifier.task(key, origin, learning, candidate, deadline)
@@ -213,6 +226,7 @@ internal class LevelGenerationExecution(
         )
     }
 
+    /** 채택한 후보를 질문 응답으로 변환한다. 예약이 있으면 먼저 참고 음성을 게시한 뒤 키·검증값·사용량을 응답 계약에 담는다. */
     private suspend fun response(
         request: JsonObject, candidate: JsonObject, scores: Map<String, Int>, metadata: JsonObject,
         fallback: Boolean, totals: GenerationTotals, provider: String?, model: String?, upload: LevelAudioUpload?,
@@ -220,6 +234,8 @@ internal class LevelGenerationExecution(
     ): LevelQuestionData {
         // 채택이 끝난 문항만 기존 TTS 1회로 합성하여 예약된 LL 저장소에 보관한다.
         val reference = upload?.let { referenceAudio(request, candidate, it, deadline) }
+
+        // 채택된 내용과 내부 정답을 명시한 필드만 복사한다. 모델이 추가한 임의 필드는 응답에 들어가지 않는다.
         val result = buildJsonObject {
             listOf("requestId", "sessionId", "questionNumber", "totalQuestions", "domain", "itemType").forEach {
                 put(
@@ -240,6 +256,8 @@ internal class LevelGenerationExecution(
                     ),
                 ),
             )
+
+            // 후보 데이터 뒤에 실제 검증·호출 사용량과 재사용 호환 버전을 붙인다.
             put("diversityMetadata", metadata)
             put("generationVersion", "level-test-generation"); put("promptVersion", "level-test-multiskill-prompt")
             put(
@@ -276,6 +294,7 @@ internal class LevelGenerationExecution(
         return json.decodeFromJsonElement<LevelQuestionData>(result)
     }
 
+    /** 음성이 필요한 후보에서 원문을 읽어 합성한다. 형식이 예약 계약과 맞을 때만 업로드하며 반환값에 바이트 검증값을 남긴다. */
     private suspend fun referenceAudio(
         request: JsonObject, candidate: JsonObject, upload: LevelAudioUpload, deadline: Instant,
     ): LevelReferenceAudio {
@@ -291,6 +310,8 @@ internal class LevelGenerationExecution(
             ?: throw LevelTestException(
                 "LEVEL_TEST_REFERENCE_AUDIO_SOURCE_MISSING", 502, "Level Test Reference Audio 원문이 없습니다.",
             )
+
+        // 유형별 원문이 확인된 뒤 요청 ID와 겹치는 전체 기한으로 합성한다.
         val result = speech.synthesize(
             SpeechSynthesisCommand(
                 text, "marin", request.getValue("learningLanguage").jsonPrimitive.content,
@@ -298,6 +319,8 @@ internal class LevelGenerationExecution(
                 request.getValue("requestId").jsonPrimitive.content,
             ),
         )
+
+        // 예약 MIME과 결과를 먼저 대조한다. 호환되지 않는 바이트는 저장소에 게시하지 않는다.
         if (result.contentType != upload.contentType)
             throw LevelTestException(
                 "LEVEL_TEST_REFERENCE_AUDIO_CONTENT_TYPE", 502,

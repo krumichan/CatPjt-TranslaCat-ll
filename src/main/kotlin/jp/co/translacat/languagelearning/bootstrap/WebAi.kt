@@ -17,6 +17,7 @@ import kotlinx.coroutines.*
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
+/** 내부 인증이 활성화된 환경에서 웹 AI 계획과 검증 작업을 조립한다. 저장된 작업을 복구해 요청을 다시 받지 않아도 만료 lease를 회수한다. */
 internal suspend fun Application.configureWebAi() {
     if (!loadInternalApiSettings().enabled) return
     val store = ExposedWebAiStore(dependencies.resolve<JdbcTransactionRunner>())
@@ -35,6 +36,8 @@ internal suspend fun Application.configureWebAi() {
     val service = WebAiPlanService(store, context, { input ->
         verification.verify(input)
     }, asynchronous = true)
+
+    // 문맥 조회와 검증 실행기를 먼저 조합해 API와 대기 작업 처리기가 같은 저장·오류 계약을 사용하게 한다.
     routing { webAiRoutes(service) }
 
     // HTTP 연결과 분리된 DB 대기열이다. 재기동 후에도 원문·완료 문항을 보존하며 만료 lease를 복구한다.

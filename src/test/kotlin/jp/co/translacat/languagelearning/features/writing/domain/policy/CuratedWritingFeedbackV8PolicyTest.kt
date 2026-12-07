@@ -10,6 +10,7 @@ class CuratedWritingFeedbackV8PolicyTest {
     private val free = context(WritingType.FREE)
     private val requirements = listOf("C1" to requirement)
 
+    /** 원문 단위 6,000개와 공급자 스키마의 필드 수·용량을 비교해 ID 검증을 스키마 열거에 맡기지 않는다는 계약을 지킨다. */
     @Test
     fun `긴 요구 서른 개의 source unit 수는 Provider schema enum 크기를 늘리지 않는다`() {
         // 준비: 원래 지원하는 checklist 개수 안에서 단위 6000개를 만든다.
@@ -39,6 +40,7 @@ class CuratedWritingFeedbackV8PolicyTest {
 
     private fun Int?.orZero() = this ?: 0
 
+    /** 공백·개행·구두점이 있는 요구를 나눈 후 단위 ID 순서와 재결합한 원문이 완전히 같은지 확인한다. */
     @Test
     fun `원문 단위는 공백과 문장부호를 보존하고 의미를 자동 분해하지 않는다`() {
         // 준비 / 실행
@@ -52,6 +54,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         assertEquals("설명한다.  ", units.last().text)
     }
 
+    /** 선택만 기입된 응답의 원문 범위와 누락 항목을 복원한다. 입력을 보존하고 허구 교정 없이 누락 안내를 생성해야 한다. */
     @Test
     fun `요구 범위로 원문을 서버 조립하고 부분 누락을 실제 인용과 구분한다`() {
         // 준비: 자료 선택은 존재하지만 개인 이유는 없으며 가상의 교정을 만들지 않는다.
@@ -73,6 +76,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         assertEquals("curated-writing-feedback-v8", saved.string("policyVersion"))
     }
 
+    /** 정렬·커버리지·요구 ID·중복을 바꾼 대조군을 차례로 넣어 범위의 소속과 연속성을 검사한다. */
     @Test
     fun `교차 요구 미지 ID 역전 중복 누락 순서와 추가 원문 필드는 거절한다`() {
         // 준비
@@ -94,6 +98,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         }
     }
 
+    /** 범위 표현이 바뀌어도 답안에 없는 인용, 누락 항목의 인용과 충돌 상태가 일치하지 않는 응답을 거절한다. */
     @Test
     fun `source-unit 전환도 허위 인용 불일치 관계와 누락 인용을 허용하지 않는다`() {
         // 준비
@@ -107,14 +112,23 @@ class CuratedWritingFeedbackV8PolicyTest {
         }
     }
 
+    /** 명시 조건의 권한 ID와 사실 ID를 대조하고 연결된 부정 범위만 바뀌도록 검증한다. */
     @Test
     fun `GUIDED 명시 조건 권한은 제공 사실과 구분하고 실제 충돌만 최소 교정한다`() {
         // 준비
         val ctx = context(WritingType.GUIDED, intents = listOf("배식 방식만으로 감소를 설명할 수 없다고 밝힌다."))
         val text = "配食方法だけで説明できます。別の事実は正しいです。"
         val req = listOf("C1" to "배식 방식만으로 설명할 수 없다고 밝힌다")
-        val raw = output(listOf(part(1, 6, "CONFLICT", quote = "説明できます。", conditions = listOf("P1"))),
-            relation = "CONFLICT", correction = correction("TASK_CONDITION_CONFLICT", "説明できます。", "説明できません。", authority = "P1"))
+        val raw = output(
+            listOf(part(1, 6, "CONFLICT", quote = "説明できます。", conditions = listOf("P1"))),
+            relation = "CONFLICT",
+            correction = correction(
+                "TASK_CONDITION_CONFLICT",
+                "説明できます。",
+                "説明できません。",
+                authority = "P1"
+            )
+        )
 
         // 실행
         val saved = CuratedWritingFeedbackPolicy.validate(raw, ctx, req, CuratedWritingFeedbackPolicy.segments(text))
@@ -130,6 +144,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         assertEquals(emptyList(), CuratedWritingFeedbackPolicy.taskFacts(ctx))
     }
 
+    /** 자유 쓰기와 유도 쓰기의 개인 선택 누락은 내용을 대신 쓰지 못하게 하며 실제 선택이 든 답안은 교정 없이 인정한다. */
     @Test
     fun `FREE 지시에도 P 권한은 없고 GUIDED 개인 선택 누락은 교정 권한이 아니다`() {
         // 준비: 같은 선택 지시라도 P는 제공된 선호값이 아니다.
@@ -146,6 +161,8 @@ class CuratedWritingFeedbackV8PolicyTest {
                 CuratedWritingFeedbackPolicy.validate(absent, ctx, requirements, CuratedWritingFeedbackPolicy.segments(answer))
             }
         }
+
+        // 같은 GUIDED 조건에서 학습자가 실제로 선택한 경우를 두어 앞의 누락 거절과 대조한다.
         val validText = "本を選びます。内容を確かめられるからです。"
         val validParts = listOf(
             part(1, 2, quote = "本を選びます。", conditions = listOf("P1")),
@@ -159,6 +176,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         assertTrue(CuratedWritingFeedbackPolicy.instructions.contains("prescribes no value"))
     }
 
+    /** 조건 ID·유형·근거 범위의 잘못된 조합과, 실제 근거에 연결되지 않은 유효한 ID를 각각 거절한다. */
     @Test
     fun `조건 교정은 연결된 충돌 span 안에서만 허용하고 권한 혼용을 거절한다`() {
         // 준비
@@ -184,6 +202,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         }
     }
 
+    /** 동일 수량의 표기 변경을 필수 교정으로 요청하면 거절하고 실제 활용 오류는 원문 범위 안에서 고친다. */
     @Test
     fun `v8에서도 유용한 선택 제안과 실제 형태 교정은 유지하고 숫자 표기만 필수 교정하지 않는다`() {
         // 준비
@@ -202,6 +221,7 @@ class CuratedWritingFeedbackV8PolicyTest {
         assertEquals("増えていました。", saved.getValue("necessaryCorrections").jsonArray.single().jsonObject.string("replacement"))
     }
 
+    /** 보존된 v7 실패를 재현한 뒤 변환된 범위만 v8로 검사한다. 원본, 증거, 상태와 교정 패치가 바뀌지 않았는지 비교한다. */
     @Test
     fun `기존 실패 raw는 보존하고 새 범위 표현만으로 유용한 일곱 회귀 응답을 전달한다`() {
         // 준비: 의미 합격의 새 증거가 아닌 노출된 원본의 명시적 계약 변환 replay다.
@@ -249,6 +269,10 @@ class CuratedWritingFeedbackV8PolicyTest {
         }
     }
 
+    /**
+     * 검수 fixture의 원문 인용을 같은 요구의 단위 ID 범위로 옮긴다.
+     * 요구 ID나 경계를 현재 원문에서 찾지 못하면 변환을 중단한다. 원본 JSON은 유지한다.
+     */
     private fun convertExposedReplay(caseId: String, raw: JsonObject, req: List<Pair<String, String>>): JsonObject {
         // 명시적 QA 표현 변환이다. 모델 출력의 사후 성공 변환으로 사용하지 않는다.
         val conditionMapping = when (caseId) {
@@ -257,6 +281,8 @@ class CuratedWritingFeedbackV8PolicyTest {
             "reg-gen-g-g1" -> mapOf("C2" to listOf("P1", "P2"), "C3" to listOf("P3"), "C4" to listOf("P4"))
             else -> emptyMap()
         }
+
+        // 먼저 기존 요구의 실제 글자를 단위로 만들어 fixture의 시작 위치를 그 안에서 찾는다.
         val rows = raw.getValue("observations").jsonArray.map { value ->
             val o = value.jsonObject
             val id = o.string("requirementId")
@@ -279,10 +305,15 @@ class CuratedWritingFeedbackV8PolicyTest {
                 var cursor = 0
                 oldParts.map { p ->
                     val text = p.jsonObject.string("requirementQuote").trim()
-                    val first = units.indexOfFirst { it.text.trim().startsWith(text.substringBefore(' ')) && units.indexOf(it) >= cursor }
+                    val first = units.indexOfFirst {
+                        it.text.trim().startsWith(text.substringBefore(' '))
+                            && units.indexOf(it) >= cursor
+                    }
                     require(first >= 0); cursor = first + 1; first
                 }
             } else listOf(0) + breaks.map { start -> units.indexOfFirst { it.text.trim() == start }.also { require(it > 0) } }
+
+            // 기존 구간의 개수가 검증된 뒤 시작점과 다음 시작점 사이의 범위를 새 ID에 연결한다.
             require(starts.size == oldParts.size)
             JsonObject(o + ("requirementParts" to JsonArray(oldParts.mapIndexed { i, p ->
                 JsonObject(p.jsonObject - "requirementQuote" + mapOf(
@@ -292,6 +323,8 @@ class CuratedWritingFeedbackV8PolicyTest {
                 ))
             })))
         }
+
+        // 관찰 범위를 복원한 뒤 해당 fixture의 교정 권한만 옮기고 나머지 교정 내용은 보존한다.
         val corrections = raw.getValue("necessaryCorrections").jsonArray.map { value ->
             val c = value.jsonObject
             if (caseId == "reg-f03-original-b51-negation-error-with-valid-spelling") JsonObject(c + mapOf(

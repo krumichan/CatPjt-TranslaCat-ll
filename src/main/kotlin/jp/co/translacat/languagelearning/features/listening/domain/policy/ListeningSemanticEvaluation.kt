@@ -9,6 +9,9 @@ internal object ListeningSemanticEvaluation {
     private val aliases =
         mapOf("NONE" to "INFO", "MINOR" to "LOW", "MODERATE" to "MEDIUM", "MAJOR" to "HIGH", "CRITICAL" to "HIGH")
 
+    /** 해석 또는 요약의 모델 응답을 검증해 서버의 가중치로 결과를 만든다.
+     * 답을 공개한 시도는 평가에서 제외한다. 서버가 보낸 의미 단위나 응답 형식과 어긋나면 규약 오류를 던진다.
+     */
     fun parse(
         task: ListeningTaskType, raw: JsonElement, meaningUnits: List<String>, context: ListeningEvaluationContext,
     ): ListeningTaskResult {
@@ -22,6 +25,8 @@ internal object ListeningSemanticEvaluation {
             canonical,
             ListeningAssets.schema(if (task == ListeningTaskType.INTERPRETATION) "interpretation" else "summary"),
         ).jsonObject
+
+        // 스키마 검사 뒤 서버의 과제별 항목과 요청에서 보낸 의미 단위를 다시 대조한다.
         val weights = ListeningScoring.weights.getValue(task)
         val rawMetrics = value.getValue("metrics").jsonArray.map { it.jsonObject }
         val types = rawMetrics.map { it.getValue("type").jsonPrimitive.content }
@@ -53,6 +58,8 @@ internal object ListeningSemanticEvaluation {
                 metric.getValue("confidence").jsonPrimitive.double, evidence,
             )
         }
+
+        // 요약은 전체와 개별 항목 중 가장 낮은 신뢰도를 사용하므로 항목 검증을 마친 뒤 결정한다.
         val confidence = value.getValue("evaluationConfidence").jsonPrimitive.double.let {
             if (task == ListeningTaskType.SUMMARY) minOf(it, metrics.minOf { metric -> metric.confidence }) else it
         }
@@ -78,6 +85,9 @@ internal object ListeningSemanticEvaluation {
         )
     }
 
+    /** 이전 해석 모델의 알려진 점수 범위와 심각도 별칭만 현재 스키마에 맞춘다.
+     * 변환할 수 없는 값은 남겨 이후 스키마 검증에서 오류를 확인할 수 있게 한다.
+     */
     private fun canonicalize(raw: JsonObject): JsonObject {
         fun confidence(value: JsonElement?): JsonElement? {
             val numeric = (value as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull ?: return value
@@ -87,6 +97,8 @@ internal object ListeningSemanticEvaluation {
         val result = raw.toMutableMap()
         confidence(result["evaluationConfidence"])?.let { result["evaluationConfidence"] = it }
         val metrics = raw["metrics"] as? JsonArray ?: return JsonObject(result)
+
+        // 개별 점수만 보고 100을 곱하면 혼합 척도를 바꿀 수 있어 응답 전체가 0~1일 때만 변환한다.
         val normalizedScale = metrics.isNotEmpty() && metrics.all { element ->
             val score =
                 ((element as? JsonObject)?.get("score") as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
@@ -115,6 +127,9 @@ internal object ListeningSemanticEvaluation {
         return JsonObject(result)
     }
 
+    /** 해석·요약 요청을 근거 데이터와 피드백 언어를 고정한 모델 입력으로 만든다.
+     * 호출자는 요청의 언어 필드를 채우고 최종 점수와 프로필 신호는 서버에서 계산한다.
+     */
     fun prompt(task: ListeningTaskType, request: JsonObject): String {
         val origin = request.getValue("originLanguage").jsonPrimitive.content
         if (task == ListeningTaskType.SUMMARY) {

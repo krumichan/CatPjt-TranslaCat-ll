@@ -21,6 +21,7 @@ import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTran
 import kotlinx.coroutines.*
 
 /** 명시적으로 켠 환경에서만 Writing 복구 작업자와 모델 실행 경계를 시작한다. */
+/** 쓰기 기능을 활성화한 환경의 모델 실행과 생성·평가 상태, 내부 라우트 및 재시작 복구를 조립한다. */
 internal suspend fun Application.configureWriting() {
     fun value(key: String): String? = environment.config.propertyOrNull(key)?.getString()
     if (value("writing.enabled")?.toBooleanStrictOrNull() != true) return
@@ -55,6 +56,8 @@ internal suspend fun Application.configureWriting() {
         else autoPractice.assignedOn(owner, origin, learning, AutoPracticeArea.valueOf("WRITING_${type.name}"), date)
     }
     val reports = WritingReportService(ExposedWritingReportQueries(dependencies.resolve<JdbcTransactionRunner>()))
+
+    // 활성 쓰기 작업의 생성과 평가를 먼저 별도 실행기로 준비한 뒤 요청 경로에 연결한다.
     routing {
         writingReportRoutes(reports, settings::learningDate)
         writingPreparedRoutes(

@@ -9,6 +9,7 @@ import java.time.LocalDateTime
 import kotlin.test.*
 
 class SpeakingCoachingReadPolicyTest {
+    /** 저장 코칭의 인용과 현재 전사·도움말이 일치할 때 기존 항목을 그대로 반환하고 별도의 점수를 붙이지 않는지 검사한다. */
     @Test
     fun `현재 근거와 일치하는 저장 코칭과 도움말 사용 표시는 그대로 읽는다`() {
         // 준비
@@ -25,6 +26,7 @@ class SpeakingCoachingReadPolicyTest {
         assertFalse("overallScore" in result)
     }
 
+    /** 삭제, 평가 제외, 재녹음, 전사·신뢰도·도움말 변경으로 근거가 변하면 그 인용을 표시에서 제외하고 원본 코칭 기록을 보존하는지 검사한다. */
     @Test
     fun `삭제 제외 revision 전사 도움말 변경은 해당 인용을 숨기되 다른 근거는 보존한다`() {
         // 준비
@@ -50,10 +52,13 @@ class SpeakingCoachingReadPolicyTest {
             }, "case $index")
             assertEquals("GROUNDED", result.getValue("contentStatus").jsonPrimitive.content)
         }
+
+        // 조회에서 숨긴 항목이 저장 코칭에서도 제거된 것은 아닌지 원본을 대조한다.
         assertEquals(2, fixture.result.response.getValue("items").jsonArray.size)
         assertEquals("UNAVAILABLE", fixture.read(emptyList()).getValue("evidenceAvailability").jsonPrimitive.content)
     }
 
+    /** 결과나 요청이 다른 세션에 속하거나 정책·지문이 일치하지 않으면 근거가 없는 응답과 빈 항목을 반환하는지 검사한다. */
     @Test
     fun `다른 세션 알 수 없는 정책과 잘못된 저장 hash는 정상 근거로 내보내지 않는다`() {
         // 준비
@@ -79,6 +84,7 @@ class SpeakingCoachingReadPolicyTest {
         }
     }
 
+    /** 이전 질문의 내용이 바뀌면 그 질문에 대한 응답 인용은 숨기되 현재 근거가 유효한 첫 발화의 인용은 보존하는지 검사한다. */
     @Test
     fun `답하지 않은 질문이나 바뀐 이전 질문을 원래 응답 문맥처럼 표시하지 않는다`() {
         // 준비
@@ -96,6 +102,7 @@ class SpeakingCoachingReadPolicyTest {
             .getValue("evidence").jsonObject.getValue("turnId").jsonPrimitive.content)
     }
 
+    /** 인용하지 않은 발화가 바뀌거나 빈 코칭의 원문이 없어지면 전체 요약의 근거 상태를 제한하는지 검사한다. */
     @Test
     fun `인용되지 않은 turn이나 빈 코칭에서도 전체 원본이 달라지면 요약 근거를 제한한다`() {
         // 준비: 첫 turn만 인용한 코칭과 인용이 없는 기존 결과를 각각 구성한다.
@@ -111,6 +118,7 @@ class SpeakingCoachingReadPolicyTest {
         ))
 
         // 실행
+        // 개별 인용의 표시와 전체 요약의 근거를 분리해 비교한다.
         val unquotedChange = SpeakingCoachingReadPolicy.project(fixture.session, one, fixture.job, changed)
         val originalEmpty = SpeakingCoachingReadPolicy.project(fixture.session, empty, fixture.job, fixture.turns)
         val changedEmpty = SpeakingCoachingReadPolicy.project(fixture.session, empty, fixture.job, emptyList())
@@ -122,6 +130,7 @@ class SpeakingCoachingReadPolicyTest {
         assertEquals("UNAVAILABLE", changedEmpty.getValue("evidenceAvailability").jsonPrimitive.content)
     }
 
+    /** 제출 시점과 조회 시점에 모두 평가 제외라면 원문 지문이 맞아도 빈 코칭의 요약 근거로 허용하지 않는지 검사한다. */
     @Test
     fun `제출 당시 이미 제외된 원본도 빈 코칭의 요약 근거로 다시 노출하지 않는다`() {
         // 준비: 현재 원본과 저장 요청 모두 같은 제외 상태이며 코칭 인용은 없는 경우다.

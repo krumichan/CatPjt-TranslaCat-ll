@@ -65,6 +65,7 @@ class CuratedWritingHttpDatabaseIntegrationTest {
         override suspend fun listeningPolicy(): ListeningPolicy = error("not used")
     }
 
+    /** 동일 소유자·날짜·유형에 큐레이션 세트를 만든 뒤 기존 HTTP 생성의 저장 충돌을 확인한다. 모델 요청 전에 409와 전용 오류로 돌아와야 한다. */
     @Test
     fun `큐레이션 세트가 있으면 기존 생성 HTTP도 정책 충돌을 반환한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -123,6 +124,7 @@ class CuratedWritingHttpDatabaseIntegrationTest {
         }
     }
 
+    /** 공개 경로는 기본 차단하고, 인증된 QA 경로는 세 과제 유형의 생성·제출·조회에서 소유권과 참조 공개 범위를 지키는지 확인한다. */
     @Test
     fun `미승인 기본 경로는 차단되고 QA 세 유형은 인증 제출 조회 기록을 지킨다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -146,6 +148,8 @@ class CuratedWritingHttpDatabaseIntegrationTest {
                     configureSerialization(); configureStatusPages(); configureInternalAuthentication(auth)
                     routing { curatedWritingRoutes(store, settings, qaOnly = false) }
                 }
+
+                // 같은 합성 후보가 있어도 기본 경로에서 아직 공개하지 않는다는 사실을 먼저 확인한다.
                 val denied = client.post("$root/sets") {
                     bearerAuth(token(701)); contentType(ContentType.Application.Json)
                     setBody("""{"writingType":"TRANSLATION"}""")
@@ -170,6 +174,8 @@ class CuratedWritingHttpDatabaseIntegrationTest {
                     bearerAuth(token(701)); contentType(ContentType.Application.Json)
                     setBody("""{"writingType":"FREE","rePractice":{}}""")
                 }.status)
+
+                // 시나리오를 같은 DB의 다른 소유자로 분리해 한 유형의 권한·저장 상태가 다른 유형을 통과시키지 않게 한다.
                 for ((index, type) in listOf("TRANSLATION", "GUIDED", "FREE").withIndex()) {
                     val owner = 701L + index
                     suspend fun open() = client.post("$root/sets") {

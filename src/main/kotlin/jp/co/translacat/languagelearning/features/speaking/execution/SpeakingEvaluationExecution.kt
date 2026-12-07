@@ -49,6 +49,7 @@ private class SpeakingResultModelExecution(
     private val version = if (kind == "evaluation") SpeakingPolicy.EVALUATION_VERSION
     else "speaking-session-coaching-schema-v1"
 
+    /** 점수 평가 또는 코칭 요청을 검증해 실행한다. 같은 정책과 원본의 성공 결과를 재사용해도 응답의 요청 ID는 현재 요청을 사용한다. */
     suspend fun execute(raw: JsonObject, deadlineUtc: Instant?): JsonObject {
         val request = SpeakingEvaluationContract.request(kind, raw)
         if (kind == "coaching" && request.string("resultPolicyVersion") != "free-session-coaching-v1")
@@ -66,6 +67,7 @@ private class SpeakingResultModelExecution(
         return JsonObject(response + ("requestId" to request.getValue("requestId")))
     }
 
+    /** 전사 근거를 확인한 뒤 모델을 실행해 평가 또는 코칭 결과를 반환한다. 근거가 부족하면 호출 없이 그 상태를 반환한다. */
     private suspend fun once(request: JsonObject, deadline: Instant): JsonObject {
         val eligibility = if (kind == "evaluation") eligibility(request) else null
         if (eligibility != null && !eligibility.eligibleBeforeAi)
@@ -111,6 +113,8 @@ private class SpeakingResultModelExecution(
             }
             result to payload
         }
+
+        // 검증 가능한 응답을 얻은 후에만 실제 모델 사용량을 붙여 사전검사 결과에는 호출이 기록되지 않게 한다.
         val usage = buildJsonObject {
             put("latencyMs", ((nanoTime() - started) / 1_000_000).coerceAtLeast(0))
             put("inputTokens", result.inputTokens); put("outputTokens", result.outputTokens)
@@ -132,6 +136,7 @@ private class SpeakingResultModelExecution(
         )
     }
 
+    /** 서버 가중치와 신뢰도 기준으로 점수형 응답을 만든다. 점수를 뒷받침할 수 없으면 점수와 프로필 신호를 비운다. */
     private fun evaluationResponse(
         request: JsonObject, eligibility: SpeakingEligibility,
         payload: JsonObject?, stageUsage: JsonObject?,
@@ -164,9 +169,12 @@ private class SpeakingResultModelExecution(
         }
     }
 
+    /** 검증된 코칭 항목을 저장 발화와 결합해 응답으로 만든다. 발화 버전·지문은 모델 결과 대신 원래 요청에서 가져온다. */
     private fun coachingResponse(request: JsonObject, payload: JsonObject, stageUsage: JsonObject?): JsonObject {
         val turns =
             request.objects("userTurns").filter(SpeakingEvaluationContract::usable).associateBy { it.string("turnId") }
+
+        // 사용 가능한 발화를 먼저 확정한 다음 각 발화가 답한 상대 질문을 연결한다.
         val references = SpeakingEvaluationContract.references(request)
         return buildJsonObject {
             put("requestId", request.getValue("requestId")); put("sessionId", request.getValue("sessionId"))

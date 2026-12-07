@@ -27,6 +27,7 @@ internal class ExposedPracticeUnitOfWork(
         }
     }
 
+    /** 열린 Exposed 트랜잭션에 연습·성장·설정 저장소를 묶는다. 호출 블록이 종료된 후나 다른 스레드·트랜잭션에서의 접근을 거절한다. */
     private fun <T> scoped(block: PracticeTransaction.() -> T): T {
         val owner = Thread.currentThread()
         val transaction = TransactionManager.current()
@@ -36,6 +37,8 @@ internal class ExposedPracticeUnitOfWork(
                 "Practice Repository는 소유 트랜잭션 안에서만 사용할 수 있습니다."
             }
         }
+
+        // 실행 범위를 확인하는 같은 검사를 설정·연습·성장 저장소에 전달해 일관된 스냅샷을 사용한다.
         val settingsRepository = ExposedUserSettingsRepository(guard)
         val scope = object : PracticeTransaction {
             override val records = ExposedPracticeRepository(guard, settings = settingsRepository)
@@ -43,6 +46,8 @@ internal class ExposedPracticeUnitOfWork(
             override val nowUtc =
                 LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
         }
+
+        // 성공 여부와 관계없이 작업 블록 종료 직후 저장소의 유효 범위를 닫는다.
         return try {
             block(scope)
         } finally {

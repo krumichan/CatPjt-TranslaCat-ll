@@ -24,6 +24,7 @@ class LevelGenerationVerificationExecutionTest {
     ).jsonArray
     private val now = Instant.parse("2026-09-26T04:00:00Z")
 
+    /** 모의 네트워크 없이 동일한 검증 규칙의 선택 횟수·거절·보정 가능성·선택지 점수·프롬프트를 Python 사례와 대조한다. */
     @Test
     fun `Python 독립 선택지 판정과 두 검증 프롬프트를 보존한다`() {
         // 준비
@@ -64,6 +65,7 @@ class LevelGenerationVerificationExecutionTest {
         }
     }
 
+    /** 검증 판정 두 개를 순서대로 응답해 호출 수, 모델 기한·예산과 LL의 최종 선택지 점수 계산을 확인한다. */
     @Test
     fun `BEST ANSWER는 두 번 독립 검증하고 숫자 점수는 LL이 계산한다`() = runBlocking {
         // 준비
@@ -78,7 +80,7 @@ class LevelGenerationVerificationExecutionTest {
             Clock.fixed(now, ZoneOffset.UTC),
         )
 
-        // 실행
+        // 서로 다른 판정 응답을 같은 후보에 연결한다. 호출 기록과 최종 합산 결과를 함께 확인한다.
         val result =
             execution.choice("synthetic", "ko", "en", fixture.getValue("candidate").jsonObject, now.plusSeconds(180))
 
@@ -95,6 +97,7 @@ class LevelGenerationVerificationExecutionTest {
         )
     }
 
+    /** 필수 필드가 빠진 검증 응답이 새 후보를 요청할 업무상 거절이 아니라 계약 오류로 호출자에게 전파되는지 확인한다. */
     @Test
     fun `잘못된 검증 Schema는 후보 거부로 변환하지 않는다`() = runBlocking {
         // 준비

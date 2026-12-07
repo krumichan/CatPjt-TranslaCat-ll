@@ -9,6 +9,7 @@ import kotlin.test.*
 class WebAiOverviewProjectionTest {
     private val date = LocalDate.parse("2026-10-15")
 
+    /** 같은 날짜의 내부 쓰기 평가와 Web AI 검증 결과로 분야별 추세를 계산한다. 통합 결과는 기존 시점 가중치로 합치고 Web AI 전용 조회는 자기 출처만 남겨야 한다. */
     @Test
     fun `동일 분야의 내부 검증 점수는 출처 비율 없이 기존 최근성 가중치로 합친다`() {
         // 준비: 원래 Writing 80점과 Web AI 내부 검증 20점을 같은 날짜에 둔다.
@@ -37,6 +38,7 @@ class WebAiOverviewProjectionTest {
         assertEquals(1, externalOnly.getValue("sampleCount").jsonPrimitive.int)
     }
 
+    /** 외부 점수가 있는 코칭과 내부 검증 결과로 능력 근거와 이력을 따로 조회한다. 코칭은 점수에서 제외하지만 출처·사용자 학습일과 완료 기록은 유지해야 한다. */
     @Test
     fun `코칭과 외부 점수는 능력 점수에서 제외하고 원래 이력 출처와 날짜를 보존한다`() {
         // 준비: 사용자 시간대의 학습일은 UTC 저장일과 다를 수 있다.
@@ -65,6 +67,7 @@ class WebAiOverviewProjectionTest {
         assertTrue(WebAiOverviewProjection.includesDomain(coaching, "SPEAKING"))
     }
 
+    /** 내부 읽기와 검증된 Web AI 읽기를 같은 날짜의 CONTENT 추세에 넣는다. 현재 기간에서 두 증거를 합치고 다른 날짜에는 포함하지 않는지 확인한다. */
     @Test
     fun `읽기 검증 지표도 현재 기간과 기존 CONTENT 지표에 함께 반영한다`() {
         // 준비
@@ -89,6 +92,8 @@ class WebAiOverviewProjectionTest {
 
         // 실행
         val trend = SourceTrendProjection.project(facts, "READING", date, date)
+
+        // 자료는 그대로 두고 조회일만 옮겨 날짜 밖의 점수가 섞이는지 비교한다.
         val nextDay = SourceTrendProjection.project(facts, "WEB_AI", date.plusDays(1), date.plusDays(1))
 
         // 검증

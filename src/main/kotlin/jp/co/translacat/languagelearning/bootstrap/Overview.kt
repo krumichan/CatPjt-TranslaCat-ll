@@ -31,6 +31,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.encodeToJsonElement
 
+/** 학습 개요가 활성화된 경우 각 기능의 읽기 데이터를 공통 조회 서비스로 묶는다. 세션·레벨·말하기 결과를 제공할 기존 의존성이 등록돼 있어야 한다. */
 internal suspend fun Application.configureOverview() {
     if (environment.config.propertyOrNull("overview.enabled")?.getString()?.toBooleanStrictOrNull() != true) return
     check(loadInternalApiSettings().enabled)
@@ -65,6 +66,8 @@ internal suspend fun Application.configureOverview() {
                 "LANGUAGE_LEARNING_DAILY_SET_NOT_FOUND", "Daily Writing 학습 세트를 찾을 수 없습니다.",
             )
     }
+
+    // 각 조회 DTO 변환을 준비한 후 개요 API에 연결해 그리드와 이력이 동일한 조회 계약을 쓴다.
     routing { overviewRoutes(service) }
 }
 

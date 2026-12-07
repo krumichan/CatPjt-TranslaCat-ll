@@ -15,6 +15,7 @@ internal class PracticeReadService(
 ) {
     private val json = Json { encodeDefaults = true }
 
+    /** 사용자가 소유한 연습의 공개 모델을 조회한다. 답안 이력과 지문 완료 여부에 따라 정답·해설 및 어휘 공개 범위를 결정한다. */
     suspend fun get(userId: Long, setId: Long): JsonObject = work.read {
         // 사용자 소유 세트와 실제 답변을 함께 읽어 공개 가능한 지문 범위를 계산한다.
         val set = records.find(userId, setId) ?: throw PracticeFailure("LANGUAGE_LEARNING_DAILY_SET_NOT_FOUND", 400)
@@ -66,6 +67,7 @@ internal class PracticeReadService(
         }
     }
 
+    /** 사용자·날짜·학습 영역으로 연습 상태를 조회한다. 자동 생성 세트는 해당 날짜에 공개된 경우만 포함한다. */
     suspend fun statuses(userId: Long, date: LocalDate, domain: PracticeDomain): JsonArray = work.read {
         JsonArray(
             records.today(userId, date, domain)
@@ -74,6 +76,7 @@ internal class PracticeReadService(
                     val job = set.requestJson.autoPracticeReference()
                     job == null || publication == null || publication.visibleDate(userId, job, nowUtc.toInstant(ZoneOffset.UTC)) == date
                 }
+                // 공개 자격을 먼저 확인한 뒤 해당 세트의 첫 시도 수와 현재 생성된 문항 수를 읽는다.
                 .map { set ->
                     buildJsonObject {
                         put("mode", set.mode)
@@ -90,6 +93,7 @@ internal class PracticeReadService(
         )
     }
 
+    /** 전체 어휘의 단계별 개수를 집계한다. 실제 평가를 받은 표현만 평균 점수와 취약 표현 목록에 반영한다. */
     suspend fun mastery(userId: Long): JsonObject = work.read {
         // 미평가 표현은 단계 수에는 포함하되 기존 평균·취약 표현 계산에서는 제외한다.
         val values = records.masteries(userId)
@@ -123,8 +127,12 @@ internal class PracticeReadService(
         }
     }
 
+    /** 날짜 범위에서 추세 계산에 사용할 공식 연습 결과를 반환한다. 언어쌍을 지정하면 저장한 원문·학습 언어가 일치하는 세트만 포함한다. */
     suspend fun report(
-        userId: Long, from: LocalDate, to: LocalDate, languagePair: ConfiguredLanguagePair? = null,
+        userId: Long,
+        from: LocalDate,
+        to: LocalDate,
+        languagePair: ConfiguredLanguagePair? = null,
     ): JsonObject = work.read {
         // 기존 홈·이력·추세 계산이 필요한 저장 사실만 전달하며 문항·사용자 답변은 포함하지 않는다.
         buildJsonObject {
@@ -137,6 +145,8 @@ internal class PracticeReadService(
                         val origin = ConfiguredLanguagePair.knownLanguage((request?.get("originLanguage") as? JsonPrimitive)?.contentOrNull)
                         val learning = ConfiguredLanguagePair.knownLanguage((request?.get("learningLanguage") as? JsonPrimitive)?.contentOrNull)
                         if (languagePair != null && !languagePair.matches(origin, learning)) return@mapNotNull null
+
+                        // 언어쌍이 맞는 세트만 상세 집계를 읽는다. 이 모델에는 원문 문항과 사용자 답변을 포함하지 않는다.
                         buildJsonObject {
                             put("setId", LearningPublicId.encode(set.id))
                             put("learningDate", set.learningDate.toString())
@@ -169,6 +179,7 @@ internal class PracticeReadService(
         }
     }
 
+    /** 저장이 끝난 시도의 공개 채점 응답을 만든다. 이 시도의 정오, 첫 시도 여부와 공개 가능한 정답·근거를 함께 반환한다. */
     fun answer(result: PracticeAnswerResult): JsonObject = buildJsonObject {
         put("questionId", LearningPublicId.encode(result.questionId))
         put("attemptNo", result.attemptNo)
@@ -182,6 +193,7 @@ internal class PracticeReadService(
         put("explanationLearning", result.content.explanationLearning)
     }
 
+    // 한 문항의 공개 DTO를 구성한다. 답변 유무와 지문 완료 여부를 구분해 해설, 재시도, 어휘를 각각 제한한다.
     private fun question(
         question: PracticeQuestion, attempts: List<PracticeAttempt>, passageCompleted: Boolean,
     ): JsonObject {
@@ -224,6 +236,8 @@ internal class PracticeReadService(
                     },
                 ),
             )
+
+            // 답안 이력을 구성한 뒤 실제 시도가 있는 경우에만 정답과 해설을 내려 준다.
             put("correctAnswer", json.encodeToJsonElement(if (answered) content.correctAnswer else emptyList()))
             put("evidenceText", if (answered) content.evidenceText?.let(::JsonPrimitive) ?: JsonNull else JsonNull)
             put("explanationOrigin", if (answered) JsonPrimitive(content.explanationOrigin) else JsonNull)

@@ -4,7 +4,9 @@ import jp.co.translacat.languagelearning.features.speaking.domain.*
 import kotlinx.serialization.json.*
 import java.security.MessageDigest
 
-/** 제출 시점의 발화·revision·오디오 근거를 고정하고 수동 재시도에서는 다시 만들지 않는다. */
+/** 제출 순간에 평가할 발화와 녹음 버전·음성 근거를 고정해 요청을 만든다.
+ * 낭독 문항은 해당 문장의 근거만 사용하며 참조문이 없으면 거절한다. 수동 재시도는 저장 요청을 재사용한다.
+ */
 internal fun SpeakingTransaction.speakingEvaluationRequest(
     session: SpeakingSessionRecord, problemIndex: Int,
 ): JsonObject {
@@ -12,6 +14,8 @@ internal fun SpeakingTransaction.speakingEvaluationRequest(
     val snapshot = session.snapshot
     val problem = problemIndex > 0
     val turns = if (problem) all.filter { it.problemIndex == problemIndex && !it.excludedFromEvaluation } else all
+
+    // 대상 발화를 먼저 확정한 뒤 지문을 계산해 요청 키가 같은 제출 근거를 가리키게 한다.
     val users = JsonArray(turns.map { turn -> evaluationUser(turn) })
     val sourceHash = sha256(users.toString())
     val fingerprint = sha256(turns.joinToString("|") { "${it.id}:${it.recordingRevision}" }).take(16)
@@ -82,9 +86,12 @@ internal fun SpeakingTransaction.speakingEvaluationRequest(
     }
 }
 
+/** 한 발화의 전사·도움 사용·녹음 버전과 현재 찾을 수 있는 음성 참조를 평가 요청 값으로 기록한다. */
 private fun SpeakingTransaction.evaluationUser(turn: SpeakingTurnRecord): JsonObject {
     val content = turn.content
     val audio = records.audio(turn.sessionId, turn.id, "USER")
+
+    // 음성 존재 여부와 참조는 같은 조회 결과를 사용해 서로 모순되는 근거를 보내지 않는다.
     return buildJsonObject {
         put("turnId", turn.id.toString())
         put("turnIndex", turn.turnIndex)

@@ -42,6 +42,7 @@ class AccountDeletionServiceTest {
     private fun request() = AccountDeletionRequest(UUID.randomUUID().toString(), instant.toString())
     private fun audio() = AccountDeletionObject("SPEAKING", "${UUID.randomUUID()}.audio")
 
+    /** 삭제 대기 객체 한 개를 넣고 서비스에 사용자 삭제를 요청한다. 완료를 반환할 때 객체 삭제와 해당 사용자의 캐시 무효화가 관측돼야 한다. */
     @Test
     fun `실제 객체가 모두 삭제된 뒤에만 완료를 반환하고 메모리도 무효화한다`(): Unit = runBlocking {
         // 준비
@@ -60,6 +61,7 @@ class AccountDeletionServiceTest {
         assertEquals(listOf(71L), memory)
     }
 
+    /** 객체 삭제를 실패시킨 뒤 같은 작업 ID로 다시 호출한다. 첫 응답은 대기를 알리고 두 번째 응답에서 남은 작업을 완료해야 한다. */
     @Test
     fun `저장소 실패는 pending으로 남고 같은 operation 재호출에서 정리한다`(): Unit = runBlocking {
         // 준비
@@ -78,6 +80,7 @@ class AccountDeletionServiceTest {
         assertEquals(2, store.prepared)
     }
 
+    /** 진행 중인 객체 쓰기가 있는 사용자를 삭제한다. 쓰기 종료 전에는 물리 삭제를 호출하지 않고, 같은 요청에서 쓰기 종료 뒤 완료해야 한다. */
     @Test
     fun `freeze 이전 파일 쓰기가 진행 중이면 삭제를 앞질러 실행하지 않는다`(): Unit = runBlocking {
         // 준비
@@ -91,11 +94,14 @@ class AccountDeletionServiceTest {
 
         // 검증
         assertEquals(0, calls)
+
+        // 쓰기가 끝났다는 상태를 먼저 반영한 뒤 같은 삭제 요청을 다시 평가한다.
         store.active = 0
         assertEquals("COMPLETED", service.delete(71, request).status)
         assertEquals(1, calls)
     }
 
+    /** 잘못된 작업 ID와 요청 시각을 서비스에 직접 전달한다. 유효성 오류가 발생할 때 저장소 접수 카운터는 0으로 유지돼야 한다. */
     @Test
     fun `잘못된 식별자와 시각은 tombstone 접수 전 거부한다`(): Unit = runBlocking {
         // 준비
@@ -112,6 +118,7 @@ class AccountDeletionServiceTest {
         assertEquals(0, store.prepared)
     }
 
+    /** 사용자 음성 전송에서 취소를 재현한 뒤 공용 파일 쓰기를 실행한다. 사용자 쓰기의 미확정 기록만 남고 완료 카운터는 증가하지 않아야 한다. */
     @Test
     fun `전송 시작 뒤 취소는 미확정 intent로 남고 공용 파일은 사용자 intent가 없다`(): Unit = runBlocking {
         // 준비
@@ -137,6 +144,7 @@ class AccountDeletionServiceTest {
         }
     }
 
+    /** 삭제 대상과 다른 세션을 함께 캐시한다. 무효화 뒤에는 대상의 기존 결과와 늦은 공급자 결과를 거부하고 다른 세션은 재사용해야 한다. */
     @Test
     fun `세션 캐시 무효화는 다른 세션을 보존하고 늦은 결과 재삽입을 거부한다`(): Unit = runBlocking {
         // 준비
@@ -153,6 +161,7 @@ class AccountDeletionServiceTest {
         entered.await()
 
         // 실행
+        // 삭제된 세션을 먼저 무효화하고 대기 중인 공급자 결과를 풀어 캐시 재삽입 가능성을 검사한다.
         SpeakingExecutionCache.discardSessions(setOf(deleted))
         release.complete(Unit)
 
@@ -162,6 +171,7 @@ class AccountDeletionServiceTest {
         assertTrue(cache.execute("two", other) { error("must be cached") }.second)
     }
 
+    /** 로컬 무효화 통지 없이 소유자 조회만 비활성으로 바꾼다. 이전에 성공한 캐시 조회와 늦은 처리 결과를 모두 거부해야 한다. */
     @Test
     fun `다른 노드의 owner 삭제는 성공 캐시 반환과 Provider 늦은 완료를 모두 거부한다`(): Unit = runBlocking {
         // 준비: 로컬 discard 이벤트 없이 DB owner 검사만 false로 바뀐다.
@@ -179,6 +189,7 @@ class AccountDeletionServiceTest {
         entered.await()
 
         // 실행
+        // 공급자의 응답을 풀기 전에 원격 삭제를 반영해 최종 소유자 검사까지 통과하는지 확인한다.
         active = false
         release.complete(Unit)
 
@@ -187,6 +198,7 @@ class AccountDeletionServiceTest {
         assertFails { cache.execute("first", session) { error("must not call") } }
     }
 
+    /** 정상 토큰에서 주체·스코프·역할·수명 조건을 하나씩 바꿔 삭제 principal을 만드는 계약을 검증한다. */
     @Test
     fun `전용 scope와 subject 및 120초 이하 TTL만 삭제 principal이 된다`() {
         // 준비

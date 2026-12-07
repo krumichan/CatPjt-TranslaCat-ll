@@ -9,11 +9,14 @@ internal object SpeakingEvaluationPrompt {
     fun build(kind: String, request: JsonObject): String = SpeakingEvaluationContract.prefix(kind) +
         (if (kind == "coaching") coaching(request) else evaluation(request)).toString()
 
+    /** 점수 평가에 보내는 사본을 만든다. 상대 발화는 과제 문맥으로 연결하고, 잘못된 시간 표식은 모델 입력에서 제외한다. */
     private fun evaluation(request: JsonObject): JsonObject {
         val users = request.objects("userTurns")
         val bounds = SpeakingEvaluationContract.bounds(request)
         val references = SpeakingEvaluationContract.references(request)
         val last = users.maxOf { it.integer("turnIndex") }
+
+        // 학습자 발화의 기준 시점과 근거 범위를 구한 뒤, 원래 요청을 보존하는 모델 입력 사본을 만든다.
         val payload = request.toMutableMap()
 
         // 마지막 학습자 발화 이후의 AI 답변은 과제 참조에서 제외하며 직전 과제만 연결한다.
@@ -73,9 +76,12 @@ internal object SpeakingEvaluationPrompt {
         return JsonObject(payload)
     }
 
+    /** 평가할 수 있는 축과 근거가 부족한 축·발화를 모델용 제한 정보로 반환한다. */
     private fun capabilities(request: JsonObject): JsonObject {
         val unavailable = SpeakingEvaluationContract.unavailable(request)
         val users = request.objects("userTurns")
+
+        // 모드별 제한과 전사 사용 가능성을 먼저 정한 뒤 어떤 증거를 근거로 써야 하는지 전달한다.
         return buildJsonObject {
             put("policyVersion", SpeakingPolicy.EVIDENCE_VERSION); put("source", SpeakingPolicy.EVIDENCE_SOURCE)
             put("acousticEvidenceConsumed", false); put("verifiedTemporalFluencyEvidenceConsumed", false)
@@ -107,6 +113,7 @@ internal object SpeakingEvaluationPrompt {
         }
     }
 
+    /** 신뢰 가능한 발화와 대응 질문만 코칭 입력에 담고 정확 인용 제약에 사용할 발화 ID를 지정한다. */
     private fun coaching(request: JsonObject): JsonObject {
         val references = SpeakingEvaluationContract.references(request)
         val usable = request.objects("userTurns").filter(SpeakingEvaluationContract::usable)
@@ -131,6 +138,8 @@ internal object SpeakingEvaluationPrompt {
                     },
                 ),
             )
+
+            // 실제로 전달한 발화 목록에서 허용 ID를 만들어 모델이 다른 발화를 근거로 쓸 수 없게 한다.
             put(
                 "evidenceContract",
                 buildJsonObject {

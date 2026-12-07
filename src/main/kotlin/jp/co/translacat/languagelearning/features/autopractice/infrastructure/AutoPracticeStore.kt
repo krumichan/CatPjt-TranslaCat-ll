@@ -44,14 +44,16 @@ internal class JdbcAutoPracticeStore(
         if (clock.instant() < cutoff) records.keepManualRound(owner, job)
     }
 
-    /** ネイティブ ID 直指定でも予約の公開時刻を確認する。 */
+    /** 네이티브 ID로 접근할 수 있는 예약의 학습일을 반환한다. 소유자 불일치·미공개는 null이다. */
     override fun visibleDate(owner: Long, jobId: Long, now: Instant): LocalDate? {
         val records = AutoPracticeRecords()
         val job = records.job(owner, jobId) ?: return null
         if (!AutoPracticePolicy.isVisible(job, now)) return null
+
+        // 공개 정책을 통과한 예약만 날짜를 파싱하고, 레거시 데이터에 필요한 추가 제한을 적용한다.
         val date = LocalDate.parse(job.learningDate)
         if (job.availableAt == null && job.requestedDate == null) {
-            // V043 の既存予約は公開時刻を持たないため、設定の学習日で判定する。
+            // 공개 정보가 없는 V043 예약만 기존 학습자 시간대를 적용해 미래 학습일 접근을 막는다.
             val zone = records.learnerZone(owner) ?: return null
             if (date > now.atZone(zone).toLocalDate()) return null
         }
@@ -85,9 +87,18 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         now, row = ::savedPlan,
     )
 
-    override fun writePlan(user: Long, plan: AutoPracticePlan, activatedAt: LocalDateTime?, next: LocalDateTime?, update: Boolean) {
+    /** 사용자 잠금 안에서 플랜과 스케줄 필드를 한 문장으로 기록한다. update는 기존 소유 행을 갱신할지 새 행을 넣을지 정한다. */
+    override fun writePlan(
+        user: Long,
+        plan: AutoPracticePlan,
+        activatedAt: LocalDateTime?,
+        next: LocalDateTime?,
+        update: Boolean
+    ) {
         val slot = 1.takeIf { plan.enabled }
         val payload = json.encodeToString(plan)
+
+        // 같은 직렬화 결과를 사용하되 수정 쿼리는 저장된 언어쌍을 보존하는 열만 갱신한다.
         if (update) {
             execute(
                 """UPDATE language_learning_auto_practice_plan
@@ -132,13 +143,15 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         }
     }
 
-    /** 학습일·언어쌍·유형이 같으면 플랜 변경과 재조회에도 원래 작업을 유지한다. */
+    /** 사용자와 언어쌍의 학습일에 영역별 작업을 예약한다. 수동 요청은 원 요청일을 저장하며 중복 키는 기존 작업을 보존한다. */
     override fun reserve(
         user: Long, plan: AutoPracticePlan, date: LocalDate, now: LocalDateTime,
         manual: Boolean, rolloverAt: LocalDateTime?, availableAt: LocalDateTime?,
     ) {
         plan.areas.forEach { (area, quantity) ->
             if (quantity.total == 0L) return@forEach
+
+            // 수량이 있는 영역만 등록한다. 중복 시 기존 상태·재시도 횟수·공개일을 보존한다.
             execute(
                 """INSERT INTO language_learning_auto_practice_job
                     (user_id,plan_id,plan_revision,origin_language,learning_language,learning_date,area,quantity_json,
@@ -186,8 +199,9 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         )
     }
 
-    /** 古い計画の変更・無効化が未公開状態を残さないようにする。 */
+    /** 이월 가능 상태를 해제한다. before가 있으면 해당 날짜 이전의 수동 예약만, 없으면 사용자의 전체 이월 예약을 정리한다. */
     override fun keepManualRounds(user: Long, before: LocalDate?) {
+        // 날짜 조건 유무를 먼저 결정해 플랜 전환 시 과거 회차만 닫을 수 있게 한다.
         if (before == null) {
             execute(
                 "UPDATE language_learning_auto_practice_job SET rollover_at=NULL WHERE user_id=? AND rollover_at IS NOT NULL",
@@ -265,10 +279,11 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         user, origin, learning,
     ) { it.getObject(1, LocalDateTime::class.java) }.singleOrNull()
 
-    /** 생성일 대신 실제 제출 시각을 조회한다. 건너뛰기·임시 답안·세션 열기를 제외한다. */
+    /** 사용자·언어쌍의 [since, until) 실제 제출 시각을 영역별로 읽는다. 반환값은 집계용 원본 목록이며 전역 정렬하지 않는다. */
     override fun submissions(
         user: Long, origin: String, learning: String, since: LocalDateTime, until: LocalDateTime,
     ): List<LocalDateTime> {
+        // 각 영역은 제출 시각이 저장된 위치가 다르다. 해당 영역에서 완료 사건으로 인정하는 행만 뽑는다.
         val sqls = listOf(
             """SELECT a.submitted_at FROM language_learning_writing_answer a
                 JOIN language_learning_daily_item i ON i.id=a.daily_item_id
@@ -300,6 +315,8 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
                 WHERE n.user_id=? AND JSON_UNQUOTE(JSON_EXTRACT(s.state_json,'$.originLanguage'))=?
                 AND s.learning_language=? AND a.submitted_at>=? AND a.submitted_at<? AND a.attempt_status<>'SKIPPED'""",
         )
+
+        // 같은 조회 창과 언어쌍으로 각 쿼리를 실행해 호출자가 공통 기준으로 학습 기록을 집계할 수 있게 한다.
         return sqls.flatMap { statement ->
             query(statement, user, origin, learning, since, until) { it.getObject(1, LocalDateTime::class.java) }
         }
@@ -310,6 +327,7 @@ private class AutoPracticeRecords : AutoPracticeTransaction {
         row.getObject("activated_at", LocalDateTime::class.java),
     )
 
+    /** 현재 JDBC 행을 예약 상태와 실행기 시도 횟수로 변환한다. 실패·미연결·시도 한도 도달이 모두 맞으면 재예약 가능으로 표시한다. */
     private fun queuedJob(row: ResultSet): AutoPracticeQueuedJob = AutoPracticeQueuedJob(
         row.getLong("user_id"),
         AutoPracticeJob(

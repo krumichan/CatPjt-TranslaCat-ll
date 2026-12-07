@@ -12,6 +12,7 @@ import javax.net.ssl.SSLHandshakeException
 import kotlin.test.*
 
 class MigrationMainTest {
+    /** 겹쳐진 JDBC 예외를 진단 줄로 만들 때 타입·SQL 상태·고정 코드만 남고 자격 정보와 주소는 출력되지 않는지 확인한다. */
     @Test
     fun `migration diagnostics expose only fixed codes exception classes and JDBC metadata`() {
         // 준비
@@ -39,6 +40,7 @@ class MigrationMainTest {
         assertFalse(rendered.contains("jdbc:mysql"))
     }
 
+    /** 허용된 SQL 상태 형식에 맞지 않는 JDBC 값을 UNKNOWN으로 바꾸면서 정수 오류 코드와 고정 분류는 유지하는지 확인한다. */
     @Test
     fun `non standard SQL state is redacted`() {
         // 준비
@@ -53,6 +55,7 @@ class MigrationMainTest {
         assertTrue(lines.contains("LL_MIGRATION_CATEGORY: SCHEMA_OR_MIGRATION"))
     }
 
+    /** JDBC 연결 오류와 하위 소켓 끊김을 서로 다른 고정 코드로 기록하고 각 예외의 원문은 노출하지 않는지 확인한다. */
     @Test
     fun `communications failure reports socket reset without exposing messages`() {
         // 준비: JDBC 통신 오류 아래의 운영체제 원인은 고정 코드만 출력한다.
@@ -72,6 +75,7 @@ class MigrationMainTest {
         assertFalse(lines.joinToString().contains("secret.internal"))
     }
 
+    /** 소켓 진단이 알려진 문구와 유사한 원문을 그대로 저장하지 않고 UNKNOWN으로 처리하는지 검증한다. */
     @Test
     fun `socket diagnostics accept only complete allowlisted messages`() {
         // 준비: 유사한 메시지에 붙은 접속 대상과 비밀번호도 출력하지 않는다.
@@ -86,6 +90,7 @@ class MigrationMainTest {
         assertFalse(lines.joinToString().contains("secret.internal"))
     }
 
+    /** 여러 전송·권한 실패를 합성해 각각 허용 목록의 고정 원인으로 변환하는지 확인한다. */
     @Test
     fun `socket reason distinguishes transport and local permission failures`() {
         // 준비
@@ -106,6 +111,7 @@ class MigrationMainTest {
         }
     }
 
+    /** JDBC 상위 예외가 연결 오류여도 원인 체인의 TLS 예외가 최종 분류에 우선하는지 확인한다. */
     @Test
     fun `TLS failure takes precedence over enclosing JDBC communication failure`() {
         // 준비
@@ -121,6 +127,7 @@ class MigrationMainTest {
         assertFalse(lines.joinToString().contains("DO_NOT_LEAK"))
     }
 
+    /** 하위 소켓과 최상위 JDBC 타임아웃이 일반 연결 분류 대신 제한 시간 경과로 분류되는지 확인한다. */
     @Test
     fun `timeout exception types are separated from general connection failures`() {
         // 준비
@@ -137,6 +144,7 @@ class MigrationMainTest {
         }
     }
 
+    /** 원인이 없는 최상위 JDBC 인증 예외에서도 허용 SQL 상태와 오류 코드를 누락하지 않는지 확인한다. */
     @Test
     fun `root JDBC exception retains metadata and authorization classification`() {
         // 준비
@@ -152,11 +160,13 @@ class MigrationMainTest {
         assertFalse(lines.joinToString().contains("DO_NOT_LEAK"))
     }
 
+    /** 서로 원인을 참조하는 예외로 탐색 종료와 중복 없는 진단을 검증한다. */
     @Test
     fun `cause cycles are visited once`() {
         // 준비
         val failure = RuntimeException("DO_NOT_LEAK")
         val cause = IllegalStateException("DO_NOT_LEAK")
+        // 양방향 연결을 만든 뒤 진단기를 호출해야 원인 체인의 중복 방문을 재현할 수 있다.
         failure.initCause(cause)
         cause.initCause(failure)
 
@@ -174,10 +184,12 @@ class MigrationMainTest {
         )
     }
 
+    /** 루트에서 여덟 단계를 넘는 원인과 세부 원문은 진단에 들어가지 않는지 검증한다. */
     @Test
     fun `diagnostics inspect at most eight causes`() {
         // 준비
         var failure: Throwable = SocketException("Connection reset")
+        // 소켓 원인을 탐색 상한보다 깊게 감싼 뒤에만 단계 제한이 분류에도 적용되는지 확인할 수 있다.
         repeat(10) {
             failure = IllegalStateException("DO_NOT_LEAK", failure)
         }
@@ -191,6 +203,7 @@ class MigrationMainTest {
         assertFalse(lines.any { it.contains("SOCKET_REASON") || it.contains("DO_NOT_LEAK") })
     }
 
+    /** 인자가 없는 기존 진입점이 승인된 이행 계정으로 한 번 실행되고 기존 완료 표시를 출력하는지 확인한다. */
     @Test
     fun `empty command preserves approved migration behavior and completion marker`() {
         // 준비: 기존 명령은 이행 계정과 명시 승인을 그대로 사용한다.
@@ -217,6 +230,7 @@ class MigrationMainTest {
         assertFalse(output.joinToString().contains("DO_NOT_LEAK"))
     }
 
+    /** 명시 검증 인자가 운영 계정과 읽기 전용 모드를 사용하고 환경의 이행 값으로 바뀌지 않는지 관측한다. */
     @Test
     fun `explicit validation uses runtime settings without migration approval or mode environment override`() {
         // 준비: 환경의 migrate 값과 승인 true도 명시적 validate 명령을 DDL 경로로 바꿀 수 없다.
@@ -252,6 +266,7 @@ class MigrationMainTest {
         assertFalse(output.joinToString().contains("DO_NOT_LEAK"))
     }
 
+    /** 승인값이 정확히 맞기 전에는 접속 설정을 읽거나 연결 함수를 부르지 않는지 기록으로 확인한다. */
     @Test
     fun `migration without exact approval fails before connection settings are read`() {
         // 준비
@@ -274,6 +289,7 @@ class MigrationMainTest {
         }
     }
 
+    /** 지원하지 않는 인자가 있으면 환경 조회나 연결이 시작되기 전에 명령을 거절하는지 확인한다. */
     @Test
     fun `unknown duplicate or additional command arguments fail before any environment read or connection`() {
         // 준비: 명령·승인·환경변수의 혼합으로 알 수 없는 인자를 허용하지 않는다.
@@ -303,6 +319,7 @@ class MigrationMainTest {
         }
     }
 
+    /** 읽기 전용 명령도 자격 누락과 대상 카탈로그 불일치가 있으면 연결 전에 거절하는지 확인한다. */
     @Test
     fun `validation rejects missing credentials and other catalog before connection`() {
         // 준비: 읽기 전용 명령도 기존 대상·필수 접속 설정 검사를 우회하지 않는다.
@@ -325,6 +342,7 @@ class MigrationMainTest {
         }
     }
 
+    /** 검증 전용 보고에 적용된 변경이나 파싱할 수 없는 버전이 있으면 완료 표시가 나오지 않는지 검증한다. */
     @Test
     fun `validation never publishes success for an applied migration wrong mode or unsafe report`() {
         // 준비: 완료 marker는 실제 validate 모드·적용 0건·안전한 버전 메타데이터에만 허용한다.
@@ -332,6 +350,8 @@ class MigrationMainTest {
             "DB_JDBC_URL" to "jdbc:mysql://127.0.0.1:3306/translacat_ll?useSSL=false",
             "DB_USERNAME" to "synthetic_runtime", "DB_PASSWORD" to "DO_NOT_LEAK",
         )
+
+        // 연결까지 허용한 상태에서 보고 결과만 바꿔 완료 출력의 검증을 확인한다.
         val reports = listOf(
             DatabaseMigrationReport(MigrationMode.MIGRATE, "041", 0),
             DatabaseMigrationReport(MigrationMode.VALIDATE, "041", 1),
@@ -349,6 +369,7 @@ class MigrationMainTest {
         }
     }
 
+    /** 엄격 검증 중 실제 연결 함수가 던진 오류를 그대로 전달하고 성공 표시를 남기지 않는지 확인한다. */
     @Test
     fun `strict validation failure propagates without any success output`() {
         // 준비

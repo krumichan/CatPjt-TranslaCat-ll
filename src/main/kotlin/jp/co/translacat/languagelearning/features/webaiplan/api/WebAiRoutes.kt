@@ -22,6 +22,7 @@ import java.nio.charset.CodingErrorAction
 @Serializable private data class RunRequest(val executionKey: String)
 @Serializable private data class ConnectionResponse(val token: String, val planId: String, val plan: WebAiPlan)
 
+/** 내부 사용자에게 계획·결과 관리를 제공한다. 외부 연동은 별도 서비스 인증과 연동 키를 사용하며, 연동 키와 프롬프트 응답은 캐시하지 않는다. */
 internal fun Route.webAiRoutes(service: WebAiPlanService) {
     authenticate(INTERNAL_AUTH) {
         route("/internal/v1/language-learning/web-ai") {
@@ -53,6 +54,8 @@ internal fun Route.webAiRoutes(service: WebAiPlanService) {
             post("/results/{id}/retry") { call.respond(service.retry(call.user(), call.id())) }
         }
     }
+
+    // 사용자 관리 API를 조립한 뒤 외부 연동 진입점을 별도 인증 경계에 둔다. 연동 요청에는 사용자 principal 대신 연동 키를 전달한다.
     authenticate(WEB_AI_SERVICE_AUTH) {
         route("/internal/v1/language-learning/web-ai/external") {
             post("/prompt") {
@@ -74,6 +77,7 @@ private fun ApplicationCall.token(): String = request.headers["X-Web-Ai-Token"]
 
 private val webAiJson = Json { ignoreUnknownKeys = false; isLenient = false }
 
+/** JSON 요청을 한 번 읽어 형식 T로 변환한다. MIME과 2MiB 크기, UTF-8 및 엄격한 JSON 계약 위반은 WebAiException으로 전달한다. */
 private suspend inline fun <reified T> ApplicationCall.body(): T {
     if (!request.contentType().match(ContentType.Application.Json)) {
         throw WebAiException("WEB_AI_INVALID", "Content-Type: application/json으로 전송해 주세요.", 415)
@@ -90,6 +94,8 @@ private suspend inline fun <reified T> ApplicationCall.body(): T {
         }
         output.write(buffer, 0, count)
     }
+
+    // 바이트 제한을 모두 확인한 다음만 문자 디코딩과 타입 변환을 한다. 응답에는 사용자 원문이나 파서 내부 예외를 넣지 않는다.
     return try {
         val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(output.toByteArray())).toString()

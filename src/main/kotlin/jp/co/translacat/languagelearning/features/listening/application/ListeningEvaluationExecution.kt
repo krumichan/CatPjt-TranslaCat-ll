@@ -18,6 +18,9 @@ internal class ListeningEvaluationExecution(
     private val timeoutSeconds: Long = 60,
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(),
 ) {
+    /** 해석·요약 요청을 평가하고 응답을 동일한 학습 근거에 맞춰 파싱한다.
+     * 답을 이미 공개했으면 모델을 호출하지 않는다. 기술 오류와 응답 규약 오류는 과제별 재시도 후 전달한다.
+     */
     suspend fun evaluate(
         task: ListeningTaskType, request: JsonObject, context: ListeningEvaluationContext,
         deadline: Instant, automaticRetryLimit: Int = 2,
@@ -29,6 +32,8 @@ internal class ListeningEvaluationExecution(
             ListeningTaskType.SUMMARY -> "summary"
             else -> error("의미 평가 task가 아닙니다.")
         }
+
+        // 재시도에서도 같은 추적 ID와 근거를 사용하도록 모델 실행 전에 입력에서 고정한다.
         val trace = request.getValue("requestId").jsonPrimitive.content
         val units = (request["keyMeaningUnits"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
 
@@ -49,14 +54,16 @@ internal class ListeningEvaluationExecution(
                 }
                 return ListeningSemanticEvaluation.parse(task, result.output, units, context)
             } catch (failure: ModelExecutionFailure) {
-                if (!failure.retryable || attempt >= automaticRetryLimit || !Instant.now()
-                        .isBefore(deadline)
+                if (!failure.retryable ||
+                    attempt >= automaticRetryLimit ||
+                    !Instant.now().isBefore(deadline)
                 ) throw failure
                 attempt++
             } catch (failure: ListeningProtocolFailure) {
                 // 기존 Summary만 schema 오류를 재시도하며 Interpretation 프로토콜 오류는 즉시 실패한다.
-                if (task != ListeningTaskType.SUMMARY || attempt >= automaticRetryLimit || !Instant.now()
-                        .isBefore(deadline)
+                if (task != ListeningTaskType.SUMMARY ||
+                    attempt >= automaticRetryLimit ||
+                    !Instant.now().isBefore(deadline)
                 ) throw failure
                 attempt++
             }

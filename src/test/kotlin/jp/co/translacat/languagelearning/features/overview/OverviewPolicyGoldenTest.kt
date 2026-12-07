@@ -11,12 +11,15 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class OverviewPolicyGoldenTest {
+    /** Java 업무 정책에서 고정한 합성 입력으로 전체와 개별 출처의 추세 및 최근 근거를 각각 계산해 응답 전체를 대조한다. */
     @Test
     fun `Java 원본 35개 출처별 추세와 최근 근거를 동일하게 계산한다`() {
         // 준비: 기존 Java 실제 정책에서 추출한 합성 출력은 수정하지 않는다.
         val cases = Json.parseToJsonElement(
             checkNotNull(javaClass.getResource("/contracts/overview-policy-be-golden.json")).readText(),
         ).jsonArray
+
+        // 입력 한 묶음은 전체와 출처별 기대값을 공유한다. 동일한 사실을 구성하고 요청한 출처만 바꾼다.
         for (element in cases) {
             val row = element.jsonObject
             val facts = OverviewFacts(

@@ -28,6 +28,7 @@ import kotlin.test.*
 /** 일반 test에서 제외된다. 별도의 무작위 로컬 MySQL DB에서만 실행한다. */
 class LevelTestPersistenceIntegrationTest {
     /** 직접 선택의 모든 초기 점수와 0회 평가를 실제 DB에서 확인하고 새 연결로 복원한다. */
+    /** 격리 MySQL에서 세 레벨 선택을 독립 계정에 저장하고, 수동 초기화 이후 점수가 존재하더라도 실제 평가·학습 이력이 증가하지 않는지 확인한다. */
     @Test
     fun `B1 B2 B3 직접 선택은 모든 점수를 초기화하며 실측 활동을 만들지 않는다`() {
         LocalScratchMysql.use { db ->
@@ -97,6 +98,7 @@ class LevelTestPersistenceIntegrationTest {
     private val clock = Clock.fixed(Instant.parse("2026-09-25T01:00:00Z"), ZoneOffset.UTC)
     private fun work(f: DatabaseFactory) = ExposedLevelTestUnitOfWork(JdbcTransactionRunner(f.database, 4), clock)
 
+    /** 이전 스키마를 먼저 구동해 기존 설정을 기록하고, 새 버전까지 올린 뒤 그 값과 비어 있는 결과 저널이 보존되는지 확인한다. */
     @Test
     fun `V006에서 V007로 올려도 기존 설정과 Journal을 변경하지 않는다`() {
         LocalScratchMysql.use { db ->
@@ -112,6 +114,8 @@ class LevelTestPersistenceIntegrationTest {
                 .target("006")
                 .load()
                 .migrate()
+
+            // 새 스키마가 적용되기 전에 사용 중인 설정을 변경한다. 업그레이드 이후 원래 값과 직접 대조한다.
             db.connect()
                 .use {
                     it.createStatement()
@@ -137,10 +141,13 @@ class LevelTestPersistenceIntegrationTest {
                 )
                 assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_result_event"))
             }
+
+            // 업그레이드가 완료된 DB를 다시 열어 같은 마이그레이션을 재실행하지 않는지 검증한다.
             DatabaseFactory(s).use { assertEquals(0, it.migrationReport.migrationsExecuted) }
         }
     }
 
+    /** 풀 두 개에서 같은 사용자로 동시에 시작해도 반환되는 세션 ID와 저장소 활성 세션이 각각 하나인지 확인한다. */
     @Test
     fun `두 connection pool에서 동시에 시작해도 활성 세션은 한 개다`() {
         LocalScratchMysql.use { db ->
@@ -149,6 +156,8 @@ class LevelTestPersistenceIntegrationTest {
                     runBlocking {
                         val left = LevelSessionService(work(a), TestLevelContext());
                         val right = LevelSessionService(work(b), TestLevelContext())
+
+                        // 홀수와 짝수 요청을 다른 풀로 보내 단일 연결의 순차 실행만으로 성공할 수 없게 한다.
                         val sessions = withTimeout(30_000) {
                             (1..24).map { n ->
                                 async {
@@ -166,6 +175,7 @@ class LevelTestPersistenceIntegrationTest {
         }
     }
 
+    /** 격리 MySQL에서 20문항을 모두 채점한 뒤 완료 상태, 새 기준점·성장 활동·평가 상세를 재조회한다. */
     @Test
     fun `20문항과 최종 기준점을 실제 MySQL에 저장하고 재조회한다`() {
         LocalScratchMysql.use { db ->
@@ -177,6 +187,8 @@ class LevelTestPersistenceIntegrationTest {
                     val s = sessions.start(123, null, "twenty")
                     val audio = LevelAudioService(w, MemoryAudioStore(), "http://localhost");
                     val answers = LevelAnswerService(w, ctx, TestLevelAi(), audio)
+
+                    // 저장된 최신 진행 상태로 각 문항을 추가한 뒤 문항 유형에 맞는 기존 답변 API를 호출한다.
                     repeat(20) { n ->
                         val current = sessions.session(123, s.id)
                         val item = w.write(123) { records.saveItem(LevelFixtures.item(current, n + 1, nowUtc)) }
@@ -195,9 +207,13 @@ class LevelTestPersistenceIntegrationTest {
                             )
                         }
                     }
-                    assertEquals(90, sessions.baseline(123)?.score); assertEquals(
-                    LevelTestSessionStatus.COMPLETED, sessions.session(123, s.id).status,
-                )
+
+                    // 채점이 끝난 뒤 서비스 응답과 직접 SQL의 성장·평가 행 수를 각각 확인한다.
+                    assertEquals(90, sessions.baseline(123)?.score);
+                    assertEquals(
+                        LevelTestSessionStatus.COMPLETED,
+                        sessions.session(123, s.id).status,
+                    )
                     assertEquals(20, sessions.detail(123, s.id).items.size)
                     assertEquals(20L, scalar(db, "SELECT COUNT(*) FROM language_learning_level_test_evaluation"))
                     assertEquals(
@@ -213,12 +229,15 @@ class LevelTestPersistenceIntegrationTest {
         }
     }
 
+    /** 같은 쓰기 트랜잭션에 세션과 기준점을 추가한 뒤 커밋 전에 실패시켜 관련 행이 모두 사라지는지 확인한다. */
     @Test
     fun `쓰기 트랜잭션 실패는 세션과 기준점을 함께 롤백한다`() {
         LocalScratchMysql.use { db ->
             DatabaseFactory(db.settings()).use { f ->
                 runBlocking {
                     val w = work(f)
+
+                    // 세션과 기준점이 모두 저장된 실행 흐름에서 예외를 던져 불완전한 커밋을 검증한다.
                     assertFailsWith<IllegalStateException> {
                         w.write(123) {
                             val s = records.saveSession(LevelFixtures.session(nowUtc))
@@ -241,6 +260,7 @@ class LevelTestPersistenceIntegrationTest {
         }
     }
 
+    /** 동일 지문의 문항을 다시 보충할 때 기존 데이터와 격리 여부가 그대로 유지되고 중복 행이 늘지 않는지 확인한다. */
     @Test
     fun `풀 upsert는 기존 문항 payload와 격리 상태를 덮어쓰지 않는다`() {
         LocalScratchMysql.use { db ->
@@ -257,6 +277,8 @@ class LevelTestPersistenceIntegrationTest {
                         )
                     }
                     w.write(123) { records.savePool(first.copy(active = false, quarantineReason = "INVALID")) }
+
+                    // 먼저 기존 문항을 격리한 뒤 같은 지문의 다른 문구를 보내 덮어쓰기를 감지한다.
                     val second = w.write(123) {
                         records.savePool(
                             first.copy(id = 0, data = first.data.copy(promptText = "別の文"), active = true),
@@ -271,6 +293,7 @@ class LevelTestPersistenceIntegrationTest {
         }
     }
 
+    /** 보충 lease를 가진 토큰만 lease를 해제할 수 있으며 다른 토큰의 획득·해제 시도가 기존 소유권을 변경하지 않는지 확인한다. */
     @Test
     fun `maintenance lease는 다른 token으로 해제할 수 없다`() {
         LocalScratchMysql.use { db ->
@@ -280,9 +303,10 @@ class LevelTestPersistenceIntegrationTest {
                     w.write(null) {
                         assertTrue(records.claimMaintenance("token-a", nowUtc, nowUtc.plusSeconds(30)))
                         assertFalse(records.claimMaintenance("token-b", nowUtc, nowUtc.plusSeconds(30)))
-                        assertFalse(records.releaseMaintenance("token-b")); assertTrue(
-                        records.ownsMaintenance("token-a", nowUtc),
-                    )
+
+                        // 다른 작업의 해제 시도 직후에도 처음 토큰이 소유 중이어야 한다.
+                        assertFalse(records.releaseMaintenance("token-b"));
+                        assertTrue(records.ownsMaintenance("token-a", nowUtc),)
                         assertTrue(records.releaseMaintenance("token-a"))
                     }
                 }

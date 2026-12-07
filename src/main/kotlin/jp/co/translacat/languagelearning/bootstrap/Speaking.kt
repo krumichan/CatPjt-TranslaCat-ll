@@ -32,6 +32,7 @@ import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 
 /** 말하기의 기존 작업자와 공개 API를 초기화하고 자동 계획에서도 같은 개시 실행기를 사용한다. */
+/** 말하기가 활성화되면 음성 저장, 실행 어댑터와 내부 라우트를 조립한다. 구성된 자동 연습 발행기를 반환하며 비활성 환경에서는 null이다. */
 internal suspend fun Application.configureSpeaking(): AutoPracticePublisher? {
     fun value(key: String) = environment.config.propertyOrNull(key)?.getString()
     fun required(key: String) =
@@ -101,6 +102,8 @@ internal suspend fun Application.configureSpeaking(): AutoPracticePublisher? {
     val opening = SpeakingOpeningExecution(
         work, SpeakingOpeningState(work), conversation, speech, audioStore, accountWrites = accountWrites,
     )
+
+    // 공용 모델·음성·상태 서비스를 먼저 조립한 뒤 실제 요청과 복구가 같은 상태 전이 규칙을 사용하도록 연결한다.
     routing {
         speakingRoutes(
             context, opening,

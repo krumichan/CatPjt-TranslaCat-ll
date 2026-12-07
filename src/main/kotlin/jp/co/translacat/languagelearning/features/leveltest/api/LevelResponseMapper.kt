@@ -24,8 +24,12 @@ internal object LevelResponseMapper {
         value.baseline?.score?.toDouble(), value.baseline?.proficiencyBand, value.selfSelectionAvailable,
     )
 
+    /** 활성 문항의 공개 응답을 만든다. 호출자는 문항 접근권을 확인하고, 참고 음성이 실제 재생 가능한지를 전달한다. */
     fun question(
-        session: LevelSession, item: LevelItem, reason: String?, referenceAvailable: Boolean,
+        session: LevelSession,
+        item: LevelItem,
+        reason: String?,
+        referenceAvailable: Boolean,
     ): LevelQuestionResponseDto {
         val q = item.data
         // 정답 단서가 되는 정렬 원문과 따라 말하기 원문은 활성 문제의 promptText로 노출하지 않는다.
@@ -33,6 +37,8 @@ internal object LevelResponseMapper {
                 LevelTestItemType.GRAMMAR_SENTENCE_ORDER, LevelTestItemType.SPEAKING_REPEAT,
             )
         ) "" else q.promptText
+
+        // 문제에 허용된 안내·선택지만 조립한다. 따라 말하기 문구 공개와 재생 횟수는 문항 번호에 따라 다르다.
         return LevelQuestionResponseDto(
             session.id, session.sessionType, item.id, item.questionNumber, 20, q.domain, q.itemType, q.complexityBand,
             q.instruction, q.instructionLanguage, q.answerMode, q.answerLanguage, prompt,
@@ -77,14 +83,18 @@ internal object LevelResponseMapper {
         value.completedAt?.toString(), value.originLanguage, value.learningLanguage,
     )
 
+    /** 이미 소유권을 확인한 이력 상세를 변환한다. 정답·권장 답안을 포함하며, 음성 버튼은 저장 객체의 현재 상태를 반영한다. */
     suspend fun detail(value: LevelHistoryDetail, reads: LevelReadService): LevelTestHistoryDetailResponseDto =
         LevelTestHistoryDetailResponseDto(
             summary(value.session),
             value.items.map { history ->
+                // 문항 원본과 선택적 응답·평가를 모은 후 같은 문항의 공개 이력에 담는다.
                 val item = history.item;
                 val q = item.data;
                 val r = history.response;
                 val e = history.evaluation
+
+                // 음성이 남았는지는 실제 저장소에 물어본다. 만료된 음성 키가 이력에 남아 있을 수 있다.
                 LevelTestItemDetailResponseDto(
                     item.id, item.questionNumber, q.domain, q.itemType, q.complexityBand, q.instruction, q.promptText,
                     q.options.map { LevelTestOptionResponseDto(it.key, it.text) },

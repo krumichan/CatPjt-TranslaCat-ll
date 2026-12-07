@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingFeedbackV14PolicyTest {
+    /** 동일 귀가 근거의 두 권한은 하나의 교정만 만들고, 교정 뒤에도 실제 답안의 실패 판정은 보존해야 한다. */
     @Test
     fun `귀가의 동등 T P 권한은 원문 위치 하나와 수리 작업 하나를 갖는다`() {
         // 준비: 실제 형식 실패가 있었던 귀가 충돌을 고정하며 의미 검수 성공으로 일반화하지 않는다.
@@ -31,6 +32,7 @@ class CuratedWritingFeedbackV14PolicyTest {
         assertEquals(repairs.hash, result.string("repairPlanHash"))
     }
 
+    /** 두 요구가 같은 틀린 시각을 가리키면 한 번 교정하고 추가 모델 입력은 만들지 않아야 한다. */
     @Test
     fun `같은 마감의 C1 C2는 결정적 시각 교정 하나로 끝나며 모델 수리를 요구하지 않는다`() {
         // 준비: 같은 18시를 마감과 조건이 함께 참조한다.
@@ -53,6 +55,7 @@ class CuratedWritingFeedbackV14PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV14Policy.coreSchema(repairs) }
     }
 
+    /** 텍스트에 없었던 사건은 누락 판정만 남기고 생성으로 추가하지 않는다. */
     @Test
     fun `누락 사건에는 수리 작업을 만들지 않고 필수 모델 호출도 생략한다`() {
         // 준비: 참석만 표현하고 귀가 사건은 쓰지 않았다.
@@ -72,6 +75,7 @@ class CuratedWritingFeedbackV14PolicyTest {
         assertEquals("NOT_RUN_LIMIT", result.string("optionalSuggestionsStatus"))
     }
 
+    /** 정해진 교정 범위 외 작업이나 다른 원문 지문으로 계획을 바꾼 응답을 거절해야 한다. */
     @Test
     fun `추가 작업과 원문 권한 재선언 및 다른 revision은 거절한다`() {
         // 준비: 서버가 발급한 작업 하나와 올바른 답을 사용한다.
@@ -92,6 +96,7 @@ class CuratedWritingFeedbackV14PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV14Policy.corePrompt(other, verified, repairs) }
     }
 
+    /** 모든 작업에 유효한 교정이 있으면 추가 복구 요청 대신 전체 검증 결과를 반환해야 한다. */
     @Test
     fun `정상 작업만 남기면 전체 검사 후 추가 복구 호출을 요구하지 않는다`() {
         // 준비: T/P를 한 R1로 이미 합쳤으므로 중복 행을 다시 생성할 공간이 없다.
@@ -106,6 +111,7 @@ class CuratedWritingFeedbackV14PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV14Policy.repairRemainingSchema(repairs, progress) }
     }
 
+    /** 서로 다른 두 문법 오류를 별도 교정으로 유지하며, 유효한 첫 교정은 두 번째 재시도에서 보호한다. */
     @Test
     fun `독립된 두 문법 오류는 합치지 않고 정상 작업을 고정한 채 실패 작업만 수리한다`() {
         // 준비: 실제 활용 손상 두 곳을 서로 다른 segment에 둔다.
@@ -144,6 +150,7 @@ class CuratedWritingFeedbackV14PolicyTest {
             .map { it.jsonObject.string("formReason") }.toSet())
     }
 
+    /** 선택 제안 실패 상태는 이미 검증된 분류·필수 교정과 독립적이며, 핵심 검증의 실패를 가릴 수 없어야 한다. */
     @Test
     fun `선택 제안 실패는 유효 핵심을 유지하고 실패한 핵심을 성공으로 바꾸지 못한다`() {
         // 준비: 핵심 교정을 먼저 전체 검증한다.
@@ -172,6 +179,7 @@ class CuratedWritingFeedbackV14PolicyTest {
             .string("optionalSuggestionsFailureCode"))
     }
 
+    /** 같은 위치의 양립하지 않는 두 사실 교정은 하나로 합치지 않고 발행을 차단한다. */
     @Test
     fun `서로 다른 사실 목표가 같은 위치에서 충돌하면 임의 합산하지 않고 명시 차단한다`() {
         // 준비: 테스트 전용으로 동일 원문에 양립할 수 없는 두 저작 목표를 둔다. 공개 과제 expected는 수정하지 않는다.

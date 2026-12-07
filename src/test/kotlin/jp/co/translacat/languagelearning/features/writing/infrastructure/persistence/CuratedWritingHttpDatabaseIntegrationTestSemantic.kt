@@ -56,6 +56,7 @@ class CuratedWritingHttpDatabaseIntegrationTestSemantic {
             .sign(Algorithm.HMAC256(key))
     }
 
+    /** 기존 V13 대기 작업을 인증 HTTP 제출로 완료하고, 이후 읽기·중복 제출·다른 소유자·오래된 변경 번호가 추가 호출을 만들지 않는지 검사한다. */
     @Test
     fun `인증 제출은 고정 의미 계약을 저장하고 조회 중복 소유권 revision 경계를 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -100,6 +101,8 @@ class CuratedWritingHttpDatabaseIntegrationTestSemantic {
                     put("answer", CuratedWritingSemanticTestModel.answer)
                     put("contentRevision", item.getValue("contentRevision"))
                 }
+
+                // 실제 제출 전에 이전 정책의 대기 상태를 심어 보존 대상 경로를 분명히 한다.
                 CuratedWritingLegacySemanticSeed.pending(runner, snapshots,
                     CuratedWritingStore.Start(user, date, jp.co.translacat.languagelearning.features.writing.domain.model.WritingType.TRANSLATION,
                         "ko", "ja", false, true, 7), LearningPublicId.decode(itemId),

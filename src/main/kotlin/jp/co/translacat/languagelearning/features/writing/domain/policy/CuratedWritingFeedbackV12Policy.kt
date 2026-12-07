@@ -31,6 +31,7 @@ internal object CuratedWritingFeedbackV12Policy {
         Do not read or infer another model's judgment. Return statuses and evidence only.
     """.trimIndent()
 
+    /** 서버에서 정한 요구 ID 전체에 대한 독립 판정과 답안 인용 목록만 허용하는 응답 스키마를 만든다. */
     fun independentSchema(requirements: List<Pair<String, String>>): JsonObject {
         val ids = requirements.map { it.first }
         fun objectSchema(fields: Map<String, JsonElement>) = buildJsonObject {
@@ -39,6 +40,8 @@ internal object CuratedWritingFeedbackV12Policy {
             put("properties", JsonObject(fields))
             put("required", JsonArray(fields.keys.map(::JsonPrimitive)))
         }
+
+        // 동일한 요구 집합을 상태와 인용 객체에 적용해 어느 한 쪽의 ID만 빠지는 구조를 거부한다.
         val verdict = buildJsonObject {
             put("type", "string")
             put("enum", JsonArray(statuses.sorted().map(::JsonPrimitive)))
@@ -53,8 +56,12 @@ internal object CuratedWritingFeedbackV12Policy {
         ))
     }
 
-    fun validateIndependent(output: JsonElement, answer: String,
-                            requirements: List<Pair<String, String>>): JsonObject {
+    /** 모든 독립 판정 ID와 상태 및 실제 답안 인용을 검증한다. MET인데 인용이 없거나 원문에 없는 인용은 오류다. */
+    fun validateIndependent(
+        output: JsonElement,
+        answer: String,
+        requirements: List<Pair<String, String>>
+    ): JsonObject {
         try {
             // 독립 결과는 요구 ID 전체와 답안에 실제 존재하는 인용만 허용한다.
             val root = output.jsonObject
@@ -63,6 +70,8 @@ internal object CuratedWritingFeedbackV12Policy {
             val evidence = root.getValue("evidence").jsonObject
             val ids = requirements.map { it.first }.toSet()
             require(verdicts.keys == ids && evidence.keys == ids)
+
+            // 구조를 먼저 검증한 뒤 각 요구의 상태와 실제 답안의 인용을 대응시킨다.
             ids.forEach { id ->
                 val status = verdicts.getValue(id).jsonPrimitive.content
                 require(status in statuses)
@@ -76,9 +85,14 @@ internal object CuratedWritingFeedbackV12Policy {
         }
     }
 
-    fun validateFinal(output: JsonElement, independent: JsonObject,
-                      context: CuratedWritingFeedbackPolicy.Context,
-                      requirements: List<Pair<String, String>>, segments: List<Segment>): JsonObject {
+    /** V11 형식을 통과한 결과의 요구별 판정을 독립 판정과 대조해 모두 같을 때 V12 버전으로 반환한다. */
+    fun validateFinal(
+        output: JsonElement,
+        independent: JsonObject,
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>
+    ): JsonObject {
         // 기존 v11의 원문·권한·교정 검증을 그대로 통과한 뒤 독립 의미 판정과 대조한다.
         val checked = CuratedWritingFeedbackV11Policy.validate(output, context, requirements, segments)
         val expected = independent.getValue("statuses").jsonObject
@@ -86,6 +100,8 @@ internal object CuratedWritingFeedbackV12Policy {
             val row = raw.jsonObject
             row.getValue("requirementId").jsonPrimitive.content to row.getValue("status").jsonPrimitive.content
         }
+
+        // 최종 판정이 독립 근거를 묵살하거나 새 요구를 만들지 않도록 요구 집합과 각 상태를 모두 확인한다.
         require(expected.keys == actual.keys && expected.all { (id, status) ->
             actual.getValue(id) == status.jsonPrimitive.content
         }) { "WRITING_FEEDBACK_INDEPENDENT_DISAGREEMENT" }
@@ -138,9 +154,14 @@ internal object CuratedWritingFeedbackV12Policy {
         return checked
     }
 
-    fun currentRepairIssues(output: JsonElement, independent: JsonObject,
-                            context: CuratedWritingFeedbackPolicy.Context,
-                            requirements: List<Pair<String, String>>, segments: List<Segment>): List<String> {
+    /** 기존 구조 진단과 독립 문법 관측의 누락·불일치를 모은다. 구체적인 문법 진단이 있으면 포괄 문구를 대신한다. */
+    fun currentRepairIssues(
+        output: JsonElement,
+        independent: JsonObject,
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>
+    ): List<String> {
         val previous = repairIssues(output, independent, context, requirements)
         val forms = try {
             CuratedWritingLanguageFormEvidence.issues(
@@ -150,14 +171,20 @@ internal object CuratedWritingFeedbackV12Policy {
         } catch (_: Exception) {
             listOf("language-form evidence or necessaryCorrections fields are malformed")
         }
+
+        // 구조와 문법 문제를 함께 알려주되 같은 사유의 중복이 모델의 보정 지시를 흐리지 않도록 한다.
         return ((if (forms.isEmpty()) previous else previous.filterNot {
             it == "the draft failed the full v11 feedback contract"
         }) + forms).distinct()
     }
 
-    fun repairIssues(output: JsonElement, independent: JsonObject,
-                     context: CuratedWritingFeedbackPolicy.Context,
-                     requirements: List<Pair<String, String>>): List<String> {
+    /** 후보 피드백에서 배정·권한·독립 상태의 불일치를 진단한다. 구조가 잘못됐거나 상세 진단이 없으면 기존 포괄 오류를 반환한다. */
+    fun repairIssues(
+        output: JsonElement,
+        independent: JsonObject,
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>
+    ): List<String> {
         // 자동 진단은 출력의 구조와 독립 판정의 불일치만 기술한다. 의미 상태를 직접 보정하지 않는다.
         val issues = mutableListOf<String>()
         try {
@@ -169,6 +196,8 @@ internal object CuratedWritingFeedbackV12Policy {
                 .map { it.getValue("id").jsonPrimitive.content }.toSet()
             val linkedFacts = mutableSetOf<String>()
             val linkedConditions = mutableSetOf<String>()
+
+            // 요구 단위가 연속인지 먼저 본 뒤, 제출 근거에 평가자 지시가 끼어들거나 관계와 상태가 달라졌는지 검사한다.
             for ((id, _) in requirements) {
                 val row = decisions.getValue(id).jsonObject
                 val assignments = row.getValue("unitAssignments").jsonObject
@@ -206,6 +235,8 @@ internal object CuratedWritingFeedbackV12Policy {
                 val expectedStatus = expected.getValue(id).jsonPrimitive.content
                 if (actual != expectedStatus) issues += "$id claims $actual but independent evidence says $expectedStatus"
             }
+
+            // 모든 요구를 모은 뒤에만 빠진 사실·조건 링크를 계산하며 교정 설명의 형식도 함께 확인한다.
             CuratedWritingFeedbackPolicy.taskFacts(context).map { it.first }.filterNot(linkedFacts::contains)
                 .forEach { issues += "provided task fact $it is missing from its relevant requirement part" }
             CuratedWritingFeedbackPolicy.taskConditions(context).map { it.first }.filterNot(linkedConditions::contains)

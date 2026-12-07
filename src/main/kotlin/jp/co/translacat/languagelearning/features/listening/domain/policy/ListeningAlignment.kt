@@ -25,6 +25,9 @@ internal data class ListeningAlignmentSummary(
 }
 
 internal object ListeningAlignment {
+    /** 정규화한 원문·답변 토큰을 편집 비용으로 정렬해 위치와 차이 유형을 반환한다.
+     * 비용이 같은 경우의 선택과 허용 표기를 고정해 동일 입력에서 평가 근거가 바뀌지 않게 한다.
+     */
     fun align(
         reference: List<String>, answer: List<String>, acceptedTokens: Set<String> = emptySet(),
     ): ListeningAlignmentSummary {
@@ -39,6 +42,8 @@ internal object ListeningAlignment {
             costs[0][column] = column
             operations[0][column] = "ADDITION"
         }
+
+        // 빈 원문·답변의 비용을 채운 뒤 앞선 셀만 읽어 각 위치까지의 최소 비용을 구한다.
         for (row in 1..reference.size) {
             for (column in 1..answer.size) {
                 val matches = reference[row - 1] == answer[column - 1]
@@ -79,6 +84,8 @@ internal object ListeningAlignment {
             }
         }
         entries.reverse()
+
+        // 역추적 결과를 읽기 순서로 돌린 뒤 토큰 전체 구성이 같은 경우에만 순서 오류로 표시한다.
         val sameTokens =
             reference != answer && reference.groupingBy { it }.eachCount() == answer.groupingBy { it }.eachCount()
         return ListeningAlignmentSummary(
@@ -89,7 +96,9 @@ internal object ListeningAlignment {
         )
     }
 
-    /** difflib.SequenceMatcher의 기본 autojunk 규칙을 포함한 문자 일치 비율이다. */
+    /** 두 문자열의 Unicode 코드 포인트에 대한 0~1 일치 비율을 반환한다.
+     * 두 입력이 비어 있으면 1이며, 긴 문자열에서는 difflib.SequenceMatcher와 같은 반복 문자 제외 기준을 쓴다.
+     */
     fun sequenceRatio(first: String, second: String): Double {
         val a = first.codePoints().toArray()
         val b = second.codePoints().toArray()
@@ -123,12 +132,17 @@ internal object ListeningAlignment {
                 }
                 prior = current
             }
+
+            // 씨앗 후보에서 제외한 반복 문자도 이미 찾은 일치 구간의 앞뒤에서는 확장에 포함한다.
             while (bestA > aLow && bestB > bLow && a[bestA - 1] == b[bestB - 1]) {
                 bestA--
                 bestB--
                 bestSize++
             }
-            while (bestA + bestSize < aHigh && bestB + bestSize < bHigh && a[bestA + bestSize] == b[bestB + bestSize]) bestSize++
+            while (bestA + bestSize < aHigh &&
+                bestB + bestSize < bHigh &&
+                a[bestA + bestSize] == b[bestB + bestSize]
+            ) bestSize++
             if (bestSize > 0) {
                 matched += bestSize
                 if (aLow < bestA && bLow < bestB) pending.add(intArrayOf(aLow, bestA, bLow, bestB))

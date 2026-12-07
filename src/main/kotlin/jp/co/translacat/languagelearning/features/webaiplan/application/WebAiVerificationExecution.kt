@@ -27,11 +27,14 @@ internal class WebAiVerificationExecution(
     private val model: ModelExecutionPort,
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    /** 외부에서 가져온 과제·답안에 LL 검증 정책을 적용한다. 텍스트 영역은 증거를 갖춘 경우만 평가하고 음성 영역은 코칭으로 반환한다. */
     suspend fun verify(input: WebAiVerificationInput): WebAiVerifiedItem {
         // 모델 호출 전에 답안과 과제의 필수 근거를 확인한다. 원본 해설은 별도로 보존된다.
         val item = input.item
         if (item.answerText.isBlank()) return unscored(item, "REJECTED", "ANSWER_REQUIRED")
         if (item.promptText.isBlank()) return unscored(item, "REJECTED", "PROMPT_REQUIRED")
+
+        // 공통 필수 값을 먼저 확인한 뒤 영역별 증거 정책을 적용한다. 지문이나 음성이 필요하면 이 단계에서 공식 점수를 보류한다.
         return when {
             item.areaCode in writingTypes -> verifyWriting(input)
             item.areaCode in readingMetrics -> {
@@ -44,6 +47,7 @@ internal class WebAiVerificationExecution(
         }
     }
 
+    // 쓰기 과제의 적합성과 기존 점수 기준을 한 번의 요청에서 검사한다. 거절된 결과에는 설명을 남기되 점수나 지표를 저장하지 않는다.
     private suspend fun verifyWriting(input: WebAiVerificationInput): WebAiVerifiedItem {
         // 번역 원문과 고객·경어 맥락을 함께 전달한다. 외부 점수와 해설은 평가 입력에서 제외한다.
         val item = input.item
@@ -85,6 +89,8 @@ internal class WebAiVerificationExecution(
                 taskName = "WEB_AI_WRITING_VERIFICATION",
             ),
         )
+
+        // 과제 자체의 평가 가능 여부와 난이도를 먼저 정한다. 점수 응답이 있어도 거절 조건이면 피드백만 표시한다.
         val verdict = writingVerdict(execution.output)
         val rejection = when {
             !verdict.evaluable -> "WEB_AI_TASK_NOT_EVALUABLE"
@@ -131,6 +137,7 @@ internal class WebAiVerificationExecution(
         )
     }
 
+    // 지문·질문·답안으로 읽기 검증을 수행한다. 실제 지문의 근거를 인용한 평가 가능 응답에만 공식 점수를 반환한다.
     private suspend fun verifyReading(input: WebAiVerificationInput): WebAiVerifiedItem {
         val item = input.item
         val data = buildJsonObject {
@@ -160,6 +167,8 @@ internal class WebAiVerificationExecution(
                 taskName = "WEB_AI_READING_VERIFICATION",
             ),
         )
+
+        // 모델 응답을 지문과 대조한 뒤 형태가 일관된 피드백을 만든다. 공식 점수·지표는 두 과제 조건을 통과한 경우에만 추가한다.
         val verdict = readingVerdict(result.output, checkNotNull(item.passageText))
         val feedback = buildJsonObject {
             put("summary", verdict.summary)
@@ -182,6 +191,7 @@ internal class WebAiVerificationExecution(
         )
     }
 
+    // 과제 판정과 선택적 평가가 함께 있는 응답만 해석한다. 공식 평가가 가능한 응답에는 기존 쓰기 결과가 필요하다.
     private fun writingVerdict(output: JsonElement): WritingVerdict {
         // 외부 과제 자체의 판정이 누락되거나 내부 점수만 반환된 응답은 공식 평가로 승격하지 않는다.
         try {
@@ -193,6 +203,8 @@ internal class WebAiVerificationExecution(
             val appropriate = review.booleanValue("difficultyAppropriate")
             val reason = review.getValue("reason").jsonPrimitive
             require(reason.isString && reason.content.isNotBlank() && reason.content.length <= 4000)
+
+            // 판정 필드와 사용자에게 보일 사유를 검증한 뒤 선택적인 평가 본문을 기존 파서에 전달한다.
             val evaluation = value.getValue("evaluation").takeUnless { it == JsonNull }
                 ?.let(WritingEvaluationParser::parse)
             require(!evaluable || !appropriate || evaluation != null)
@@ -202,6 +214,7 @@ internal class WebAiVerificationExecution(
         }
     }
 
+    // 읽기 응답이 점수·평가 가능성·지문 인용 계약을 모두 충족하는지 확인한다. 스키마 위반은 기존 모델 오류 코드로 매핑한다.
     private fun readingVerdict(output: JsonElement, passage: String): ReadingVerdict {
         // strict schema 이외에도 NaN·범위·평가 불가 결과의 점수 누출을 업무 경계에서 차단한다.
         try {
@@ -218,6 +231,8 @@ internal class WebAiVerificationExecution(
             }
             require(score == null || score.isFinite() && score in 0.0..100.0)
             require((evaluable && appropriate) == (score != null))
+
+            // 점수가 허용되는 응답인지 먼저 확인한다. 그다음 인용된 근거가 실제 지문에 있었는지 대조한다.
             val evidence = value["evidenceText"].takeUnless { it == JsonNull }?.jsonPrimitive?.let {
                 require(it.isString && it.content.isNotBlank() && passage.contains(it.content))
                 it.content
