@@ -8,9 +8,11 @@ import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthChan
 import jp.co.translacat.languagelearning.features.practice.domain.*
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.time.Duration
@@ -87,8 +89,16 @@ internal class PracticeAnswerService(
                 ) > set.questionCount &&
                 allAttempts.count { it.official } >= set.questionCount
             ) {
-                val score =
-                    PracticePolicy.round(allAttempts.count { it.official && it.correct } * 100.0 / set.questionCount)
+                // 正解した初回回答にだけ補助の減点を適用する。正誤や復習の記録は保持する。
+                val furigana = if (set.domain == PracticeDomain.READING) {
+                    (runCatching { Json.parseToJsonElement(set.requestJson) }.getOrNull() as? JsonObject)
+                        ?.get("furiganaQuestionIds")?.let { it as? JsonArray }
+                        ?.mapNotNull { (it as? JsonPrimitive)?.longOrNull }?.toSet().orEmpty()
+                } else emptySet()
+                val earned = allAttempts.filter { it.official && it.correct }.sumOf {
+                    if (it.questionId in furigana) 95.0 else 100.0
+                }
+                val score = PracticePolicy.round(earned / set.questionCount)
                 finalized = records.save(
                     set.copy(status = PracticeStatus.COMPLETED, officialScore = score, completedAt = nowUtc),
                 )

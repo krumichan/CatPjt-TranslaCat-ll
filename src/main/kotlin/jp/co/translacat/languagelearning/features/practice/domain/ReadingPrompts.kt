@@ -16,6 +16,10 @@ internal data class ReadingRequest(
     val generationDate: String,
     val scheduledDifficulties: List<PracticeDifficulty>? = null,
     val autoPracticeJobId: Long? = null,
+    val feedbackLanguage: String? = null,
+    val furiganaQuestionIds: Set<Long> = emptySet(),
+    val reviewTranslations: Map<String, List<String>> = emptyMap(),
+    val reviewTranslationLeases: Map<String, String> = emptyMap(),
 )
 
 internal data class ReadingPassage(

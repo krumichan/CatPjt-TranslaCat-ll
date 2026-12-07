@@ -3,6 +3,8 @@ package jp.co.translacat.languagelearning.features.practice
 import jp.co.translacat.languagelearning.features.practice.application.*
 import jp.co.translacat.languagelearning.features.practice.domain.*
 import jp.co.translacat.languagelearning.features.practice.infrastructure.ExposedPracticeUnitOfWork
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionResult
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseFactory
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import jp.co.translacat.languagelearning.support.LocalScratchMysql
@@ -10,6 +12,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonPrimitive
 import java.time.*
 import kotlin.test.*
 
@@ -56,6 +59,47 @@ class PracticeStateIntegrationTest {
     }
 
     /** 만료 전 획득한 작업을 새 pool로 회수한다. 이전 결과를 거절하고 새 시도가 실패해도 이미 제출한 답변을 보존하는지 확인한다. */
+    @Test
+    fun `독해 보조 사용은 첫 제출 전 한 번만 반영되고 번역 조회는 재생성하지 않는다`() = LocalScratchMysql.use { db ->
+        DatabaseFactory(db.settings()).use { factory ->
+            runBlocking {
+                // 준비: 일본어 풀이를 저장하고 설명 언어 번역 호출을 합성 응답으로 기록한다.
+                val work = work(factory)
+                val state = PracticeGenerationState(work)
+                val set = seed(work, 102, "ja")
+                assertTrue(state.publish(assertNotNull(state.claim(102, set.id)), bundle(1)))
+                assertTrue(state.publish(assertNotNull(state.claim(102, set.id)), bundle(4)))
+                val questions = work.read { records.questions(set.id) }
+                val first = questions.first().id
+                val second = questions[1].id
+                var translated = 0
+                val support = ReadingStudySupport(work, null, ModelExecutionPort {
+                    translated++
+                    ModelExecutionResult(Json.parseToJsonElement("""{"paragraphs":["합성 문단"]}"""), 0, 0, "mock", "mock")
+                })
+
+                // 실행: 첫 제출 전 도움 사용을 반복하고 제출 뒤에만 같은 문단 번역을 다시 조회한다.
+                assertFailsWith<PracticeFailure> { support.get(999, set.id, first) }
+                assertFailsWith<PracticeFailure> { support.prepareTranslation(102, set.id, first) }
+                assertEquals("true", support.markFurigana(102, set.id, first).getValue("furiganaUsed").jsonPrimitive.content)
+                support.markFurigana(102, set.id, first)
+                val answers = PracticeAnswerService(work)
+                questions.forEach { answers.submit(102, it.id, listOf("A")) }
+                assertEquals("false", support.markFurigana(102, set.id, second).getValue("furiganaUsed").jsonPrimitive.content)
+                val review = support.prepareTranslation(102, set.id, first)
+
+                // 검증: 5문항 중 한 문항의 5%만 감점되고, 정오답·저장된 결과는 그대로 유지된다.
+                assertEquals(review["paragraphs"], support.get(102, set.id, first)["paragraphs"])
+                assertEquals(review["paragraphs"], support.prepareTranslation(102, set.id, second)["paragraphs"])
+                assertEquals(1, translated)
+                work.read {
+                    assertEquals(99.0, records.find(102, set.id)?.officialScore)
+                    assertEquals(5, records.attempts(set.id).count { it.official && it.correct })
+                }
+            }
+        }
+    }
+
     @Test
     fun `재기동 lease 회수는 늦은 결과를 거부하고 실패해도 기존 답변을 보존한다`() = LocalScratchMysql.use { db ->
         var setId = 0L
@@ -120,13 +164,13 @@ class PracticeStateIntegrationTest {
     }
 
     /** 실제 게시·재시도가 읽는 요청 형식으로 기존 읽기 세트를 준비한다. */
-    private suspend fun seed(work: PracticeUnitOfWork, userId: Long) = work.write(userId) {
+    private suspend fun seed(work: PracticeUnitOfWork, userId: Long, language: String = "en") = work.write(userId) {
         val date = LocalDate.parse("2026-09-26")
         val request = ReadingRequest(
             requestId = "reading-state-$userId",
             mode = "COMPREHENSION",
             originLanguage = "ko",
-            learningLanguage = "en",
+            learningLanguage = language,
             complexityBand = 3,
             selectedKeywords = emptyList(),
             weakSignals = emptyList(),

@@ -47,7 +47,7 @@ internal suspend fun Application.configurePractice() {
     routing {
         practiceRoutes(
             context, PracticeReadService(work, publication), PracticeAnswerService(work, publication),
-            state, settings::learningDate,
+            state, settings::learningDate, ReadingStudySupport(work, publication, model),
         )
     }
 

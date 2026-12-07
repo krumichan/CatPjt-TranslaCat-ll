@@ -79,7 +79,7 @@ internal class PracticeContextService(
             val request = ReadingRequest(
                 "practice-$userId-$date-$domain-$mode-${UUID.randomUUID()}", mode,
                 origin, learning, band, selected, weak, mistakes,
-                date.toString(), difficulties, scheduled?.id,
+                date.toString(), difficulties, scheduled?.id, feedbackLanguage = user.feedbackLanguage ?: origin,
             )
             sourceRecords.save(
                 PracticeSet(0, userId, date, domain, mode, band, difficulties?.size ?: 5,
