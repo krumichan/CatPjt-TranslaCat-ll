@@ -26,11 +26,14 @@ internal object ListeningText {
         "it's" to "it is", "that's" to "that is",
     )
 
+    /** 원문과 답변에 공통인 문자 정규화를 적용해 비교용 문자열과 토큰을 함께 반환한다. */
     fun normalize(text: String, locale: String): ListeningNormalizedText {
         // Python의 문자열 단위 casefold 차이는 추출한 Unicode 표로 보존한다.
         val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
         var value = casefold(normalized).replace('’', '\'').replace('‐', '-').replace('–', '-')
         value = whitespace.replace(punctuation.replace(value, " "), " ").trim()
+
+        // 공통 기호를 먼저 통일한 뒤에만 영어 축약형을 펴야 다양한 아포스트로피를 같은 방식으로 처리한다.
         val language = locale.lowercase(Locale.ROOT).substringBefore('-')
         if (language == "en") {
             contractions.forEach { (contraction, expansion) ->
@@ -54,6 +57,7 @@ internal object ListeningText {
         return pattern.findAll(text).map { it.value }.toList()
     }
 
+    /** 정규화한 답변의 허용 표현을 원문 표기로 치환하고 정렬에서 인정할 토큰 집합을 반환한다. */
     fun canonicalize(
         answer: ListeningNormalizedText, variants: Map<String, List<String>>, locale: String,
     ): ListeningCanonicalAnswer {
@@ -72,6 +76,8 @@ internal object ListeningText {
                 }
             }
         }
+
+        // 겹치는 허용 표현을 짧은 일부가 먼저 가로채지 않게 긴 표현부터 치환한다.
         var value = answer.text
         replacements.sortedByDescending { it.first.length }.forEach { (variant, canonical) ->
             value = value.replace(variant, canonical)

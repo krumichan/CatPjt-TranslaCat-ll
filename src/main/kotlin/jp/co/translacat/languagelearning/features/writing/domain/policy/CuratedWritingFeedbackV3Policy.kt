@@ -28,10 +28,14 @@ internal object CuratedWritingFeedbackV3Policy {
         }
     }
 
+    /** 과제 유형의 공개 요구, 실제 답안과 구간을 모델 입력으로 만든다. 자유 쓰기에만 참고 예시를 생략한다. */
     fun prompt(
         writingType: WritingType,
-        public: JsonObject, reference: JsonObject, answer: String,
-        requirements: List<Pair<String, String>>, segments: List<Segment>,
+        public: JsonObject,
+        reference: JsonObject,
+        answer: String,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>,
     ): String = buildJsonObject {
         // 과제의 공개 조건과 학습자가 실제로 쓴 내용을 서로 다른 출처로 전달한다.
         put("task", buildJsonObject {
@@ -41,6 +45,8 @@ internal object CuratedWritingFeedbackV3Policy {
                 buildJsonObject { put("id", id); put("text", text) }
             }))
         })
+
+        // 응답이 참조할 답안 구간을 별도로 넣어 공개 요구와 학습자 인용의 ID가 섞이지 않게 한다.
         put("learnerAnswer", buildJsonObject {
             put("text", answer)
             put("segments", JsonArray(segments.map { segment ->
@@ -111,6 +117,7 @@ internal object CuratedWritingFeedbackV3Policy {
         Express genuine uncertainty in uncertainties, without converting a task-meaning error into success.
     """.trimIndent()
 
+    /** 요구와 답안 구간의 정해진 ID를 사용해 관측·교정·선택 표현·불확실성 응답을 제한한다. */
     fun schema(requirements: List<Pair<String, String>>, segments: List<Segment>): JsonObject {
         fun text(enum: List<String>? = null, description: String? = null) = buildJsonObject {
             put("type", "string")
@@ -128,6 +135,8 @@ internal object CuratedWritingFeedbackV3Policy {
         val segmentIds = segments.map { it.id }
         val korean = "Explain the learner's evidence or omission in Korean Hangul. Never copy a Japanese answer or checklist question."
         val japanese = "Explain in Japanese only. No Korean words, Hangul particles, or copied full answer."
+
+        // 원문과 학습 언어 설명을 분리하고 정해진 요구 ID와 구간 ID만 각 응답 유형에 노출한다.
         val observation = obj(mapOf(
             "requirementId" to text(ids), "status" to text(listOf("MET", "UNMET", "UNCERTAIN")),
             "evidenceKind" to text(listOf("LEARNER_TEXT", "MISSING_REQUIREMENT")),
@@ -147,14 +156,19 @@ internal object CuratedWritingFeedbackV3Policy {
             "requirementId" to text(ids), "originText" to text(description = korean),
             "learningText" to text(description = japanese),
         ))
+
+        // 응답 유형별 필드를 모아 생성자가 추가 키를 넣을 수 없는 상위 객체로 반환한다.
         return obj(mapOf(
             "observations" to list(observation), "necessaryCorrections" to list(correction),
             "optionalAlternatives" to list(optional), "uncertainties" to list(uncertainty),
         ))
     }
 
+    /** V3 피드백에서 실제 답안 구간과 요구 관계를 검증하고 화면에 쓸 실제 인용과 버전을 추가한다. 형식 위반은 오류다. */
     fun validate(
-        output: JsonElement, requirements: List<Pair<String, String>>, segments: List<Segment>,
+        output: JsonElement,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>,
     ): JsonObject {
         try {
             val root = output.jsonObject
@@ -173,6 +187,8 @@ internal object CuratedWritingFeedbackV3Policy {
                 require(Regex("[가-힣ㄱ-ㅎㅏ-ㅣ]").containsMatchIn(origin))
                 require(!Regex("[\\u1100-\\u11ff\\u3130-\\u318f\\ua960-\\ua97f\\uac00-\\ud7ff\\uffa0-\\uffdc]").containsMatchIn(learning))
             }
+
+            // 요구별 상태와 구간 인용을 먼저 정리해 교정의 근거가 이미 검증한 관측에 연결되게 한다.
             val observations = root.getValue("observations").jsonArray
             require(observations.size == ids.size)
             val statuses = mutableMapOf<String, String>()
@@ -196,6 +212,8 @@ internal object CuratedWritingFeedbackV3Policy {
                 JsonObject(row + ("answerQuotes" to JsonArray(spans.map { JsonPrimitive(known.getValue(it).text) })))
             }
             require(statuses.keys == ids)
+
+            /** 필수 교정과 선택 표현을 각각의 근거 조건에 맞춰 검증한 뒤 교체 대상 원문을 붙인다. */
             fun rewrite(array: JsonArray, optional: Boolean): JsonArray {
                 require(array.size <= 20)
                 return JsonArray(array.map { raw ->
@@ -213,6 +231,8 @@ internal object CuratedWritingFeedbackV3Policy {
                         val observation = observed.single { it.getValue("requirementId").jsonPrimitive.content == requirement }
                         require(observation.getValue("segmentIds").jsonArray.any { it.jsonPrimitive.content == segment.id })
                     }
+
+                    // 구간과 요구의 관계가 맞은 뒤 교체 문구를 검사한다. 표현만 바꾸는 제안은 기존 수량을 유지한다.
                     val replacement = row.getValue("replacement").jsonPrimitive.content
                     require(replacement.isNotBlank() && replacement.length <= 4000 && replacement != segment.text)
                     require(!Regex("[\\u1100-\\u11ff\\u3130-\\u318f\\ua960-\\ua97f\\uac00-\\ud7ff\\uffa0-\\uffdc]").containsMatchIn(replacement))
@@ -224,6 +244,8 @@ internal object CuratedWritingFeedbackV3Policy {
                     JsonObject(row + ("original" to JsonPrimitive(segment.text)))
                 })
             }
+
+            // 관측에서 확인한 근거로 교정과 제안을 검사한 후 검증된 설명과 응답 버전을 하나로 묶는다.
             val corrections = rewrite(root.getValue("necessaryCorrections").jsonArray, false)
             val alternatives = rewrite(root.getValue("optionalAlternatives").jsonArray, true)
             val uncertainties = root.getValue("uncertainties").jsonArray
@@ -247,9 +269,11 @@ internal object CuratedWritingFeedbackV3Policy {
         }
     }
 
-    /** 기존 수량 파서를 재사용해 표기·단위·구두점만 바꾼 필수 교정을 구별한다. 구형 검증 동작은 바꾸지 않는다. */
+    /** 수량 표기와 구두점만 달라진 문장을 비교하도록 문자와 숫자를 정규화한 키를 반환한다. */
     fun quantityNotationComparable(text: String): String {
         val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
+
+        // 정규화된 글자에서 수량을 찾아 같은 단위의 키를 만들며 충분하다는 뜻의 十分은 그대로 비교한다.
         val canonical = quantifiedFact.replace(normalized) { match ->
             val suffix = normalized.substring(match.range.last + 1)
             val sufficiency = match.value == "十分" &&
@@ -260,6 +284,7 @@ internal object CuratedWritingFeedbackV3Policy {
         return canonical.filter { it.isLetterOrDigit() }
     }
 
+    /** 일본어 본문에서 수량과 범위 양끝의 비교 키를 만든다. 고정 시간 단위는 초로 환산하고 달·날짜는 단위를 유지한다. */
     private fun quantifiedFacts(text: String): Set<String> {
         val normalized = Normalizer.normalize(text, Normalizer.Form.NFKC)
         return quantifiedFact.findAll(normalized).flatMap { match ->
@@ -288,10 +313,13 @@ internal object CuratedWritingFeedbackV3Policy {
         }.toSet()
     }
 
+    /** 정규식에서 선택한 아라비아 숫자 또는 한자 수사를 십진 값으로 변환한다. 미지원 수사 문자는 오류다. */
     private fun japaneseNumber(token: String): BigDecimal {
         token.toBigDecimalOrNull()?.let { return it }
         val digits = mapOf('〇' to 0, '零' to 0, '一' to 1, '二' to 2, '三' to 3, '四' to 4,
             '五' to 5, '六' to 6, '七' to 7, '八' to 8, '九' to 9)
+
+        // 단위 없이 나열한 한자 숫자는 한 글자씩 이은 뒤 일반 자리값으로 읽는다.
         if (token.all { it in digits }) return token.map { digits.getValue(it) }.joinToString("").toBigDecimal()
 
         // 一万二千·三十分 등 일반적인 한자 수사를 숫자로 바꾸며, 수사 밖의 의미는 추측하지 않는다.
@@ -314,6 +342,8 @@ internal object CuratedWritingFeedbackV3Policy {
                 number = BigDecimal.ZERO
             }
         }
+
+        // 큰 단위가 끝난 합계에 마지막 작은 단위 묶음과 아직 결합하지 않은 숫자를 더한다.
         return total + section + number
     }
 

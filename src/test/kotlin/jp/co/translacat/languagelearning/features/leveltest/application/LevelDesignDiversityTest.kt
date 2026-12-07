@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class LevelDesignDiversityTest {
+    /** 어휘 설계가 형식 오류에서 직접 생성으로 넘어가는지, 유효 설계는 승인 정답·상황과 연결되는지 이전 결과를 기준으로 확인한다. */
     @Test
     fun `설계 구조 fallback와 승인 설계 결합을 Python 기준으로 보존한다`() = runBlocking {
         // 준비
@@ -56,6 +57,7 @@ class LevelDesignDiversityTest {
         assertTrue(calls.all { it.tier == ModelTier.LUNA && it.maxOutputTokens == 4096 })
     }
 
+    /** 동일·교차 이력 70개와 Unicode 합성 사례에서 거절 사유·메타데이터·정규화 식별이 Python 기준과 일치하는지 확인한다. */
     @Test
     fun `70개 이력과 Unicode 사례의 다양성 정책이 Python 원본과 일치한다`() {
         // 준비

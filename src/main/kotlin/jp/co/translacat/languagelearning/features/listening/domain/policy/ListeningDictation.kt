@@ -3,6 +3,9 @@ package jp.co.translacat.languagelearning.features.listening.domain.policy
 import jp.co.translacat.languagelearning.features.listening.domain.model.*
 
 internal object ListeningDictation {
+    /** 원문과 답변을 같은 언어 규칙으로 비교해 받아쓰기 점수와 학습 근거를 반환한다.
+     * 공개된 답안은 평가에서 제외하고, 정규화된 동일 정렬을 점수와 교정 안내에 사용한다.
+     */
     fun evaluate(
         source: String, answer: String, locale: String, variants: Map<String, List<String>> = emptyMap(),
         context: ListeningEvaluationContext = ListeningEvaluationContext(),
@@ -15,6 +18,8 @@ internal object ListeningDictation {
         val summary = ListeningAlignment.align(
             normalized.tokens, ListeningText.tokenize(canonical.text, locale), canonical.acceptedTokens,
         )
+
+        // 정렬이 끝난 뒤 토큰 인식·문장 구조·표기를 따로 채점해 차이의 종류를 남긴다.
         val denominator = maxOf(summary.referenceCount, summary.answerCount, 1)
         val structureErrors = summary.count("OMISSION") + summary.count("ADDITION") + summary.count("ORDER")
         val scores = listOf(
@@ -63,6 +68,7 @@ internal object ListeningDictation {
         )
     }
 
+    /** 정렬 오류별로 최대 세 사례와 주변 문맥을 골라 다시 연습할 위치를 안내한다. */
     private fun improvements(entries: List<ListeningAlignmentEntry>, locale: String): List<String> {
         val result = mutableListOf<String>()
         val advice = linkedMapOf(
@@ -71,6 +77,8 @@ internal object ListeningDictation {
             "ORDER" to "각 단어를 따로 맞히기보다 앞뒤 표현을 한 덩어리로 다시 들어 보세요.",
             "SUBSTITUTION" to "비슷하게 들린 소리를 원문과 비교하며 해당 구간을 다시 확인해 보세요.",
         )
+
+        // 오류 유형별 예시를 먼저 고른 뒤 첫 오류 주변을 잘라, 원문과 답변을 같은 창으로 보여 준다.
         advice.forEach { (status, detail) ->
             val sample = entries.filter { it.status == status }.take(3)
             if (sample.isNotEmpty()) {

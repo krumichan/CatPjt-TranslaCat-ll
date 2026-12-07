@@ -12,9 +12,15 @@ internal class SpeakingAudioRetention(
     private val work: SpeakingUnitOfWork, private val store: SpeakingAudioStore,
     private val onFailure: (String) -> Unit,
 ) {
+    /** 사용자의 삭제 가능 음성을 선점하고 논리 삭제 시각과 임대를 저장한다.
+     * 대상이 없거나, 물리 삭제됐거나, 다른 임대 또는 보존 기간이 유효하면 null을 반환한다.
+     */
     suspend fun claim(userId: Long, audioId: Long): SpeakingAudioDeleteClaim? = work.write(userId) {
         val audio = records.audioById(userId, audioId) ?: return@write null
-        if (audio.physicalDeletedAt != null || audio.deleteLeaseUntil?.isAfter(nowUtc) == true) return@write null
+        if (
+            audio.physicalDeletedAt != null ||
+            audio.deleteLeaseUntil?.isAfter(nowUtc) == true
+        ) return@write null
         if (audio.deletedAt == null && audio.retentionUntil.isAfter(nowUtc)) return@write null
 
         // 사용자 잠금 아래 신고 연장과 삭제를 직렬화하고, 선택된 삭제는 재시작 후에도 같은 객체로 제한한다.
@@ -42,12 +48,18 @@ internal class SpeakingAudioRetention(
         true
     }
 
+    /** 보존 기한이 지난 음성을 한 차례 처리하고 물리 삭제가 기록된 건수를 반환한다.
+     * 취소 시 임대를 해제하고 취소를 전파한다. 일반 오류는 해당 건의 임대를 해제하고 오류 유형을 알린다.
+     */
     suspend fun runOnce(pendingOnly: Boolean = false): Int {
+        // 조회에서는 후보와 소유자만 찾고, 실제 삭제 직전에 사용자 잠금에서 임대를 다시 확보한다.
         val due = work.read {
             records.dueAudio(nowUtc, 100, pendingOnly).mapNotNull { audio ->
                 records.audioOwner(audio.id)?.let { it to audio.id }
             }
         }
+
+        // DB 밖의 삭제가 성공한 뒤에도 기존 토큰을 가진 경우에만 완료 수에 포함한다.
         var completed = 0
         for ((userId, id) in due) {
             val claim = claim(userId, id) ?: continue

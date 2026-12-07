@@ -13,6 +13,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 class SpeakingEvaluationExecutionTest {
+    /** 67개 Python 평가·코칭 사례를 합성 공급자로 재생해 동적 스키마·프롬프트·비용 한도·결과 및 재시도 횟수를 비교한다. */
     @Test
     fun `평가와 코칭 원본67개 결과 프롬프트 동적Schema 실패 재시도를 보존한다`() = runBlocking {
         // 준비: 원본 Python 업무를 합성 Provider로 직접 실행한 자료를 사용한다.
@@ -78,6 +79,7 @@ class SpeakingEvaluationExecutionTest {
         }
     }
 
+    /** 모델 응답 프로토콜 오류를 받으면 점수나 일반 공급자 오류로 대체하지 않고 같은 코드로 한 번만 호출하는지 확인한다. */
     @Test
     fun `새 모델 protocol 실패는 기존 점수 또는 모델 실패로 숨기지 않는다`() = runBlocking {
         // 준비
@@ -104,6 +106,7 @@ class SpeakingEvaluationExecutionTest {
     }
 }
 
+/** 기준 오류 이름을 읽어 실제 실행기가 사용하는 공급자 상태·신호·실패 코드가 포함된 예외를 반환한다. */
 private fun evaluationFixtureFailure(error: String): ModelExecutionFailure {
     val status = if (error == "SAFETY_400") 400 else error.toIntOrNull()
     val signal = when (error) {
@@ -112,6 +115,8 @@ private fun evaluationFixtureFailure(error: String): ModelExecutionFailure {
         "SAFETY_SIGNAL", "SAFETY_400" -> "SAFETY"
         else -> null
     }
+
+    // 공급자의 별도 상태·신호와 호출자에게 전달하는 공통 코드를 각각 조립한다.
     val code = when (error) {
         "REFUSAL" -> "REFUSAL"
         "TIMEOUT", "SDK_TIMEOUT" -> "PROVIDER_TIMEOUT"

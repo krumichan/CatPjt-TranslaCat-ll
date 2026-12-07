@@ -34,12 +34,17 @@ internal class HttpLevelTestAi(
         require(apiKey.isNotBlank() && '\r' !in apiKey && '\n' !in apiKey && concurrency in 1..8)
     }
 
+    /** 세션·슬롯·이력과 선택적 음성 예약을 내부 모델 요청으로 변환해 문항을 생성한다. 공통 동시성 한도 및 요청 제한 시간을 적용한다. */
     override suspend fun generate(context: LevelGenerationContext, upload: LevelAudioUpload?): LevelQuestionData {
         val ctx = context;
         val session = ctx.session;
         val slot = LevelTestRules.slot(ctx.number)
+
+        // 슬롯이 정해져야 아래 요청에 문항 유형, 이전 점수와 다양성 문맥을 같은 생성 키로 보낼 수 있다.
         val payload = buildJsonObject {
-            put("requestId", ctx.requestKey); put("idempotencyKey", ctx.requestKey); put("sessionId", session.id)
+            put("requestId", ctx.requestKey);
+            put("idempotencyKey", ctx.requestKey);
+            put("sessionId", session.id)
             put("questionNumber", ctx.number); put("totalQuestions", 20); put("domain", slot.domain.name); put(
             "itemType", slot.itemType.name,
         )
@@ -81,9 +86,12 @@ internal class HttpLevelTestAi(
                 } ?: JsonNull,
             )
         }
+
+        // 요청 조립이 끝난 뒤 실제 외부 호출에만 공통 실행 제어를 적용한다.
         return generic { generation.generate(payload, upload, Instant.now().plusSeconds(timeoutSeconds)) }
     }
 
+    /** 문항 영역에 맞는 평가기를 호출한다. 쓰기와 듣기는 텍스트를 읽고, 그 외 평가 경로에는 녹음 바이트가 필요하다. */
     override suspend fun evaluate(
         session: LevelSession, item: LevelItem, response: LevelSubmission, audio: ByteArray?,
     ): LevelEvaluationData {
@@ -95,11 +103,14 @@ internal class HttpLevelTestAi(
         if (item.data.domain == LevelTestDomain.LISTENING) return generic {
             listeningEvaluation.evaluate(session, item, response, deadline)
         }
+
+        // 텍스트 평가 경로를 지난 뒤에만 필수 녹음을 확인해 말하기 평가기로 전달한다.
         return generic {
             speakingEvaluation.evaluate(session, item, response, checkNotNull(audio), deadline)
         }
     }
 
+    /** 모범 답 텍스트를 합성해 바이트와 MIME을 반환한다. 같은 문항 키와 전체 기한을 유지해 허용된 기술 오류만 재시도한다. */
     override suspend fun synthesize(
         session: LevelSession, item: LevelItem, text: String, policy: LevelTestContext,
     ): LevelAudioBytes {
@@ -118,7 +129,11 @@ internal class HttpLevelTestAi(
                     )
                     return@generic LevelAudioBytes(result.audioBytes, result.contentType)
                 } catch (failure: ModelExecutionFailure) {
-                    if (!failure.retryable || attempt >= policy.automaticRetryLimit || Instant.now() >= deadline) throw failure
+                    if (
+                        !failure.retryable ||
+                        attempt >= policy.automaticRetryLimit ||
+                        Instant.now() >= deadline
+                    ) throw failure
                     attempt++
                 }
             }

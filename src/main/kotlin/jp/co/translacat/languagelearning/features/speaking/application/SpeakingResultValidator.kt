@@ -18,6 +18,7 @@ internal object SpeakingResultValidator {
         else scored(request, response)
     }
 
+    /** 점수형 모델 응답의 버전·평가 상태·근거를 저장 요청과 대조한다. 기준에 맞지 않는 응답의 저장을 예외로 막는다. */
     private fun scored(request: JsonObject, response: JsonObject) {
         // 상태·버전·종합 점수부터 검사하며 사전검사 실패의 빈 metric 응답은 별도 합법 경로다.
         val status = response.text("status")?.uppercase()
@@ -36,6 +37,8 @@ internal object SpeakingResultValidator {
             require(response["overallScore"].missing())
             require(response.rows("profileSignals").isEmpty())
         }
+
+        // 먼저 결정한 전체 상태에 따라 AI 전 사전검사 실패와 항목별 평가 응답의 필수 구조를 다르게 확인한다.
         val precheck = !evaluated && metrics != null && metrics.isEmpty()
         if (precheck) {
             require(response["evaluationConfidence"].missing() && eligibility != null)
@@ -114,6 +117,7 @@ internal object SpeakingResultValidator {
         }
     }
 
+    /** 점수 없는 코칭 출력의 원문 지문과 발화 버전을 검증한다. 인용을 복원할 수 없거나 출처가 다르면 예외를 던진다. */
     private fun coaching(job: SpeakingJobRecord, response: JsonObject) {
         // 코칭 정책·snapshot 결합과 실제 인식 발화의 revision/hash를 저장 직전에 다시 확인한다.
         val request = job.request
@@ -126,6 +130,8 @@ internal object SpeakingResultValidator {
         require(items != null && items.size <= 3)
         val turns = request.rows("userTurns").map { it.jsonObject }.associateBy { it.text("turnId") }
         val observations = mutableSetOf<String?>()
+
+        // 고정된 요청과 응답 구조를 확인한 뒤 코칭 항목마다 발화를 찾고 인용 범위를 검증한다.
         items.forEach { entry ->
             val item = entry.jsonObject
             val evidence = item.getValue("evidence").jsonObject

@@ -30,6 +30,7 @@ class WritingReviewExecutionRetryTest {
     /** 가이드 작문 검증의 시간 초과만 남은 전체 마감 안에서 같은 후보로 재시도한다. */
     @Test
     fun `가이드 후보 검증 시간 초과 시 전체 마감만큼 한 번 더 요청한다`() = runBlocking {
+        // 재시도 가능한 작문 유형과 전체 마감의 경계값을 고정 시각에서 각각 비교한다.
         val initial = Instant.parse("2026-12-04T00:00:00Z")
         val firstDeadline = initial.plusSeconds(30)
         val draft = WritingCandidatePolicy.parse(golden.getValue("localized").jsonObject)
@@ -60,6 +61,8 @@ class WritingReviewExecutionRetryTest {
                 execution.assess(input, draft, "deadline-case", firstDeadline, recoveryDeadlineUtc = overall)
             }
 
+
+            // 마감 이외의 요청 내용은 같아야 같은 후보에서 실패를 재검증한다는 계약이 유지된다.
             assertEquals("MODEL_DEADLINE_EXCEEDED", failure.code)
             val first = commands.first()
             assertEquals(firstDeadline, first.deadlineUtc)
@@ -67,6 +70,7 @@ class WritingReviewExecutionRetryTest {
         }
     }
 
+    /** 원본 보존 결과가 서로 모순되면 동일한 추적 ID로 한 번만 재검증하고 유효한 응답을 채택해야 한다. */
     @Test
     fun `일반 복구본의 프로토콜 실패는 같은 후보로 한 번만 재검증한다`() = runBlocking {
         // 준비: 첫 응답의 source 상태·문제 목록만 모순되게 한다.
@@ -111,6 +115,7 @@ class WritingReviewExecutionRetryTest {
         assertEquals("PASS", result.review.sourcePreservation?.status)
     }
 
+    /** 근거 선택이 중복되거나 허용 목록을 벗어나거나 자료형이 틀리면 응답을 거부해야 한다. */
     @Test
     fun `번역 검증은 중복 목록과 알 수 없는 근거 키를 승인하지 않는다`() = runBlocking {
         // 준비: 실제 번역 검증 스키마에서 O1은 값 하나만 가진다.
@@ -150,6 +155,7 @@ class WritingReviewExecutionRetryTest {
         }
     }
 
+    /** 일반 평가의 명시적 거부와 독립 재판정의 제공자 오류가 각각 한 호출로 끝나는지 확인한다. */
     @Test
     fun `합법적 Provider 거부와 재판정 실패는 추가 호출하지 않는다`() = runBlocking {
         // 준비: 출력 대신 명시적 거부와 재시도 가능한 Provider 실패를 각각 반환한다.

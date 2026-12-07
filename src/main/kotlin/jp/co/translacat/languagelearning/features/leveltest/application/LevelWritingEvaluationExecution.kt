@@ -19,6 +19,7 @@ internal class LevelWritingEvaluationExecution(
     private val writing: WritingEvaluationExecution,
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    /** 제출된 레벨 쓰기 답안을 공통 루브릭으로 채점한다. 두 번의 시도와 전체 기한을 지키고 취소는 호출자에게 전파한다. */
     suspend fun evaluate(
         session: LevelSession, item: LevelItem, response: LevelSubmission,
         deadline: Instant,
@@ -49,6 +50,8 @@ internal class LevelWritingEvaluationExecution(
                     throw LevelTestException(provider.code, provider.status, "Writing 평가 실행에 실패했습니다.")
             }
         }
+
+        // 유효한 결과를 얻지 못한 경우 마지막 실패를 변환한다. 시도를 시작하지 못한 경우에는 기한 초과로 처리한다.
         val code = (failure as? ModelExecutionFailure)?.code
             ?: (failure as? WritingEvaluationProtocolException)?.code ?: "AI_EVALUATION_DEADLINE_EXCEEDED"
         val status =
@@ -60,6 +63,7 @@ internal class LevelWritingEvaluationExecution(
         )
     }
 
+    /** 제출 텍스트가 있는 레벨 쓰기 문항을 모델 요청으로 변환한다. 세션의 언어와 과제 자료를 쓰며 평가를 실행하지 않는다. */
     internal fun request(key: String, session: LevelSession, item: LevelItem, response: LevelSubmission): JsonObject =
         buildJsonObject {
             put("requestId", key)
@@ -79,6 +83,8 @@ internal class LevelWritingEvaluationExecution(
                 ),
             )
             put("learningProfileSummary", JsonNull)
+
+            // 고정 평가 항목을 채운 뒤 이 문항에만 적용되는 원문과 과제 제약을 붙인다.
             put("taskType", item.data.itemType.name)
             put("translationSourceText", item.data.referencePayload["translationSourceText"] ?: JsonNull)
             listOf("providedFacts", "requiredIntents", "responseConstraints").forEach {
@@ -86,6 +92,7 @@ internal class LevelWritingEvaluationExecution(
             }
         }
 
+    /** 공통 쓰기 결과를 레벨별 점수·근거로 변환한다. 원문 반복 피드백과 중복 설명을 걸러내며 결과 저장은 호출자가 담당한다. */
     internal fun response(
         key: String, session: LevelSession, item: LevelItem,
         result: WritingEvaluationResult,
@@ -110,12 +117,18 @@ internal class LevelWritingEvaluationExecution(
         if (result.scores.overall < 90) {
             val explanation =
                 payload.getValue("explanation").jsonObject.getValue("originText").jsonPrimitive.content.trim()
-            if (explanation.isNotEmpty() && !repetition(
-                    item.data.promptText, explanation,
-                ) && explanation !in improvements
+            if (
+                explanation.isNotEmpty() &&
+                !repetition(
+                    item.data.promptText,
+                    explanation,
+                ) &&
+                explanation !in improvements
             )
                 improvements += explanation
         }
+
+        // 사용자가 읽는 보정 설명을 만든 다음 점수와 구조화된 근거를 각각의 응답 필드로 만든다.
         val scores = result.scores
         val values = listOf(
             "MEANING" to scores.meaning, "GRAMMAR" to scores.grammar,

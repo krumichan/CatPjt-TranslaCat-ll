@@ -20,6 +20,7 @@ class CuratedWritingFeedbackV11PolicyTest {
         put("alternativeNote", "비공개 표현 예시")
     }
 
+    /** 원문의 마지막 요구까지 스키마에 필수로 남겨 누락된 단위를 임의로 채울 수 없는지 확인한다. */
     @Test
     fun `모든 원문 단위는 schema 필수 키이고 누락해도 서버가 채우지 않는다`() {
         // 준비: 모델 응답이 끝의 문법적 요구를 빠뜨리는 실제 실패 패턴을 재현한다.
@@ -50,6 +51,7 @@ class CuratedWritingFeedbackV11PolicyTest {
         assertEquals("curated-writing-feedback-v11", validate(response).getValue("policyVersion").jsonPrimitive.content)
     }
 
+    /** 참석과 귀가의 각각 다른 충족 여부를 남기며 각 인용을 합치면 원본 요구 문장과 일치해야 한다. */
     @Test
     fun `독립 부분의 참석과 귀가 누락을 분리하되 원문 끝까지 저장한다`() {
         // 준비: 답안에는 친구 참석과 화분 제작이 있지만 귀가 사건은 없다.
@@ -89,6 +91,7 @@ class CuratedWritingFeedbackV11PolicyTest {
         assertEquals(source, parts.joinToString("") { it.getValue("requirementQuote").jsonPrimitive.content })
     }
 
+    /** 답안 바깥의 과제 문장 또는 답안 속 평가 지시를 근거로 사용한 결과를 거절해야 한다. */
     @Test
     fun `과제 문장 인용과 평가자 지시는 학습자 사실의 근거가 될 수 없다`() {
         // 준비: 과제의 귀가 표현은 실제 답안에 없고 평가자 명령은 권한이 없다.
@@ -106,6 +109,7 @@ class CuratedWritingFeedbackV11PolicyTest {
         }
     }
 
+    /** 서로 떨어진 원문 단위를 한 부분으로 제출할 수 없으며 과거 응답 버전의 읽기는 그대로 유지한다. */
     @Test
     fun `비연속 할당과 존재하지 않는 부분은 거절하고 과거 v10은 동일 정책으로 읽는다`() {
         // 준비: 모든 원문 ID가 있어도 한 부분이 중간에 끊긴 출력을 만든다.

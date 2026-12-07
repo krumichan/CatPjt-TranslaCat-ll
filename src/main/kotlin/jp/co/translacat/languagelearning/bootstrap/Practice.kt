@@ -17,6 +17,7 @@ import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
 
+/** 일반 연습 기능이 활성화된 경우 학습 설정, 공용 모델, 상태 저장과 복구 작업을 내부 라우트에 연결한다. */
 internal suspend fun Application.configurePractice() {
     fun setting(key: String) = environment.config.propertyOrNull(key)?.getString()
     if (setting("practice.enabled")?.toBooleanStrictOrNull() != true) return
@@ -41,6 +42,8 @@ internal suspend fun Application.configurePractice() {
             ModelTier.valueOf(setting("practice.generationTier") ?: "SOL"),
         ),
     )
+
+    // 업무 상태와 발행 경계를 준비한 다음 HTTP를 등록한다. 복구 루프도 같은 작업 계약을 사용한다.
     routing {
         practiceRoutes(
             context, PracticeReadService(work, publication), PracticeAnswerService(work, publication),

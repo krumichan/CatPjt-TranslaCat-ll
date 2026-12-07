@@ -15,6 +15,7 @@ class CuratedWritingFeedbackV10PolicyTest {
         put("alternativeNote", "참고답안만의 비공개 구체적인 장소")
     }
 
+    /** 예시의 고유 정보가 동일 학습자 답안의 공개 조건과 판정 입력을 바꾸지 않는지 세 작문 유형에서 확인한다. */
     @Test
     fun `참고답안의 장소와 표현을 바꿔도 모든 유형의 새 판정 입력은 달라지지 않는다`() {
         // 준비: 공개 조건과 학습자 답안이 같은 상태에서 참고 예시만 변경한다.
@@ -35,6 +36,7 @@ class CuratedWritingFeedbackV10PolicyTest {
         }
     }
 
+    /** v8 형식과 새 입력의 공개 사실·조건·답안이 일치하고 예시의 사용만 바뀌는지 확인한다. */
     @Test
     fun `기존 v8 GUIDED 입력과 새 입력은 같은 공개 사실 조건 답안과 source unit을 가진다`() {
         // 준비
@@ -52,6 +54,7 @@ class CuratedWritingFeedbackV10PolicyTest {
             CuratedWritingFeedbackV10Policy.schema(ctx, requirements, segments))
     }
 
+    /** 정성 피드백 저장이 원본 JSON을 바꾸거나 공식 점수·프로필 필드를 만들지 않아야 한다. */
     @Test
     fun `합성 충족 판정은 원문과 새 정책 identity를 보존하고 공식 점수를 만들지 않는다`() {
         // 준비: 의미의 실제 정답 여부는 고정 답안 실모델 검증에서 별도로 확인한다.
@@ -69,6 +72,7 @@ class CuratedWritingFeedbackV10PolicyTest {
         assertTrue(saved.getValue("necessaryCorrections").jsonArray.isEmpty())
     }
 
+    /** 긴 요구의 문장 끝과 별도 권한이 빠진 응답을 거절하고 전체 범위를 제출한 응답만 받아야 한다. */
     @Test
     fun `긴 조건의 문법 꼬리와 별도 출처를 명시해도 누락한 모델 범위를 자동 보정하지 않는다`() {
         // 준비: 실모델이 의미 내용 뒤의 요구 문구를 빠뜨린 형태를 구조 회귀로 고정한다.
@@ -96,6 +100,7 @@ class CuratedWritingFeedbackV10PolicyTest {
         ).getValue("policyVersion").jsonPrimitive.content)
     }
 
+    /** 불확실한 요구별로 하나의 근거가 필요하고, 근거를 누락하거나 확정 판정에 붙이면 거절해야 한다. */
     @Test
     fun `불확실 부분은 정확히 하나의 근거 설명이 필요하며 누락 중복이나 무관한 설명을 거절한다`() {
         // 준비
@@ -116,6 +121,7 @@ class CuratedWritingFeedbackV10PolicyTest {
         assertFailsWith<IllegalArgumentException> { save(JsonObject(met + ("uncertainties" to buildJsonArray { add(note) }))) }
     }
 
+    /** 원문에 없는 인용, 점수, 공개하지 않은 조건을 정성 결과에 저장할 수 없어야 한다. */
     @Test
     fun `새 의미 기준도 허위 인용과 임의 점수 및 숨은 조건 필드를 거절한다`() {
         // 준비

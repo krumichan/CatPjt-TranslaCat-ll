@@ -135,11 +135,15 @@ private suspend inline fun <reified T> ApplicationCall.jsonBody(): T {
     }
 }
 
+/** 요청 채널을 한 번 소비한다. 헤더 크기 또는 실제 누적 바이트가 상한을 넘으면 413을 반환한다. */
 private suspend fun ApplicationCall.boundedBytes(limit: Int): ByteArray {
+    // 알려진 초과 요청은 본문을 읽거나 버퍼를 만들기 전에 거절한다.
     val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     if (declared != null && (declared < 0 || declared > limit)) throw LevelTestException(
         "PAYLOAD_TOO_LARGE", 413, "요청 크기 제한을 초과했습니다.",
     )
+
+    // 길이가 생략된 전송도 같은 제한을 받도록, 각 조각은 누적 크기를 검사한 뒤 버퍼에 쓴다.
     val input = receiveChannel();
     val output = ByteArrayOutputStream();
     val buffer = ByteArray(8192)
@@ -149,10 +153,14 @@ private suspend fun ApplicationCall.boundedBytes(limit: Int): ByteArray {
         if (output.size().toLong() + count > limit) throw LevelTestException(
             "PAYLOAD_TOO_LARGE", 413, "요청 크기 제한을 초과했습니다.",
         )
+
+        // 아직 들어온 데이터가 없으면 다음 읽기 전에 코루틴이 다른 작업을 실행할 기회를 준다.
         if (count == 0) {
-            kotlinx.coroutines.yield(); continue
+            kotlinx.coroutines.yield();
+            continue
         }
         output.write(buffer, 0, count)
     }
+
     return output.toByteArray()
 }

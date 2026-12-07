@@ -20,7 +20,7 @@ import java.time.LocalDate
 
 private const val PLAN_ROOT = "/internal/v1/language-learning/writing/curated/plans"
 
-/** 기능 flag가 켜진 별도 경로만 설치한다. 읽기·재고 보충은 모델 호출을 만들지 않는다. */
+/** 내부 인증이 확인한 사용자의 쓰기 계획 미리보기·수정·응답 경로를 등록한다. 준비본 교체는 QA 모드에 한해 허용한다. */
 internal fun Route.curatedWritingPlanRoutes(
     store: CuratedWritingPlanStore,
     settings: SettingsServiceOperations,
@@ -35,8 +35,12 @@ internal fun Route.curatedWritingPlanRoutes(
             rePractice, qaOnly, settings.adminPolicy().reviewAvailableDays)
     }
 
+
+    // 인증 주체의 활성 설정과 정책을 계획 요청에 넣으며 날짜나 언어를 클라이언트 본문에서 받지 않는다.
     authenticate(INTERNAL_AUTH) {
         get("$PLAN_ROOT/config") { call.respond(store.config(qaOnly)) }
+
+        // 계획 미리보기와 생성의 공통 요청을 검증한다. 실제 생성에서만 일부 배정 동의를 받고 QA에서만 카탈로그를 지목한다.
         for (preview in listOf(false, true)) {
             post(if (preview) "$PLAN_ROOT/preview" else PLAN_ROOT) {
                 call.planResult {
@@ -44,7 +48,10 @@ internal fun Route.curatedWritingPlanRoutes(
                     val allowed = setOf("writingType", "targetItemCount", "rePractice") +
                         (if (preview) emptySet() else setOf("allowPartial")) +
                         (if (qaOnly) setOf("catalogIds") else emptySet())
-                    require(body.keys.all { it in allowed } && body.keys.containsAll(setOf("writingType", "targetItemCount"))) {
+                    require(
+                        body.keys.all { it in allowed }
+                        && body.keys.containsAll(setOf("writingType", "targetItemCount"))
+                    ) {
                         "WRITING_REQUEST_INVALID"
                     }
                     val type = runCatching { WritingType.valueOf(body.string("writingType")) }.getOrNull()
@@ -66,6 +73,8 @@ internal fun Route.curatedWritingPlanRoutes(
                 }
             }
         }
+
+        // 현재 사용자를 기준으로 저장 계획과 날짜별 이력을 읽어 다른 소유자의 공개 ID 요청을 격리한다.
         get("$PLAN_ROOT/{setId}") {
             call.planResult {
                 val request = call.context()
@@ -84,6 +93,8 @@ internal fun Route.curatedWritingPlanRoutes(
                     ?: error("WRITING_SET_NOT_FOUND")
             }
         }
+
+        // 목표 변경·복원·삭제는 현재 계획 리비전을 사용해 동시 수정의 오래된 요청을 식별한다.
         post("$PLAN_ROOT/{setId}/target") {
             call.planResult {
                 val body = call.planBody()
@@ -108,6 +119,8 @@ internal fun Route.curatedWritingPlanRoutes(
                 store.delete(call.context(), call.publicId("setId"), body.integer("planRevision"))
             }
         }
+
+        // 답안은 사용자가 본 원래 문항 리비전을 요구해 교체된 문제의 본문으로 제출되지 않게 한다.
         post("$PLAN_ROOT/items/{itemId}/answers") {
             call.planResult {
                 val body = call.planBody()
@@ -115,6 +128,8 @@ internal fun Route.curatedWritingPlanRoutes(
                 store.submit(call.context(), call.publicId("itemId"), body.string("answer"), body.string("contentRevision"))
             }
         }
+
+        // QA에서 이미 준비한 후보는 요청 키와 계획·콘텐츠 리비전이 일치하는 경우에만 교체한다.
         if (qaOnly) {
             post("$PLAN_ROOT/items/{itemId}/replacement") {
                 call.planResult {
@@ -125,6 +140,7 @@ internal fun Route.curatedWritingPlanRoutes(
                 }
             }
         }
+
         post("$PLAN_ROOT/answers/{answerId}/feedback/retry") {
             call.planResult {
                 require(call.planBody().isEmpty()) { "WRITING_REQUEST_INVALID" }
@@ -151,6 +167,7 @@ private fun JsonObject.integer(key: String): Int =
 private fun JsonObject.boolean(key: String): Boolean = if (key !in this) false else
     (this[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: error("WRITING_REQUEST_INVALID")
 
+/** 계획 작업 결과를 반환하고 알려진 입력·누락·상태 충돌을 대응 HTTP 오류로 변환한다. 다른 예외는 전파한다. */
 private suspend fun ApplicationCall.planResult(action: suspend () -> JsonObject) {
     val result = try { action() } catch (failure: Exception) {
         val code = failure.message.orEmpty()
@@ -170,5 +187,6 @@ private suspend fun ApplicationCall.planResult(action: suspend () -> JsonObject)
         respond(status, InternalApiError(code, "Writing 계획 요청을 처리할 수 없습니다."))
         return
     }
+
     respond(result)
 }

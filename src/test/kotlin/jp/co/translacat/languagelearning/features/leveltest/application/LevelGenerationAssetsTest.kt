@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 
 class LevelGenerationAssetsTest {
+    /** 문항 유형·난이도·설계 유무에 따른 스키마와 모델 프롬프트를 재현하고, 음성 업로드 정보는 프롬프트에 포함되지 않음을 확인한다. */
     @Test
     fun `Python 생성 특화 Schema와 프롬프트를 모든 문항 유형에서 보존한다`() {
         // 준비: 현재 원본 Python의 문항·band·설계 유무별 60개 합성 계약이다.
@@ -22,7 +23,7 @@ class LevelGenerationAssetsTest {
             val fixture = element.jsonObject
             val request = fixture.getValue("request").jsonObject
 
-            // 실행
+            // 같은 요청으로 스키마와 프롬프트를 따로 만들어 두 공개 계약을 각각 비교할 수 있게 한다.
             val schema = LevelGenerationAssets.schema(request, fixture.getValue("requirePlan").jsonPrimitive.boolean)
             val prompt = LevelGenerationAssets.prompt(
                 request, 1, listOf("합성 이전 거부", "Synthetic rejection"), fixture["designs"] as? JsonArray,

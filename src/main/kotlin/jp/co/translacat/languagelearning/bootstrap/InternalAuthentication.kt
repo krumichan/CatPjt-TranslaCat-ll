@@ -11,11 +11,14 @@ import jp.co.translacat.languagelearning.shared.http.InternalApiError
 import jp.co.translacat.languagelearning.shared.security.*
 import java.time.Clock
 
+/** 활성 내부 API용 인증 공급자를 등록한다. 사용자·관리자·서비스·계정 삭제 토큰에 각각 필요한 목적과 권한을 검사하며 필요 시 사용자 활성 상태를 조회한다. */
 internal fun Application.configureInternalAuthentication(
     settings: InternalApiSettings, clock: Clock = Clock.systemUTC(),
     userActive: suspend (Long) -> Boolean = { true },
 ) {
     check(settings.enabled)
+
+    // 활성 설정을 확인한 뒤 개별 용도별 인증을 등록한다. 이후 라우트에서 필요한 인증 이름을 선택할 수 있다.
     install(Authentication) {
         configureKeywordAuthentication(settings, clock, userActive)
         // 계정 삭제 토큰은 기존 USER/ADMIN/설정 조회 토큰과 용도를 공유하지 않는다.

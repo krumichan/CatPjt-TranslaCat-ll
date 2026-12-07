@@ -14,8 +14,10 @@ import kotlin.test.assertTrue
 
 /** 새 기능은 이 테스트가 만든 로컬 DB에만 쓴다. V008의 기존 설정/성장은 보존한다. */
 class WritingSchemaIntegrationTest {
+    /** 격리 DB를 V008에서 현재 버전으로 갱신해 기존 설정값을 보존하고 새 쓰기 상태와 복합 소유권 제약을 추가하는지 확인한다. */
     @Test
     fun `V008 데이터 보존 후 Writing 상태와 생성 증거를 추가한다`() = LocalScratchMysql.use { db ->
+        // 처음부터 현재 버전을 만들지 않고 V008의 기록을 채운 다음 실제 갱신 경로로 넘긴다.
         val settings = db.settings()
         Flyway.configure()
             .dataSource(settings.jdbcUrl, settings.username, settings.password)
@@ -39,6 +41,8 @@ class WritingSchemaIntegrationTest {
                 )
             }
         }
+
+        // V008을 채운 상태에서 정상 기동과 같은 마이그레이션을 실행한다.
         DatabaseFactory(settings).use { factory ->
             assertEquals(CurrentSchema.MIGRATION_COUNT - 8, factory.migrationReport.migrationsExecuted)
             assertEquals(CurrentSchema.VERSION, factory.migrationReport.schemaVersion.toInt())
@@ -55,6 +59,8 @@ class WritingSchemaIntegrationTest {
                     "SELECT default_daily_sentence_count FROM language_learning_admin_setting WHERE id='DEFAULT'",
                 ),
             )
+
+            // 설정이 보존됐음을 확인한 뒤 새 테이블과 문항·소유자의 복합 외래 키를 대조한다.
             val tables = setOf(
                 "language_learning_daily_set", "language_learning_daily_item",
                 "language_learning_writing_answer", "language_learning_writing_evaluation",
@@ -117,6 +123,8 @@ class WritingSchemaIntegrationTest {
                 }
             }
         }
+
+        // 호환 행과 제약을 검사한 뒤 검증 전용 기동이 DDL이나 저장값을 다시 쓰지 않는지 확인한다.
         DatabaseFactory(settings.copy(migrationMode = MigrationMode.VALIDATE)).use { factory ->
             assertEquals(0, factory.migrationReport.migrationsExecuted)
         }

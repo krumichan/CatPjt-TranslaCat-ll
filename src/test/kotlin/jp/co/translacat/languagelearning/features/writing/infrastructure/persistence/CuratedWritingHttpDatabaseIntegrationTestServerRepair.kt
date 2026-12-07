@@ -59,6 +59,7 @@ class CuratedWritingHttpDatabaseIntegrationTestServerRepair {
         expectedFeedback = "FAILED", expectedOptional = null,
     )
 
+    /** 격리 MySQL과 실제 인증 라우트에 지정 답안을 제출해 V14 결과와 모델 호출 수를 검사한다. 저장 결과의 재조회·중복과 소유권 경계도 확인한다. */
     private fun exercise(model: CuratedWritingSemanticV14TestModel, free: Boolean, answer: String,
                          expectedCalls: Int, expectedFeedback: String, expectedOptional: String?) = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -106,6 +107,8 @@ class CuratedWritingHttpDatabaseIntegrationTestServerRepair {
                 val feedback = attempt.getValue("feedback").jsonObject
                 assertEquals(expectedFeedback, feedback.string("status"))
                 assertEquals(JsonNull, attempt.getValue("evaluation"))
+
+                // 선택 제안 단계까지 도달한 응답만 별도의 수리 계획 지문과 선택 제안 상태를 검사한다.
                 if (expectedOptional != null) {
                     val result = feedback.getValue("result").jsonObject
                     assertEquals("curated-writing-feedback-v14", result.string("policyVersion"))

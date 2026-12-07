@@ -13,6 +13,9 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
             completeSpeaking(session, skipEvaluation)
         }
 
+    /** 사용자 소유 낭독 문항의 평가 제출을 저장한다. 같은 문항을 다시 호출하면 이미 저장된 결과를 반환한다.
+     * 미완료 앞 문항, 제출 요건 미달, 지원하지 않는 모드 또는 만료된 세션은 거절한다.
+     */
     suspend fun submitProblem(userId: Long, sessionId: Long, problemIndex: Int): SpeakingResultRecord =
         work.write(userId) {
             // 제출 응답 유실은 완료 후에도 재조회할 수 있지만 새 문제는 활성 세션에서만 제출한다.
@@ -25,6 +28,8 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
             val session = stored.expireIfNeeded(nowUtc)
             if (session != stored) records.saveSession(session)
             if (!session.active) throw SpeakingFailure("SESSION_NOT_ACTIVE")
+
+            // 기존 제출의 재조회가 아닌 경우에만 앞 문항과 유효한 녹음을 확인해 다음 문항으로 건너뛰지 않게 한다.
             val submitted = records.results(sessionId).filter { it.problemIndex > 0 }
             if (submitted.count { it.problemIndex < problemIndex } != problemIndex - 1) throw SpeakingFailure(
                 "EVALUATION_FAILED",
@@ -35,7 +40,9 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
                     .toDouble() / included.size < .80) {
                 throw SpeakingFailure("EVALUATION_FAILED")
             }
-            if (problemIndex < problemCount && attempts.none { !it.content.assistantText.isNullOrBlank() }) throw SpeakingFailure(
+            if (problemIndex < problemCount &&
+                attempts.none { !it.content.assistantText.isNullOrBlank() }
+            ) throw SpeakingFailure(
                 "EVALUATION_FAILED",
             )
 
@@ -62,8 +69,11 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
             checkNotNull(records.result(sessionId, problemIndex))
         }
 
+    /** 만료 후보를 한 차례 스캔해 실제로 만료 상태가 저장된 세션의 수를 반환한다. */
     suspend fun expireDue(): Int {
         val due = work.read { records.expirable(nowUtc, 100) }
+
+        // 후보를 읽던 시각과 저장 시각 사이에 사용자가 다시 접근할 수 있어 사용자 잠금 안에서 만료를 재검사한다.
         var count = 0
         for ((userId, sessionId) in due) {
             if (work.write(userId) {
@@ -78,9 +88,14 @@ internal class SpeakingSessionState(private val work: SpeakingUnitOfWork) {
     }
 }
 
+/** 현재 트랜잭션에서 활성 세션을 완료하고 학습 이력과 평가 작업을 기록한다.
+ * 완료된 세션은 그대로 반환하며, 현재 평가 정책에서 건너뛸 수 없는 요청은 거절한다.
+ */
 private fun SpeakingTransaction.completeSpeaking(session: SpeakingSessionRecord, skip: Boolean): SpeakingSessionRecord {
     if (session.completedAt != null && session.status != SpeakingSessionStatus.EXPIRED) return session
     if (!session.active) throw SpeakingFailure("SESSION_NOT_ACTIVE")
+
+    // 활성 상태를 확인한 뒤 모드별 요건으로 평가 생략을 허용할지 판정한다.
     val eligibility = SpeakingPolicy.completionEligibility(
         session.snapshot.practiceMode,
         records.turns(session.id).map { it.completionEvidence() },
@@ -103,11 +118,14 @@ private fun SpeakingTransaction.completeSpeaking(session: SpeakingSessionRecord,
             completedAt = nowUtc, lastActivityAt = nowUtc,
         ),
     )
+
+    // 같은 시각에 저장한 세션의 상태와 이력 식별자로 평가 작업을 연결한다.
     recordSpeakingActivity(complete, if (requested && !coaching) "EVALUATING" else "COMPLETED", skip)
     if (requested) enqueueSpeaking(complete, 0, speakingEvaluationRequest(complete, 0))
     return complete
 }
 
+/** 말하기 세션의 고정 참조에 학습 활동을 작성하거나 갱신한다. 기존 생성 시각과 ID를 보존한다. */
 internal fun SpeakingTransaction.recordSpeakingActivity(
     session: SpeakingSessionRecord, status: String, skip: Boolean = false,
 ) {
@@ -122,6 +140,8 @@ internal fun SpeakingTransaction.recordSpeakingActivity(
         put("resultKind", snapshot.resultKind.name)
         put("resultPolicyVersion", snapshot.resultPolicyVersion)
     }
+
+    // 세션 스냅샷에서 메타데이터를 구성한 다음, 기존 활동을 찾아 동일 세션의 완료와 평가가 새 행을 만들지 않게 한다.
     val old = growth.activity(session.userId, "SPEAKING", "ll-speaking-${session.id}")
     GrowthProjector(growth).apply(
         session.userId,

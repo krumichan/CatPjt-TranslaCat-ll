@@ -21,6 +21,7 @@ class LevelWritingEvaluationExecutionTest {
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
     private val dateTime = LocalDateTime.ofInstant(now, ZoneOffset.UTC)
 
+    /** 같은 모델 출력으로 쓰기 루브릭 응답을 재현하고 프롬프트·점수·피드백·레벨 성장용 신호를 Python 기준과 비교한다. */
     @Test
     fun `Python Writing 공유 평가와 Level Test 피드백 계약을 그대로 보존한다`() = runBlocking {
         // 준비: 실제 Python LevelTestService와 WritingService를 합성 Provider로 실행한 golden이다.

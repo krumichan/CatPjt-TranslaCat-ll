@@ -25,6 +25,7 @@ import java.time.Duration
 import java.time.ZonedDateTime
 
 /** 리스닝의 작업·저장소·HTTP 경로를 준비하고 실제 선택한 음성 어댑터를 워커 수명과 함께 관리한다. */
+/** 듣기 기능 활성화 시 트랜잭션, 모델, 선택적 음성 어댑터와 내부 경로를 조립한다. 완료되지 않은 작업과 만료 음성의 정리는 애플리케이션 수명에 따른다. */
 internal suspend fun Application.configureListening() {
     // 내부 인증과 격리 DB 설정이 준비된 경우에만 리스닝 의존성을 연결한다.
     fun value(key: String) = environment.config.propertyOrNull(key)?.getString()
@@ -74,6 +75,8 @@ internal suspend fun Application.configureListening() {
     )
     val profile = ListeningProfileWorker(work)
     val explanation = ListeningExplanationWorker(work, settings, model)
+
+    // 음성·채점·저장 서비스를 준비한 뒤 같은 서비스로 HTTP 라우트와 복구 루프를 연결한다.
     routing {
         listeningRoutes(context, reads, sessions, ListeningGenerationService(work, settings, publication))
     }

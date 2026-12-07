@@ -7,8 +7,12 @@ import kotlinx.serialization.json.*
 internal object CuratedWritingFeedbackRepairAssembly {
     private const val japanesePattern = "^[^\\u1100-\\u11ff\\u3130-\\u318f\\ua960-\\ua97f\\uac00-\\ud7ff\\uffa0-\\uffdc]*$"
 
-    fun schema(context: CuratedWritingFeedbackPolicy.Context,
-               requirements: List<Pair<String, String>>, segments: List<Segment>): JsonObject {
+    /** 고정 요구 사항의 분할 끝점과 가능한 과제 권한만 제공하는 보정 응답 스키마를 생성한다. */
+    fun schema(
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>
+    ): JsonObject {
         val prior = CuratedWritingFeedbackV11Policy.schema(context, requirements, segments)
             .getValue("properties").jsonObject
         val observationIds = (1..maxOf(16, segments.size * 4)).map { "O$it" }
@@ -23,6 +27,8 @@ internal object CuratedWritingFeedbackRepairAssembly {
         val nullableEnd = buildJsonObject {
             put("anyOf", buildJsonArray { add(endRef); add(buildJsonObject { put("type", "null") }) })
         }
+
+        // 마지막 원문 단위는 반드시 닫아야 한다. 그보다 앞의 단위만 null을 허용해 나눌 위치를 선택하게 한다.
         val observations = obj(units.mapValues { (id, sourceUnits) ->
             val original = prior.getValue("observations").jsonObject.getValue("properties").jsonObject
                 .getValue(id).jsonObject.getValue("properties").jsonObject
@@ -48,6 +54,8 @@ internal object CuratedWritingFeedbackRepairAssembly {
             listOf("SPELLING", "INFLECTION", "SYNTAX")))
         if (facts.isNotEmpty()) families += family("TASK_FACT_CONFLICT", facts, listOf(""), listOf("NONE"))
         if (conditions.isNotEmpty()) families += family("TASK_CONDITION_CONFLICT", listOf(""), conditions, listOf("NONE"))
+
+        // 독립 판정의 근거와 공식 교정군을 한 응답으로 정의하고 일본어 학습 문구에는 기존 표현 제한을 적용한다.
         val root = obj(linkedMapOf(
             "answerObservations" to prior.getValue("answerObservations"),
             "observations" to observations,
@@ -62,8 +70,12 @@ internal object CuratedWritingFeedbackRepairAssembly {
         }))).jsonObject
     }
 
-    fun assemble(output: JsonElement, context: CuratedWritingFeedbackPolicy.Context,
-                 requirements: List<Pair<String, String>>): JsonObject {
+    /** 모델이 고른 끝점과 근거 링크를 서버 원문의 연속 조각과 권한으로 변환한다. 알 수 없는 필드나 빠진 범위는 오류다. */
+    fun assemble(
+        output: JsonElement,
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>
+    ): JsonObject {
         try {
             val root = output.jsonObject
             require(root.keys == setOf("answerObservations", "observations", "authorityLinks",
@@ -72,6 +84,8 @@ internal object CuratedWritingFeedbackRepairAssembly {
             require(decisions.keys == requirements.map { it.first }.toSet())
             val units = requirements.associate { (id, source) -> id to CuratedWritingRequirementUnits.compile(id, source) }
             val knownUnits = units.values.flatten().map { it.id }.toSet()
+
+            // 모든 요구와 원문 단위를 서버에서 다시 생성한 뒤 모델이 사용한 사실·조건 ID가 그것만 참조하는지 검사한다.
             val factIds = CuratedWritingFeedbackPolicy.taskFacts(context).map { it.first }.toSet()
             val conditionIds = CuratedWritingFeedbackPolicy.taskConditions(context).map { it.first }.toSet()
             val links = root.getValue("authorityLinks").jsonObject
@@ -119,6 +133,8 @@ internal object CuratedWritingFeedbackRepairAssembly {
                     put("relationChecks", row.getValue("relationChecks"))
                 }
             }
+
+            // 원시 링크 대신 서버가 범위별로 역산한 권한과 순서를 포함한 결과만 이후 검증에 넘긴다.
             return JsonObject(root - "authorityLinks" + ("observations" to JsonObject(normalized)))
         } catch (_: Exception) {
             throw IllegalArgumentException("WRITING_FEEDBACK_REPAIR_ASSEMBLY_INVALID")

@@ -10,13 +10,20 @@ class CuratedWritingFeedbackV9PolicyTest {
     private val answer = "本を読みます。まだ理由は決めていません。"
     private val context = CuratedWritingFeedbackPolicy.Context(WritingType.FREE, buildJsonObject {}, "ko", "ja")
 
+    /** 30개 요구를 6,000개 원문 단위로 펼친 뒤 마지막 요구의 범위 필드, enum 수와 직렬화 바이트 상한을 확인한다. */
     @Test
     fun `서른 요구의 6000 원문 단위는 Provider schema 한도를 넘기지 않는다`() {
+        // 지원하는 요구 개수는 고정하고 요구당 분해할 단위를 늘려 스키마 크기와 분리한다.
         val longRequirements = (1..30).map { index ->
             "C$index" to (1..200).joinToString(" ") { "원문항목$it" }
         }
-        val schema = CuratedWritingFeedbackV9Policy.schema(context, longRequirements,
-            CuratedWritingFeedbackPolicy.segments(answer))
+
+        // 공급자 스키마를 직접 만들고 마지막 요구의 범위에 자유 문자열 필드가 남는지 읽는다.
+        val schema = CuratedWritingFeedbackV9Policy.schema(
+            context,
+            longRequirements,
+            CuratedWritingFeedbackPolicy.segments(answer)
+        )
         val properties = schema.getValue("properties").jsonObject
             .getValue("observations").jsonObject.getValue("properties").jsonObject
         val following = properties.getValue("C30").jsonObject.getValue("properties").jsonObject
@@ -28,12 +35,15 @@ class CuratedWritingFeedbackV9PolicyTest {
             is JsonArray -> value.sumOf(::enumCount)
             else -> 0
         }
+
+        // 단위 수가 충분하다고 확인해야 짧은 스키마가 입력 축소 때문이 아니라는 것을 비교할 수 있다.
         assertEquals(6000, longRequirements.sumOf { CuratedWritingRequirementUnits.compile(it.first, it.second).size })
         assertEquals(buildJsonObject { put("type", "string") }, following.getValue("startUnitId"))
         assertTrue(enumCount(schema) < 1000)
         assertTrue(schema.toString().toByteArray(Charsets.UTF_8).size < 120000)
     }
 
+    /** 요구 키와 뒤 구간의 시작을 공급자 스키마에서 확인한다. 끝 위치와 교정 patch는 저장 단계의 계산에 남긴다. */
     @Test
     fun `고정 C 키와 중간 시작만 요청하고 끝 범위 관계 요약 및 patch를 모델에 요구하지 않는다`() {
         // 준비·실행
@@ -57,6 +67,7 @@ class CuratedWritingFeedbackV9PolicyTest {
         assertTrue(fields.getValue("authorityAssignments").jsonObject.getValue("properties").jsonObject.isEmpty())
     }
 
+    /** 첫 부분과 누락 부분으로 받은 응답에서 요구 원문 전체와 상태를 복원하고 실제 인용과 누락 안내를 분리한다. */
     @Test
     fun `서버가 마지막 단위와 부분 상태를 복원하고 누락 요소를 실제 요소와 분리한다`() {
         // 준비: 자료 선택은 있지만 개인 이유는 아직 없다.
@@ -76,6 +87,7 @@ class CuratedWritingFeedbackV9PolicyTest {
         assertTrue(saved.getValue("necessaryCorrections").jsonArray.isEmpty())
     }
 
+    /** 실제 충돌에 연결된 조건 권한을 검증한다. 권한 배정이 비어 있거나 다른 위치를 가리키면 거절한다. */
     @Test
     fun `동적 P 키는 모두 필요하고 실제 충돌한 같은 부분의 교정만 전달한다`() {
         // 준비: 과제 명시 조건과 학습자의 반대 표현을 구분한다.
@@ -108,6 +120,7 @@ class CuratedWritingFeedbackV9PolicyTest {
         }
     }
 
+    /** 대체 문장에서 정규화된 교정 결과를 얻고 실제 답안에 없는 근거와 같은 구간의 중복 대안은 거절한다. */
     @Test
     fun `완성 문장의 차이를 한 patch로 조립하고 잘못된 인용이나 중복 범위를 거절한다`() {
         // 준비: 문장 일부만 바꿨을 때 중복 조사가 생기지 않도록 완성 문장을 받는다.

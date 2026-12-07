@@ -27,6 +27,7 @@ internal class WebAiPlanService(
         return store.write(user) { plans().map { it.inherit(current) } }
     }
 
+    /** 사용자 계획을 생성하거나 갱신한다. 수정은 같은 revision이 필요하며 같은 생성 ID와 내용으로 재시도하면 기존 계획을 반환한다. */
     suspend fun save(user: Long, id: String?, change: WebAiPlanChange): WebAiPlan {
         WebAiPolicy.plan(change)
         val current = context.current(user)
@@ -35,6 +36,8 @@ internal class WebAiPlanService(
         val selected = if (change.keywordMode == "CUSTOM") resolveKeywords(change.keywords, current) else emptyList()
         if (change.keywordMode == "CUSTOM") requirePlanKeywords(selected)
         val key = id?.let(WebAiPolicy::id) ?: change.id?.let(WebAiPolicy::id) ?: uuid()
+
+        // 저장소의 언어·식별자·revision을 대조한 뒤 다른 화면의 변경을 덮을 수 없는 상태에서만 값을 만든다.
         return store.write(user) {
             requireLanguages(current.originLanguage, current.learningLanguage)
             val previous = plan(key)
@@ -66,10 +69,13 @@ internal class WebAiPlanService(
         deletePlan(id)
     }
 
+    /** 본인 계획의 새 연동 키를 발급한다. 저장할 때는 해시로 기존 키를 교체하고 원래 새 키는 호출자에게만 반환한다. */
     suspend fun connection(user: Long, id: String): String {
         val current = context.current(user)
         current.requirePlanPrerequisites()
         val token = "tcwa_" + Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
+
+        // 현재 언어와 계획 키워드 준비를 다시 확인해야 새 키가 사용할 수 없는 계획을 가리키지 않는다.
         store.write(user) {
             requireLanguages(current.originLanguage, current.learningLanguage)
             val saved = plan(WebAiPolicy.id(id)) ?: WebAiPolicy.missing()
@@ -84,6 +90,7 @@ internal class WebAiPlanService(
         rotateToken(id, null)
     }
 
+    /** 활성 계획의 실행을 만들거나 동일 실행 키의 결과를 반환한다. 외부 연동 키는 서버 회차에 묶고 언어 변경과 비활성 계획은 거절한다. */
     suspend fun run(user: Long, id: String, executionKey: String, tokenHash: String? = null): WebAiRun {
         WebAiPolicy.id(id)
         WebAiPolicy.executionKey(executionKey)
@@ -91,6 +98,7 @@ internal class WebAiPlanService(
         // 설정 스냅샷의 준비 여부는 새 출제에만 적용하고 이전 답안·이력 처리는 보존한다.
         current.requirePlanPrerequisites()
         return store.write(user) {
+            // 외부 연동이면 현재 저장소의 토큰과 먼저 대조하고 검증된 계획만 실행 상태에 사용한다.
             if (tokenHash != null && !tokenMatches(id, tokenHash)) unauthorized()
             val plan = plan(id)?.inherit(current) ?: WebAiPolicy.missing()
             if (!plan.enabled) throw WebAiException("WEB_AI_PLAN_DISABLED", "일시 정지된 학습 계획입니다.", 409)
@@ -99,6 +107,8 @@ internal class WebAiPlanService(
             val occurrence = if (tokenHash != null) WebAiSchedulePolicy.latestOccurrence(plan, clock.instant()) else null
             val pairKey = WebAiPolicy.sha256("${current.originLanguage}:${current.learningLanguage}").take(12)
             val actualKey = occurrence?.let { "scheduled:v${plan.revision}:$pairKey:${it.toInstant()}" } ?: executionKey
+
+            // 같은 회차의 문항을 먼저 찾아 재사용하고, 새 배정이 필요할 때만 계획과 언어 문맥을 저장한다.
             runByKey(id, actualKey)?.also { requirePair(it, current) } ?: run {
                 val resolved = if (plan.keywordMode == "DEFAULT") current.defaultKeywords else resolveKeywords(plan.keywords, current)
                 requirePlanKeywords(resolved)
@@ -132,15 +142,20 @@ internal class WebAiPlanService(
         return submit(capability.userId, submission, capability.planId, hash)
     }
 
+    /** 실행의 답안을 멱등 제출한다. 내용이 다른 중복 키와 이미 예약된 문항은 거절한다. 동기 요청만 같은 임대에서 즉시 검증한다. */
     suspend fun submit(
         user: Long, submission: WebAiResultSubmission, capabilityPlan: String? = null, tokenHash: String? = null,
     ): WebAiResult {
         val current = context.current(user)
         val hash = WebAiPolicy.sha256(json.encodeToString(submission))
         val lease = uuid()
+
+        // 외부 권한·언어·답안을 쓰기 경계에서 대조한 뒤 같은 제출의 예약 여부를 확인한다.
         val stored = store.write(user) {
             val run = run(WebAiPolicy.id(submission.runId)) ?: WebAiPolicy.missing()
-            if (capabilityPlan != null && (run.planId != capabilityPlan || !tokenMatches(capabilityPlan, tokenHash!!))) unauthorized()
+            if (
+                capabilityPlan != null && (run.planId != capabilityPlan || !tokenMatches(capabilityPlan, tokenHash!!))
+            ) unauthorized()
             if (capabilityPlan != null && plan(run.planId)?.enabled != true) {
                 throw WebAiException("WEB_AI_PLAN_DISABLED", "일시 정지된 학습 계획입니다.", 409)
             }
@@ -173,10 +188,13 @@ internal class WebAiPlanService(
                 reserveItems(run.id, result.id, submission.items.map(WebAiSubmittedItem::itemId))
             }
         }
+
+        // 기존 제출과 비동기 제출에는 지금 발급한 임대가 없으므로 이 호출에서 다시 검증하지 않는다.
         if (stored.leaseId != lease) return stored.result
         return process(user, stored.result.id, lease)
     }
 
+    /** 기존 답안과 피드백을 유지하며 검증을 다시 요청한다. 비동기는 대기로 바꾸고, 임대·평가 중지·횟수 제한에 걸리면 실패한다. */
     suspend fun retry(user: Long, id: String): WebAiResult {
         if (!asynchronous) return performRetry(user, id)
         val current = context.current(user)
@@ -195,12 +213,15 @@ internal class WebAiPlanService(
             if (stored.attempts >= 3) {
                 throw WebAiException("WEB_AI_RETRY_LIMIT", "검증 재시도 횟수를 초과했습니다. 기존 답안과 피드백은 보존됩니다.", 409)
             }
+
+            // 진행 중인 작업이 없고 다시 검증할 문항이 있을 때만 이전 임대를 지워 큐에 대기시킨다.
             stored.result.copy(status = "PENDING", updatedAt = clock.instant().toString()).also {
                 saveResult(stored.copy(result = it, leaseId = null, leaseUntil = null))
             }
         }
     }
 
+    /** 큐의 결과를 검증한다. 언어·필수 설정·재시도 상한으로 더 진행할 수 없는 항목은 답안 원문을 보존한 채 마감한다. */
     suspend fun processQueued(user: Long, id: String): WebAiResult {
         return try {
             performRetry(user, id)
@@ -221,6 +242,7 @@ internal class WebAiPlanService(
         }
     }
 
+    /** 기존 결과의 새 임대를 얻어 남은 항목만 검증한다. 이미 모두 끝난 결과는 집계 상태를 복구하거나 그대로 반환한다. */
     private suspend fun performRetry(user: Long, id: String): WebAiResult {
         val current = context.current(user)
         val lease = uuid()
@@ -246,6 +268,8 @@ internal class WebAiPlanService(
             if (verificationBusy(clock.instant(), id)) {
                 throw WebAiException("WEB_AI_VERIFICATION_BUSY", "다른 답안을 검증 중입니다. 완료 후 다시 시도해 주세요.", 429)
             }
+
+            // 재시도 상한과 다른 평가의 실행 여부를 확인한 뒤에만 새 임대와 시도 횟수를 저장한다.
             stored.copy(
                 result = stored.result.copy(status = "VERIFYING", updatedAt = clock.instant().toString()),
                 leaseId = lease, leaseUntil = clock.instant().plusSeconds(300),
@@ -256,6 +280,7 @@ internal class WebAiPlanService(
         return process(user, id, lease)
     }
 
+    /** 해당 임대에서 미완료 문항을 제한 시간 안에 검증한다. 문항별 저장은 임대와 학습 언어가 일치할 때만 진행한다. */
     private suspend fun process(user: Long, id: String, lease: String): WebAiResult {
         try {
             withTimeout(240_000) {
@@ -265,6 +290,8 @@ internal class WebAiPlanService(
                     if (initial.originLanguage != before.originLanguage || initial.learningLanguage != before.learningLanguage) {
                         throw WebAiException("WEB_AI_LANGUAGE_CHANGED", "학습 언어가 변경되었습니다.", 409)
                     }
+
+                    // 직전 사용자 설정에서 평가 가능 여부를 확인하고 외부 검증은 저장 작업과 분리한다.
                     val verified = try {
                         if (!before.evaluationEnabled) WebAiVerifiedItem(pending.item, "FAILED", reason = "AI_EVALUATION_DISABLED") else
                             verify(WebAiVerificationInput("web-ai:$id:${WebAiPolicy.sha256(pending.item.itemId).take(16)}", initial.originLanguage,
@@ -283,9 +310,17 @@ internal class WebAiPlanService(
                         val run = run(stored.result.runId) ?: WebAiPolicy.missing()
                         requirePair(run, current)
                         requireLanguages(run.originLanguage, run.learningLanguage)
-                        if (verified.item != pending.item || verified.status !in setOf("VERIFIED", "COACHING", "REJECTED", "FAILED") ||
-                            (verified.status == "VERIFIED" && (verified.officialScore == null || !verified.officialScore.isFinite() || verified.officialScore !in 0.0..100.0))
+                        if (
+                            verified.item != pending.item ||
+                            verified.status !in setOf("VERIFIED", "COACHING", "REJECTED", "FAILED") ||
+                            (verified.status == "VERIFIED" && (
+                                verified.officialScore == null ||
+                                !verified.officialScore.isFinite() ||
+                                verified.officialScore !in 0.0..100.0
+                            ))
                         ) throw WebAiException("WEB_AI_VERIFICATION_INVALID", "검증 응답이 유효하지 않습니다.", 502)
+
+                        // 응답의 항목과 점수까지 확인해야 같은 쓰기에 저장되는 성장 기록이 검증된 문항에만 연결된다.
                         val items = stored.result.items.map { if (it.item.itemId == pending.item.itemId) verified else it }
                         applyGrowth(run, id, verified, clock.instant())
                         saveResult(stored.copy(result = stored.result.copy(items = items, updatedAt = clock.instant().toString())))
@@ -302,9 +337,17 @@ internal class WebAiPlanService(
         return finalize(user, id, lease)
     }
 
-    private suspend fun finalize(user: Long, id: String, lease: String, rejection: String? = null): WebAiResult = store.write(user) {
+    /** 현재 임대가 소유한 결과를 마감하고 임대를 해제한다. 이미 소유권이 바뀌었으면 현재 저장값을 그대로 반환한다. */
+    private suspend fun finalize(
+        user: Long,
+        id: String,
+        lease: String,
+        rejection: String? = null
+    ): WebAiResult = store.write(user) {
         val stored = result(id) ?: WebAiPolicy.missing()
         if (stored.leaseId != lease) return@write stored.result
+
+        // 남은 대기 항목에만 마감 사유를 적용하고 이미 저장된 문항은 유지한 뒤 결과 상태를 집계한다.
         val items = stored.result.items.map {
             if (it.status == "PENDING" && rejection != null) it.copy(status = "REJECTED", reason = rejection) else it
         }

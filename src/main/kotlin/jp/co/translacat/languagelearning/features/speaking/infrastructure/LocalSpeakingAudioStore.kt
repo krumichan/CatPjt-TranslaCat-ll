@@ -15,8 +15,10 @@ internal class LocalSpeakingAudioStore(directory: Path) : SpeakingAudioStore {
         return root.resolve(key).also { require(!Files.isSymbolicLink(it)) }
     }
 
+    /** 비어 있지 않은 음성을 새 키에 게시한다. 기존 키를 덮어쓰지 않으며 성공·실패 모두 임시 파일을 정리한다. */
     override suspend fun put(key: String, bytes: ByteArray, contentType: String) = withContext(Dispatchers.IO) {
         require(bytes.isNotEmpty())
+        // 키를 확인하고 같은 저장 영역에 임시 파일을 만들어 완성된 파일만 공개한다.
         val target = path(key)
         val temporary = Files.createTempFile(root, "speaking-upload-", ".part")
         try {

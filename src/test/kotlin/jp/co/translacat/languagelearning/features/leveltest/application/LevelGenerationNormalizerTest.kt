@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class LevelGenerationNormalizerTest {
+    /** 모든 문항 유형의 합성 입력에 대해 정규화 결과와 보정 통계가 같고, 전달한 입력 JSON이 변하지 않는지 확인한다. */
     @Test
     fun `Python 생성 정규화의 모든 item type와 구조 복구 계수를 보존한다`() {
         // 준비: 현재 Python normalizer를 실제 실행한 72개 합성 입력·출력이다.
@@ -20,7 +21,7 @@ class LevelGenerationNormalizerTest {
             val fixture = element.jsonObject
             val input = fixture.getValue("input").jsonObject
 
-            // 실행
+            // 원문 언어와 학습 언어를 원본 사례와 동일하게 전달해 언어별 보정까지 재현한다.
             val result = LevelGenerationNormalizer.normalize(
                 input,
                 fixture.getValue("originLanguage").jsonPrimitive.content,

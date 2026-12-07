@@ -42,6 +42,9 @@ internal object ListeningScoring {
         assistanceUsage = context.assistance,
     )
 
+    /** 평가의 신뢰도와 시도 목적을 적용해 공개할 점수와 프로필에 보낼 근거를 확정한다.
+     * 신뢰도가 기준 미만이면 점수를 제거하고, 공식 평가 자격이 없으면 프로필은 갱신하지 않는다.
+     */
     fun finalize(result: ListeningTaskResult, context: ListeningEvaluationContext): ListeningTaskResult {
         // 기존 confidence 기준은 평가 가능성 판정이다. 이행 중 새 기준을 추가하지 않는다.
         val base = result.copy(assistanceLevel = assistance(context), assistanceUsage = context.assistance)
@@ -52,6 +55,8 @@ internal object ListeningScoring {
                 reasonCode = "LOW_CONFIDENCE", profileSignals = emptyList(), profileEligible = false,
             )
         }
+
+        // 평가 가능 여부를 확정한 뒤에만 공식 시도 자격을 따져 낮은 신뢰도 결과가 학습 기록에 섞이지 않게 한다.
         if (!context.official || context.revealed || !base.evaluable || base.score == null) return base
 
         // 공식 첫 시도만 기존 metric별 evidence 가중치로 profile 신호를 만든다.
@@ -78,6 +83,8 @@ internal object ListeningScoring {
                 Triple("LISTENING_RECOGNITION", base.score.toDouble(), .50),
             )
         }
+
+        // 공개 근거의 위치를 먼저 확정해 과제별 프로필 신호가 같은 평가 결과를 가리키게 한다.
         val evidenceIds = (1..minOf(base.evidence.size, 50)).map { "evidence-$it" }
         return base.copy(
             profileEligible = true,

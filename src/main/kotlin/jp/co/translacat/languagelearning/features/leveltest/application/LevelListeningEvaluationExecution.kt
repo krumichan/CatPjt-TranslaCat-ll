@@ -12,6 +12,7 @@ import java.time.Instant
 /** Listening의 기존 원본 평가를 재사용하되 Level Test 결과 형식과 성장 경계를 유지한다. */
 internal class LevelListeningEvaluationExecution(private val execution: ListeningEvaluationExecution) {
     private val json = Json { encodeDefaults = true }
+    /** 제출된 레벨 듣기 답안을 평가한다. 받아쓰기는 로컬 채점을 사용하고 해석은 제공된 기한으로 모델을 호출한다. */
     suspend fun evaluate(
         session: LevelSession, item: LevelItem, response: LevelSubmission,
         deadline: Instant,
@@ -53,9 +54,12 @@ internal class LevelListeningEvaluationExecution(private val execution: Listenin
 
             else -> error("LEVEL_TEST_LISTENING_TEXT_TYPE_INVALID")
         }
+
+        // 유형별 평가가 끝나면 같은 응답 계약으로 변환한다. 성장 정보는 세션 완료 단계가 소비한다.
         return result(key, session, item, source, task)
     }
 
+    /** 검증된 듣기 결과를 레벨 응답으로 변환한다. 원문은 받아쓰기의 추천 답에만 사용하며 평가 가능한 지표만 성장 신호로 담는다. */
     internal fun result(
         key: String, session: LevelSession, item: LevelItem, source: String,
         task: ListeningTaskResult,
@@ -71,6 +75,8 @@ internal class LevelListeningEvaluationExecution(private val execution: Listenin
                 put("notEvaluableReason", metric.notEvaluableReason?.let(::JsonPrimitive) ?: JsonNull)
             }
         }
+
+        // 평가 근거에 누락·오해·추가 정보를 기존 우선순위로 이어 붙여 상세 피드백 상한을 적용한다.
         val details = task.evidence.map { evidence ->
             detail(
                 evidence.metric,

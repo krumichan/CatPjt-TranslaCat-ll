@@ -8,6 +8,7 @@ import java.time.LocalDate
 
 /** 기존 SourceSkillTrendQueryService의 표본 선택·최근성·평가 신뢰도 계산을 보존한다. */
 internal object SourceTrendProjection {
+    /** 출처와 학습일 범위에 맞는 저장 평가에서 지표별 가중 일별 점수, 표본 수와 신뢰도를 만든다. 공식 검증된 웹 AI 지표는 해당 영역 조건을 충족할 때 포함한다. */
     fun project(facts: OverviewFacts, source: String?, from: LocalDate, to: LocalDate): JsonObject {
         val scores = linkedMapOf<String, MutableMap<LocalDate, MutableList<Pair<Double, Double>>>>()
         var samples = 0
@@ -128,6 +129,7 @@ internal object SourceTrendProjection {
             }
         }
 
+        // 원본별 표본과 가중치를 모은 다음 날짜 오름차순으로 집계한다. 표본 부족 여부는 전체 집계의 개수로 판단한다.
         return buildJsonObject {
             put("source", source ?: "ALL")
             put("sampleCount", samples)

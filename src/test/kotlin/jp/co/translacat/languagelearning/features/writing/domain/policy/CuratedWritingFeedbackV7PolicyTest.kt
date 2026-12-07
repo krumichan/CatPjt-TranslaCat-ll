@@ -18,6 +18,7 @@ class CuratedWritingFeedbackV7PolicyTest {
         replayNormal("reg-f03-normal-fueteimashita-no-overcorrection")
     }
 
+    /** 지정된 보존 응답을 v6과 v7에 넣어 실패와 복원을 각각 확인한다. 원본 인용과 실제 공백 외의 값은 유지된다. */
     private fun replayNormal(caseId: String) {
         // 준비: 실제 output_text와 요청의 원문만 담은 고정 fixture이며 API 재호출은 없다.
         val fixture = fixtures().single { it.string("caseId") == caseId }
@@ -60,11 +61,14 @@ class CuratedWritingFeedbackV7PolicyTest {
             }
             JsonObject(source + ("requirementParts" to storedParts))
         }
+
+        // 원문을 복원한 사본이 구형 검사에도 통과해야 다른 필드의 변경 없이 결과가 만들어졌음을 확인할 수 있다.
         val restoredRaw = JsonObject(raw + ("observations" to JsonArray(restoredRows)))
         val expectedV6 = CuratedWritingFeedbackV6Policy.validate(restoredRaw, ctx.previous(), requirements, segments)
         assertEquals(expectedV6 - "policyVersion", saved - "policyVersion")
     }
 
+    /** 기존에 정확했던 입력에서 프롬프트와 스키마, 검수 결과가 버전 식별자 외에 일치하는지 비교한다. */
     @Test
     fun `instructions schema prompt와 이미 정확한 응답은 v6와 동일하다`() {
         // 준비
@@ -85,6 +89,7 @@ class CuratedWritingFeedbackV7PolicyTest {
         assertEquals("curated-writing-feedback-v6", old.string("policyVersion"))
     }
 
+    /** 탭과 개행, 전각 공백을 포함한 원문을 두 인용으로 복원한 뒤 결합 결과를 대조한다. */
     @Test
     fun `선행 중간 후행 공백은 실제 원문의 문자 그대로 복원한다`() {
         // 준비: 공백 종류를 정규화하지 않는다.
@@ -100,6 +105,7 @@ class CuratedWritingFeedbackV7PolicyTest {
         assertEquals(original, quotes.joinToString(""))
     }
 
+    /** 원문 인용에서 어휘·위치·내부 공백을 바꾼 대조군을 넣어 복원이 원문 보완으로 확대되지 않음을 확인한다. */
     @Test
     fun `내용 누락 중복 추가 재작성 내부 공백 변화와 빈 part는 계속 거절한다`() {
         // 준비
@@ -119,6 +125,7 @@ class CuratedWritingFeedbackV7PolicyTest {
         invalid.forEach { quotes -> assertFailsWith<IllegalArgumentException>(quotes.toString()) { save(result(quotes), original) } }
     }
 
+    /** 실제 실패 fixture를 다시 검증해 경계 공백 복원이 발명 또는 재작성까지 허용하지 않음을 확인한다. */
     @Test
     fun `실제 발명 재작성 응답은 공백 복원을 거쳐도 성공으로 변환하지 않는다`() {
         // 준비
@@ -138,6 +145,7 @@ class CuratedWritingFeedbackV7PolicyTest {
         }
     }
 
+    /** 같은 정상 요구에 허구 답안 인용 또는 충돌 관계를 넣고 원문 복원 뒤에도 두 응답이 거절되는지 확인한다. */
     @Test
     fun `공백 복원은 learner 인용과 관계 판정의 오류를 숨기지 않는다`() {
         // 준비
@@ -159,6 +167,7 @@ class CuratedWritingFeedbackV7PolicyTest {
 
     private fun fixtures() = Json.parseToJsonElement(requireNotNull(javaClass.getResource(
         "/contracts/curated-writing-feedback-v6-boundary-whitespace.json")).readText(Charsets.UTF_8)).jsonArray.map { it.jsonObject }
+    /** 요구 인용을 입력 순서 그대로 배열로 만들어 공백 복원의 정확성만 바꿔 시험할 수 있게 한다. */
     private fun result(quotes: List<String>) = buildJsonObject {
         put("observations", buildJsonArray { add(buildJsonObject {
             put("requirementId", "C1")

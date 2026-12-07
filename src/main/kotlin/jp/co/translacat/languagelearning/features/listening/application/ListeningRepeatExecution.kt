@@ -20,6 +20,9 @@ internal class ListeningRepeatExecution(
     private val timeoutSeconds: Long = 30,
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(),
 ) {
+    /** 녹음과 원문을 대조해 따라 말하기 결과를 반환한다.
+     * 답 공개·해독 실패·음질 미달은 평가 불가 결과가 되며, 음성 서비스의 응답 규약 오류는 상위 작업자에게 전달한다.
+     */
     suspend fun evaluate(
         audio: ByteArray, source: String, sourceSeconds: Double, language: String,
         phraseHints: List<String>, requestId: String, deadline: Instant,
@@ -49,7 +52,8 @@ internal class ListeningRepeatExecution(
             message = "Turn Audio는 최대 ${String.format(Locale.ROOT, "%.1f", minOf(60.0, sourceSeconds + 15))}초까지 허용됩니다.",
         )
         if (decoded.rms < .003) return unavailable("SILENCE", context)
-        // 기존 processor는 원시값으로 경계를 검사한 뒤 후속 평가에 반올림한 수치를 전달했다.
+
+        // 길이·음량 경계는 원시값으로 판정하고, 통과한 수치만 반올림해 후속 평가에 전달한다.
         val normalized = decoded.copy(
             durationSeconds = round(decoded.durationSeconds * 1000) / 1000,
             rms = round(decoded.rms * 1_000_000) / 1_000_000,
@@ -99,11 +103,16 @@ internal class ListeningRepeatExecution(
                     )
             }
         }
+
+        // 전사가 비어 있거나 다른 언어로 확실히 감지된 발화는 원문 정렬과 점수 계산에서 제외한다.
         val result = checkNotNull(transcript)
         if (result.text.isBlank()) return unavailable("NON_SPEECH", context)
         val detected = result.language.orEmpty().lowercase().substringBefore('-')
         val probability = result.languageProbability ?: 0.0
-        if (detected.isNotEmpty() && detected != language.lowercase().substringBefore('-') && probability >= .50)
+        if (detected.isNotEmpty() &&
+            detected != language.lowercase().substringBefore('-') &&
+            probability >= .50
+        )
             return unavailable("LANGUAGE_MISMATCH", context, round4(probability))
 
         // 기존 alignment·음향 수식만 사용한다. 음소 Provider 점수나 새 band는 만들지 않는다.
@@ -142,6 +151,8 @@ internal class ListeningRepeatExecution(
                 round4(minOf(sttConfidence, maxOf(quality, .01))), listOf(ListeningEvidence(type, feedback[index])),
             )
         }
+
+        // 평가 항목을 만든 뒤 전사 시간 범위를 붙여, 학습자가 다시 들을 위치와 개선 근거를 함께 제공한다.
         val timestamped = timestamps(alignment.entries, result.segments)
         val evidence = timestamped.filter { it.status !in setOf("MATCH", "ACCEPTED_VARIANT") }.map {
             ListeningEvidence(
@@ -170,6 +181,7 @@ internal class ListeningRepeatExecution(
         )
     }
 
+    /** 평가할 수 없는 사유를 점수 없는 결과로 만든다. 응답에는 현재 시도의 도움 내역을 유지한다. */
     private fun unavailable(
         code: String, context: ListeningEvaluationContext, confidence: Double? = null,
         message: String? = null,
@@ -197,6 +209,7 @@ internal class ListeningRepeatExecution(
 
     private data class Acoustic(val clippingRatio: Double, val clippingScore: Double, val noiseScore: Double)
 
+    /** PCM16 WAV에서 클리핑과 잡음 지표를 읽는다. 유효한 샘플이 없으면 보조 지표를 생략할 수 있도록 null을 반환한다. */
     private fun acoustic(bytes: ByteArray): Acoustic? {
         // Python 정규화는 mono PCM16 WAV를 반환한다. 해독 실패는 기존처럼 선택적 근거 없음으로 처리한다.
         return try {
@@ -210,6 +223,8 @@ internal class ListeningRepeatExecution(
                     samples = (offset + 8 until offset + 8 + size step 2).map { buffer.getShort(it) / 32768.0f }
                 offset += 8 + size + size % 2
             }
+
+            // 청크 경계를 모두 확인한 뒤 연속하는 두 샘플이 필요한 영점 교차율을 계산한다.
             val values = checkNotNull(samples)
             if (values.size < 2) return null
             val clipped = values.count { abs(it) >= .98 }.toDouble() / values.size
@@ -223,12 +238,15 @@ internal class ListeningRepeatExecution(
         }
     }
 
+    /** 전사 구간의 전체 범위를 답변 토큰에 등분해 참고 시간을 붙인다. 원문 누락 토큰의 기존 시간은 보존한다. */
     private fun timestamps(
         entries: List<ListeningAlignmentEntry>, segments: List<SpeechTranscriptionSegment>,
     ): List<ListeningAlignmentEntry> {
         if (segments.isEmpty()) return entries
         val answers = entries.filter { it.answerIndex != null }
         if (answers.isEmpty()) return entries
+
+        // 개별 토큰 시각이 없으므로 전체 범위를 먼저 정하고 답변 순서에 따라 배정한다.
         val start = segments.minOf { maxOf(0, (it.startSeconds * 1000).toInt()) }
         val end = segments.maxOf { maxOf(0, (it.endSeconds * 1000).toInt()) }
         val span = maxOf(end - start, 1)

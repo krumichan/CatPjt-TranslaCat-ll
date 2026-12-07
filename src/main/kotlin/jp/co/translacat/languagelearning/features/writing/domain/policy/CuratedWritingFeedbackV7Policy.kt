@@ -23,7 +23,13 @@ internal object CuratedWritingFeedbackV7Policy {
     fun schema(context: Context, requirements: List<Pair<String, String>>, segments: List<Segment>): JsonObject =
         CuratedWritingFeedbackV6Policy.schema(context.previous(), requirements, segments)
 
-    fun validate(output: JsonElement, context: Context, requirements: List<Pair<String, String>>, segments: List<Segment>): JsonObject {
+    /** 누락된 경계 공백을 원래 요구에서 복원하고 V6의 완전한 검증을 통과한 결과에 V7 버전을 추가한다. */
+    fun validate(
+        output: JsonElement,
+        context: Context,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>
+    ): JsonObject {
         try {
             // 실제 요구의 순서와 문자를 기준으로 공백만 복원한다. 원래 Provider 응답 객체는 수정하지 않는다.
             val root = output.jsonObject
@@ -44,9 +50,12 @@ internal object CuratedWritingFeedbackV7Policy {
         }
     }
 
+    /** 요구 인용을 원문 순서대로 찾아 앞·끝 경계의 공백을 채운다. 인용 사이에 내용이 빠졌거나 순서가 다른 경우 오류다. */
     private fun restoreBoundaryWhitespace(original: String, rawParts: JsonArray): JsonArray {
         require(rawParts.isNotEmpty())
         var cursor = 0
+
+        // 앞의 인용이 끝난 위치부터 다음 인용을 찾아 같은 문구가 반복되어도 순서를 지킨다.
         val parts = rawParts.map { raw ->
             val part = raw.jsonObject
             val quote = part.getValue("requirementQuote").jsonPrimitive.content

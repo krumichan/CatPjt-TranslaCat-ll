@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingCoreVerificationV14Test {
+    /** 과제가 허용한 사실 교정은 원문 판정과 전체 문맥을 유지한 채 독립 검사를 통과해야 한다. */
     @Test
     fun authorizedFactRepairPassesWithOriginalConflictAndFullContextPreserved() {
         // 준비: 과제의 도서관→집 변경은 허가된 교정이며 원문 C4는 계속 UNMET다.
@@ -30,6 +31,7 @@ class CuratedWritingCoreVerificationV14Test {
         }.toString()))
     }
 
+    /** 실제 교정 범위 안에서 새 동반자를 추가해도 독립 검사에서 필수 결과를 거절해야 한다. */
     @Test
     fun anInventedCompanionFailsIndependentCoreVerification() {
         // 준비: 귀가 수리 권한은 새 동반자를 발명할 권한이 아니다.
@@ -43,6 +45,7 @@ class CuratedWritingCoreVerificationV14Test {
         assertEquals("WRITING_FEEDBACK_CORE_VERIFICATION_REJECTED", error.message)
     }
 
+    /** 부분 활용 교정을 적용한 전체 문장이 깨졌다면 선택 제안의 오류로 낮춰 성공할 수 없어야 한다. */
     @Test
     fun actualPartialInflectionRangeCannotHideMalformedWholeSentenceInOptionalFailure() {
         // 준비: actual N04의 るまし→りました는 원래 마지막 た를 남긴다.
@@ -69,6 +72,7 @@ class CuratedWritingCoreVerificationV14Test {
         assertTrue(core.getValue("optionalAlternatives").jsonArray.isEmpty())
     }
 
+    /** 개별 교정과 전체 문맥의 필수 검사 중 하나라도 실패하면 핵심 결과를 거절해야 한다. */
     @Test
     fun everyTaskAndWholeContextFailureBlocksCore() {
         // 준비: 사실 보존/조건/문법/설명은 각각 필요한 조건이다.
@@ -87,6 +91,7 @@ class CuratedWritingCoreVerificationV14Test {
         }
     }
 
+    /** 검증 결과는 지정된 원문·교정 계획에만 적용할 수 있으며, 누락이나 문자열 논리값도 거절해야 한다. */
     @Test
     fun rejectsWrongIdentityMissingTasksStringBooleansAndForgedContext() {
         // 준비: checker의 결과는 고정 core/원문/수리 계획에만 적용할 수 있다.
@@ -109,6 +114,7 @@ class CuratedWritingCoreVerificationV14Test {
         assertFailsWith<IllegalArgumentException> { CuratedWritingCoreVerificationV14.validate(valid, forged) }
     }
 
+    /** 수리할 실제 오류가 없는 단순 요구 누락은 독립 교정 모델 호출을 만들지 않아야 한다. */
     @Test
     fun noMandatoryRepairDoesNotCreateAVerificationCall() {
         // 준비: 귀가는 누락되었지만 교정할 실제 충돌이나 LF는 없다.

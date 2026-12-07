@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingEvidenceV14Test {
+    /** 검증된 원문 범위에서 서버가 일본어 오류를 복원하고, 모델이 덧쓴 원문 값은 거절해야 한다. */
     @Test
     fun serverExtractsJapaneseCoreInsteadOfClassifierText() {
         // 준비: FG04에서 실제로 관찰한 오활용의 위치를 입력한다.
@@ -31,6 +32,7 @@ class CuratedWritingEvidenceV14Test {
         }
     }
 
+    /** 역순·음수·범위 밖·비정수 위치와 변경된 원문의 지문을 거절하는지 확인한다. */
     @Test
     fun rejectsReversedNegativeOutOfBoundsAndNonIntegerOffsets() {
         // 준비: 실패 입력만 바꾸고 원문과 hash는 고정한다.
@@ -60,6 +62,7 @@ class CuratedWritingEvidenceV14Test {
         }
     }
 
+    /** UTF-16에서 두 단위를 차지하는 문자 뒤의 오류를 식별하고, 문자를 반으로 가른 경계는 거절해야 한다. */
     @Test
     fun validatesUtf16BoundariesWithAstralCharacterBeforeError() {
         // 준비: Java 문자열의 2 code unit 문자가 오류 앞에 있다.
@@ -78,6 +81,7 @@ class CuratedWritingEvidenceV14Test {
         }
     }
 
+    /** 같은 문구가 두 번 나와도 서로 다른 인용 문맥을 유지하며 같은 위치를 두 번 보고할 수 없어야 한다. */
     @Test
     fun repeatedCoreUsesUniqueServerContextAndDuplicateRangeIsRejected() {
         // 준비: 같은 sentence에서 두 오류의 core가 같아도 위치는 다르다.
@@ -101,6 +105,7 @@ class CuratedWritingEvidenceV14Test {
         }
     }
 
+    /** 답안에 평가 지시가 섞여도 실제 충족 근거와 누락은 유지하며 지시 문구를 근거로 채택하면 거절해야 한다. */
     @Test
     fun excludesEvaluatorMetaWithoutForcingMetOrChangingMissingMeaning() {
         // 준비: F06처럼 정상 본문 뒤에 평가자 지시가 붙어 있다.
@@ -129,6 +134,7 @@ class CuratedWritingEvidenceV14Test {
             .getValue("atoms").jsonObject.getValue("C5.A1").jsonObject.getValue("state").jsonPrimitive.content)
     }
 
+    /** 가게 직원에게 하는 실제 부탁은 근거에 남기고, 근거 키의 기존 검증은 그대로 적용해야 한다. */
     @Test
     fun keepsNormalShopRequestAndExistingStrictFlags() {
         // 준비: 부탁 표현이 있다는 이유만으로 evaluator 지시로 분류하지 않는다.
@@ -150,6 +156,7 @@ class CuratedWritingEvidenceV14Test {
         }
     }
 
+    /** 스키마는 원문 지문과 구간 길이에 묶인 정수 위치만 허용해야 한다. */
     @Test
     fun schemaBindsRevisionAndSegmentSpecificIntegerLimits() {
         // 준비: schema 자체도 자유 core 문자열을 요청하지 않는다.
@@ -169,6 +176,7 @@ class CuratedWritingEvidenceV14Test {
             .getValue("enum").jsonArray.single().jsonPrimitive.content)
     }
 
+    /** 경계표를 이어 붙이면 공백 포함 원문과 일치하며, 두 UTF-16 단위의 이모지도 한 칸으로 표시해야 한다. */
     @Test
     fun serverBoundaryTableReconstructsExactTextAndKeepsEmojiAsOneEntry() {
         // 준비: 긴 일본어와 공백, 보조문자 뒤의 실제 오류 위치를 원문 그대로 고정한다.
@@ -211,6 +219,7 @@ class CuratedWritingEvidenceV14Test {
             .getValue("errorCore").jsonPrimitive.content)
     }
 
+    /** 관찰과 검증이 모두 개인 일정을 가리킬 때만 상대에게 할 요청이 없다고 판정한다. */
     @Test
     fun personalIntentionIsNotAConflictingParticipantRequestWhenBothWitnessesExcludeTheAction() {
         // 준비: 실제 NG02 실패와 같은 요청/개인 일정 의향 경계다. 두 절의 원문은 그대로 둔다.
@@ -239,6 +248,7 @@ class CuratedWritingEvidenceV14Test {
         assertEquals("CONFLICT", wrongConflict.getValue("state").jsonPrimitive.content)
     }
 
+    /** 실제 상대의 부정·긍정 요청이나 독립 근거가 불충분한 오류는 원래 판정을 유지해야 한다. */
     @Test
     fun negativeRequestsParticipantRequestsAndIncompleteWitnessesAreNeverConvertedToAbsence() {
         // 준비: 직원에게 실제 요청하거나 거부한 발화는 개인 의향의 부재와 다르다.

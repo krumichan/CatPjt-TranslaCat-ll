@@ -8,6 +8,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class WritingReportServiceTest {
+    /** 완료 수와 이력은 기존 답안을 유지하되 점수 통계에는 성공한 공식 평가만 포함하는지 확인한다. */
     @Test
     fun `공식 평가만 통계에 반영하고 답변 수와 이력 상태를 구분한다`() = runBlocking {
         // 준비: 기존 BE의 DAILY 집계와 당일 attempt 기준을 함께 확인한다.
@@ -49,6 +50,7 @@ class WritingReportServiceTest {
         assertTrue(report.getValue("completedDates").jsonArray.isEmpty())
     }
 
+    /** 저장된 평가가 없는 사용자의 결과에 임의의 0점이나 활동이 생기지 않아야 한다. */
     @Test
     fun `평가 없는 사용자는 null 평균과 빈 이력을 받는다`() = runBlocking {
         // 준비

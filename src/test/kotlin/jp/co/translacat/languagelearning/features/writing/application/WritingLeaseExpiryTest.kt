@@ -13,6 +13,7 @@ class WritingLeaseExpiryTest {
     private val now = LocalDateTime.parse("2026-10-03T01:00:00")
     private val token = "11111111-1111-4111-8111-111111111111"
 
+    /** 정확한 토큰도 임대가 없거나 만료되면 새 문항 게시와 실패 기록에 사용할 수 없어야 한다. */
     @Test
     fun `만료 또는 없는 생성 lease는 token이 같아도 게시와 실패 반영을 중단한다`() = runBlocking {
         for (lease in listOf(now.minusNanos(1), now, null)) {
@@ -32,6 +33,7 @@ class WritingLeaseExpiryTest {
         }
     }
 
+    /** 유효하지 않은 임대에서는 문항 저장소에 접근하기 전에 재생성 결과를 거절해야 한다. */
     @Test
     fun `만료 또는 없는 재생성 lease는 문항과 횟수를 읽거나 수정하기 전에 거절한다`() = runBlocking {
         for (lease in listOf(now.minusNanos(1), now, null)) {
@@ -58,6 +60,7 @@ class WritingLeaseExpiryTest {
         1, WritingDifficulty.NORMAL, "Synthetic task", emptyList(), emptyList(), "Synthetic focus",
     )
 
+    /** 임대 검사에서 세트 조회만 허용하는 대역을 만든다. 문항·진행도에 닿으면 테스트를 실패시킨다. */
     private fun readOnlyWork(set: WritingSet): WritingSetUnitOfWork {
         val repository = Proxy.newProxyInstance(
             WritingSetRepository::class.java.classLoader, arrayOf(WritingSetRepository::class.java),
@@ -65,6 +68,8 @@ class WritingLeaseExpiryTest {
             check(method.name == "findById") { "Unexpected repository operation: ${method.name}" }
             if (args[0] == set.userId && args[1] == set.id) set else null
         } as WritingSetRepository
+
+        // 초기 조회 후 다른 저장소로 진행하면 실패하게 만들어 임대 확인이 먼저 실행되는지 검사한다.
         val transaction = object : WritingSetTransaction {
             override val sets = repository
             override val nowUtc = now

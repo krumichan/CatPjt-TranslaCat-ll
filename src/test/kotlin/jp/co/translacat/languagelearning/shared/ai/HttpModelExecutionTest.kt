@@ -23,10 +23,13 @@ class HttpModelExecutionTest {
         put("additionalProperties", false)
     }
 
+    /** 완성된 명령 한 건의 인증, 본문과 응답 메타데이터를 루프백 HTTP 경계에서 확인한다. */
     @Test
     fun `완성된 지시와 Schema를 한 번 전송하고 실행 메타데이터를 검증한다`() {
         val requests = AtomicInteger()
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+
+        // 모델 실행을 대체하고 실제 HTTP 본문에서 지시, 한도 및 응답 스키마를 검사한다.
         server.createContext("/internal/v1/model/execute") { exchange ->
             requests.incrementAndGet()
             assertEquals("synthetic-internal-key", exchange.requestHeaders.getFirst("X-API-KEY"))
@@ -53,6 +56,8 @@ class HttpModelExecutionTest {
                 "http://127.0.0.1:${server.address.port}/", "synthetic-internal-key", clock,
             ).use { client ->
                 val result = runBlocking { client.execute(command()) }
+
+                // 응답 본문과 사용량이 전달되고 이 경계에서 중복 요청하지 않는지 확인한다.
                 assertEquals("PASS", result.output.jsonObject.getValue("status").jsonPrimitive.content)
                 assertEquals(12, result.inputTokens)
                 assertEquals(1, requests.get())
@@ -62,6 +67,7 @@ class HttpModelExecutionTest {
         }
     }
 
+    /** 같은 고정 시각에서 만료와 원격 거절을 구별하고 원격 오류에서 공개 코드와 재시도 여부만 전달하는지 확인한다. */
     @Test
     fun `기한이 지난 요청은 전송하지 않고 오류 본문은 코드만 전달한다`() {
         val requests = AtomicInteger()
@@ -78,11 +84,14 @@ class HttpModelExecutionTest {
             HttpModelExecution(
                 "http://127.0.0.1:${server.address.port}/", "synthetic-internal-key", clock,
             ).use { client ->
+                // 먼저 전송 전 거절을 확인해야 이후 HTTP 호출을 원격 거절에만 귀속할 수 있다.
                 val expired = assertFailsWith<ModelExecutionFailure> {
                     runBlocking { client.execute(command().copy(deadlineUtc = now)) }
                 }
                 assertEquals("MODEL_DEADLINE_EXCEEDED", expired.code)
                 assertEquals(0, requests.get())
+
+                // 원격 응답에 포함된 비공개 메시지가 호출자의 예외에 남지 않는지 확인한다.
                 val refusal = assertFailsWith<ModelExecutionFailure> { runBlocking { client.execute(command()) } }
                 assertEquals("REFUSAL", refusal.code)
                 assertFalse(refusal.retryable)

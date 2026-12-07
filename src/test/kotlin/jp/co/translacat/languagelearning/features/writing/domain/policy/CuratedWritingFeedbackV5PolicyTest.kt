@@ -9,6 +9,7 @@ class CuratedWritingFeedbackV5PolicyTest {
     private val free = context(WritingType.FREE)
     private val answer = "毎晩二十分本を読んでいます。"
 
+    /** 유효한 선택 대안을 저장하고 관찰과 별도로 관계 값을 보존하는지 확인한다. 관계 필드 누락은 거절한다. */
     @Test
     fun `선택 개선도 네 의미 관계를 요구하며 관찰의 관계와 독립적으로 보존한다`() {
         // 준비: 선택 쉼표는 필수 오류가 아니지만 도움이 되는 선택적 명료화는 유지한다.
@@ -31,6 +32,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         assertFalse(schema.toString().contains("\"pattern\""))
     }
 
+    /** 같은 표현 대안에서 한 관계 축씩 값을 바꿔 관찰이 충족돼도 선택 제안 자체의 오류가 거절 사유인지 확인한다. */
     @Test
     fun `표현만 바꾼 대안에 충돌이나 불확실한 관계가 있으면 전체 결과를 거절한다`() {
         // 준비: 관찰은 MET여도 대안이 의미를 바꾸면 별도의 거절 사유다.
@@ -45,6 +47,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         }
     }
 
+    /** 보존된 v4 응답과 관계 값만 덧붙인 메모리 대조군을 실행해 허위 수량이 두 경우 모두 거절되는지 확인한다. */
     @Test
     fun `첫 v4 실제 실패 원문을 보존하고 새 관계를 자칭 정상으로 붙여도 허위 수량은 거절한다`() {
         // 준비: 실제 응답과 입력은 fixture 원문 그대로 읽는다. 새 필드 보완은 원인 분리용 메모리 입력뿐이다.
@@ -61,6 +64,8 @@ class CuratedWritingFeedbackV5PolicyTest {
 
         // 실행 / 검증: 기존 형식은 새 성공으로 위장하지 않고, 모든 대안을 보존한 수량 검사도 실패한다.
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV5Policy.validate(output, ctx, required, segments) }
+
+        // 실패한 원본을 검사한 뒤 관계 값만 채운 대조군을 별도로 만들어 원인을 분리한다.
         val withChecks = JsonObject(output + ("optionalAlternatives" to JsonArray(output.getValue("optionalAlternatives").jsonArray.map { raw ->
             JsonObject(raw.jsonObject + mapOf(
                 "relationChecks" to relations(),
@@ -75,6 +80,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         assertEquals(rawText, output.toString())
     }
 
+    /** 실제 수량의 등가 표기와 다른 숫자를 든 가상 사례가 각 응답 유형으로 남는지 비교한다. */
     @Test
     fun `학습자가 실제 명시한 수량은 보존하고 조건부 가상 예시는 구별한다`() {
         // 준비: 실제 수량을 갖는 정상 표현 대조와 실제 사실이 아닌 조건부 예시를 구별한다.
@@ -98,6 +104,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         assertTrue(imagined.getValue("necessaryCorrections").jsonArray.isEmpty())
     }
 
+    /** 교정 내용은 같게 두고 설명만 바꿔 학습어 인용, 설명의 언어 혼용, 대체 문구 복사의 경계를 검증한다. */
     @Test
     fun `인용한 일본어는 허용하고 설명 밖 가나와 교정문 복사는 거절한다`() {
         // 준비: 같은 선택 개선에서 한국어 설명과 일본어 예문을 분리한다.
@@ -112,6 +119,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         assertFailsWith<IllegalArgumentException> { validate(result(optional = listOf(duplicated))) }
     }
 
+    /** 필수 활용 교정과 세 과제 유형에서 공개 사실에 근거한 교정이 새 선택 계약에서도 적용되는지 확인한다. */
     @Test
     fun `새 선택 계약에서도 실제 언어 오류와 명시 사실 충돌의 유용한 교정을 유지한다`() {
         // 준비: 선택 대안 검사가 필요한 필수 교정을 막지 않아야 한다.
@@ -129,6 +137,8 @@ class CuratedWritingFeedbackV5PolicyTest {
         assertEquals("MET", saved.getValue("observations").jsonArray.single().jsonObject.string("status"))
         assertEquals("欠席した生徒も増えていました。", saved.getValue("necessaryCorrections").jsonArray.single().jsonObject.string("replacement"))
         assertFailsWith<IllegalArgumentException> { validate(result(corrections = listOf(form)), "欠席した生徒も増えていました。") }
+
+        // 표현 교정의 정상·거절 사례를 고정한 후 과제 유형별 공개 사실 권한을 따로 비교한다.
         WritingType.entries.forEach { type ->
             val ctx = context(type, listOf("기한을 연장할 수 있습니다."))
             val fixed = CuratedWritingFeedbackV5Policy.validate(result(observation = observation("UNMET", "stance" to "CONFLICT"),
@@ -137,6 +147,7 @@ class CuratedWritingFeedbackV5PolicyTest {
         }
     }
 
+    /** 자유 과제 요구가 사실 ID를 만들지 않음을 고정하고 의견 대입과 쉼표의 필수 교정을 거절한다. */
     @Test
     fun `개인 의견 강제와 선택 쉼표 필수화는 v5에서도 거절한다`() {
         // 준비

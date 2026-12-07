@@ -21,6 +21,7 @@ class LevelGenerationExecutionTest {
         ).readText(),
     ).jsonArray.map { it.jsonObject }
 
+    /** 전체 슬롯의 정상 결과와 설계·보정 실패를 구분해 비교한다. 모델 호출 순서, 프롬프트, 응답 또는 오류와 호출별 기한을 확인한다. */
     @Test
     fun `전체 20슬롯과 설계 보정 거절 28경로를 원본 Python 업무 루프와 비교한다`() = runBlocking {
         for (fixture in fixtures) {
@@ -61,6 +62,7 @@ class LevelGenerationExecutionTest {
         }
     }
 
+    /** 듣기 문항이 채택된 뒤 예약 키에 한 번만 합성·게시하고, 저장 바이트의 검증값을 응답이 전달하는지 확인한다. */
     @Test
     fun `참고 음성은 채택 후 한 번 합성하여 예약 저장소로 전달한다`() = runBlocking {
         // 준비
@@ -69,6 +71,8 @@ class LevelGenerationExecutionTest {
         val speech = mutableListOf<SpeechSynthesisCommand>()
         val stored = mutableListOf<ByteArray>()
         val bytes = byteArrayOf(1, 2, 3)
+
+        // 외부 저장소 대신 합성 바이트와 예약 키를 기록해 채택 이후 한 번만 저장하는지 확인한다.
         val upload = LevelAudioUpload("http://127.0.0.1/synthetic?token=synthetic", "synthetic.wav")
         val execution = LevelGenerationExecution(
             ModelExecutionPort {

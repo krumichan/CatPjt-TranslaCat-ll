@@ -66,6 +66,7 @@ internal object CuratedWritingFeedbackV11Policy {
         supplied by the server. Never claim the assignment independently verifies the learner's real life.
     """.trimIndent() + "\n\n" + CuratedWritingSemanticCriteria.instructions
 
+    /** V11의 독립 인용 목록, 원문 단위별 배정, 교정과 선택 제안을 위한 닫힌 객체 스키마를 반환한다. */
     fun schema(
         context: CuratedWritingFeedbackPolicy.Context,
         requirements: List<Pair<String, String>>,
@@ -92,6 +93,8 @@ internal object CuratedWritingFeedbackV11Policy {
             "meaning" to text(), "kind" to text(listOf("EVENT", "STATE", "INTENTION", "OPINION", "INSTRUCTION")),
             "modality" to text(listOf("AFFIRMED", "NEGATED", "HYPOTHETICAL", "DESIRED")),
         )))
+
+        // 인용 ID가 정해진 뒤 단위 배정과 관계 판정에서 같은 ID를 참조하도록 필드를 연결한다.
         val relations = obj(relationKeys.associateWith { text(relationStates) })
         val observations = obj(requirements.associate { (id, source) ->
             val units = CuratedWritingRequirementUnits.compile(id, source)
@@ -105,6 +108,8 @@ internal object CuratedWritingFeedbackV11Policy {
             id to obj(linkedMapOf("unitAssignments" to obj(requiredUnits), "parts" to list(part),
                 "relationChecks" to relations))
         })
+
+        // 검증 형태가 바뀐 관측 필드는 교체하고 후속 화면에서 쓰는 교정·제안 필드는 이전 스키마대로 연결한다.
         return obj(linkedMapOf(
             "answerObservations" to claims,
             "observations" to observations,
@@ -121,9 +126,14 @@ internal object CuratedWritingFeedbackV11Policy {
         segments: List<Segment>,
     ): JsonObject = validateWithRepairRanges(output, context, requirements, segments, emptyList())
 
-    fun validateWithRepairRanges(output: JsonElement, context: CuratedWritingFeedbackPolicy.Context,
-                                requirements: List<Pair<String, String>>, segments: List<Segment>,
-                                repairRanges: List<CuratedWritingRepairRangeProof>): JsonObject {
+    /** V11의 답안 인용과 모든 단위 배정을 확인하고 이전 구조로 재구성해 권한·불확실성 검증을 적용한다. */
+    fun validateWithRepairRanges(
+        output: JsonElement,
+        context: CuratedWritingFeedbackPolicy.Context,
+        requirements: List<Pair<String, String>>,
+        segments: List<Segment>,
+        repairRanges: List<CuratedWritingRepairRangeProof>
+    ): JsonObject {
         try {
             val root = output.jsonObject
             require(root.keys == setOf("answerObservations", "observations", "necessaryCorrections",
@@ -168,6 +178,8 @@ internal object CuratedWritingFeedbackV11Policy {
                     val last = assignedIds.lastIndexOf(id)
                     first >= 0 && (first..last).all { assignedIds[it] == id }
                 })
+
+                // 실제 제출 인용이 확인된 ID를 범위에 붙인다. 과제 지시형 관측은 학습자 답안의 성취 근거에서 제외한다.
                 val mappedParts = parts.mapIndexed { index, part ->
                     require(part.keys == setOf("id", "status", "answerObservationIds", "taskFactIds", "taskConditionIds"))
                     val status = part.string("status")

@@ -54,6 +54,7 @@ class CuratedWritingHttpDatabaseIntegrationTestVariableN {
         override suspend fun listeningPolicy(): ListeningPolicy = error("not used")
     }
 
+    /** 목표 수와 입력 검증, 부족한 계획에 대한 동의, 목표 확대, 제출 후 공개되는 참조와 이력이 현재 계약을 따르는지 검사한다. */
     @Test
     fun `HTTP 목표 검증과 부분 동의 확대 제출 이력이 현재 계약을 지킨다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -117,6 +118,8 @@ class CuratedWritingHttpDatabaseIntegrationTestVariableN {
                 assertEquals(HttpStatusCode.Conflict, post("/$id/restore", """{"planRevision":1}""").status)
                 assertEquals(HttpStatusCode.Conflict,
                     post("/items/$itemId/answers", """{"answer":"合成回答","contentRevision":"stale"}""").status)
+
+                // 오래된 내용 번호를 먼저 거절한 뒤 응답의 현재 번호로 제출해 첫 참조 공개 시점을 확인한다.
                 val answer = """{"answer":"合成回答","contentRevision":"$revision"}"""
                 val submitted = post("/items/$itemId/answers", answer)
                 assertEquals(HttpStatusCode.OK, submitted.status)
@@ -138,6 +141,7 @@ class CuratedWritingHttpDatabaseIntegrationTestVariableN {
         }
     }
 
+    /** 모든 지원 목표와 세 유형을 실제 HTTP로 시작해 재조회·재요청이 같은 계획을 반환하고 제출 전 참조 답안이 노출되지 않는지 검사한다. */
     @Test
     fun `실제 HTTP에서 모든 목표와 세 유형을 시작하고 같은 snapshot을 조회한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->

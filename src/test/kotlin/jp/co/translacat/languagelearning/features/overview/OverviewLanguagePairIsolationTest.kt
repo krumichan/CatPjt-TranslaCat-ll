@@ -23,6 +23,7 @@ import java.time.LocalDateTime
 import kotlin.test.*
 
 class OverviewLanguagePairIsolationTest {
+    /** 같은 날 같은 사용자에게 여러 언어 기록을 제공한다. 활성 영어의 점수·활동 개수만 대시보드와 쓰기·말하기·읽기 추세에 들어가야 한다. */
     @Test
     fun `현재 영어 대시보드와 추세는 일본어 및 언어 미상 원본 점수를 섞지 않는다`() = runBlocking {
         // 준비: 같은 날짜에 영어 80점·일본어 20점·언어 미상 99점의 원본과 Growth 행을 둔다.
@@ -50,6 +51,7 @@ class OverviewLanguagePairIsolationTest {
         }
     }
 
+    /** 활성 학습 언어를 일본어로 바꾼 뒤 대시보드와 명시적 이력을 각각 조회한다. 점수는 활성 언어로 계산하고 모든 언어의 기존 기록은 보존해야 한다. */
     @Test
     fun `활성 언어를 바꿔 조회해도 과거 언어와 미상 원문 이력은 삭제되지 않는다`() = runBlocking {
         // 준비: pending 설정은 현재 언어 판정에 사용하지 않는다.
@@ -58,6 +60,8 @@ class OverviewLanguagePairIsolationTest {
 
         // 실행
         val dashboard = fixture.overview.dashboard(41, fixture.today, fixture.today, null, null)
+
+        // 현재 언어 점수를 읽고 나서 이력을 따로 조회해 필터가 원본 저장 상태에 영향을 주지 않는지 확인한다.
         val histories = listOf("WRITING", "SPEAKING", "READING").map {
             fixture.overview.history(41, it, "30d", null, null)
         }
@@ -81,6 +85,7 @@ class OverviewLanguagePairIsolationTest {
         assertEquals(3, fixture.practiceSets.size)
     }
 
+    /** 지역이 있는 한·영 설정을 기준으로 비교한다. 대소문자·공백·구분자는 정규화하되 다른 지역·기본 태그·미상 값은 다른 범위로 취급한다. */
     @Test
     fun `언어 태그 표기 차이만 허용하고 지역 태그와 미상 언어는 합치지 않는다`() {
         // 준비
@@ -94,6 +99,7 @@ class OverviewLanguagePairIsolationTest {
         assertFalse(pair.matches("ko-KR", "UNKNOWN"))
     }
 
+    /** 언어별로 같은 추천 신호를 하나씩 제공한다. 현재 언어가 최소 표본에 못 미치면 전체 언어 합계와 관계없이 추천을 만들지 않아야 한다. */
     @Test
     fun `새 말하기의 추천은 다른 언어 표본을 합쳐 최소 근거를 채우지 않는다`() = runBlocking {
         // 준비: 같은 추천 신호가 en·ja·UNKNOWN에 하나씩 있어 전체 합계만 최소 두 근거를 넘는다.

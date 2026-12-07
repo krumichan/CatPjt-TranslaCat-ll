@@ -16,6 +16,7 @@ class LearningEvidenceQueryTest {
         if (kind == "SESSION_COACHING") "free-session-coaching-v1" else null, "COMPLETED", "COMPLETED",
     )
 
+    /** 여러 사용자와 언어·정책을 섞은 조회에서 소유자와 필터에 맞는 기존 코칭만 반환한다. 반복 조회에서 점수나 성장 기록은 추가되지 않아야 한다. */
     @Test
     fun `소유자 언어 정책 기간으로 저장 기록만 읽고 코칭 점수는 만들지 않는다`() = runBlocking {
         // 준비: 서로 다른 owner와 언어/결과 정책을 섞는다.
@@ -26,7 +27,9 @@ class LearningEvidenceQueryTest {
 
         // 실행
         val page = query.execute(1, null, "en", day, day, "SESSION_COACHING", "free-session-coaching-v1", null, 25)
-        val repeat = query.execute(1, null, "en", day, day, "SESSION_COACHING", "free-session-coaching-v1", null, 25)
+        val repeat = query.execute(
+            1, null, "en", day, day, "SESSION_COACHING", "free-session-coaching-v1", null, 25
+        )
 
         // 검증: 조회 재진입은 같은 저장 자료만 반환하고 Growth를 변경하지 않는다.
         assertEquals(page, repeat)
@@ -39,6 +42,7 @@ class LearningEvidenceQueryTest {
         assertTrue(query.execute(3, null, null, day, day, null, null, null, 25).getValue("items").jsonArray.isEmpty())
     }
 
+    /** 첫 페이지 뒤에 원본을 삭제하고 받은 커서를 다시 사용한다. 이후 항목은 건너뛰지 않고 소유자나 필터를 바꾼 커서는 거부해야 한다. */
     @Test
     fun `안정된 cursor는 중간 삭제 후 누락 없이 이어지고 다른 소유자 필터 재사용은 거절한다`(): Unit = runBlocking {
         // 준비
@@ -57,10 +61,13 @@ class LearningEvidenceQueryTest {
             it.jsonObject.getValue("activityId").jsonPrimitive.content
         })
         assertEquals(JsonNull, second.getValue("nextCursor"))
+
+        // 정상 커서를 확인한 뒤 소유자와 언어를 따로 바꿔 커서가 조회 범위에 묶이는지 검증한다.
         assertFailsWith<LearningBusinessException> { query.execute(2, null, null, day, day, null, null, cursor, 2) }
         assertFailsWith<LearningBusinessException> { query.execute(1, null, "ja", day, day, null, null, cursor, 2) }
     }
 
+    /** 메타데이터가 비어 있는 과거 기록은 제한된 상태와 null 필드를 유지한다. 기술 상한과 종류·커서 제약을 벗어난 새 요청을 거부하는지도 확인한다. */
     @Test
     fun `알 수 없는 metadata를 현재 정책이나 언어로 채우지 않으며 기술 상한을 거절한다`(): Unit = runBlocking {
         // 준비
@@ -74,6 +81,8 @@ class LearningEvidenceQueryTest {
         assertEquals(JsonNull, item["policyVersion"])
         assertEquals("LIMITED", item.getValue("availability").jsonPrimitive.content)
         assertTrue(item.getValue("limitations").jsonArray.contains(JsonPrimitive("RESULT_KIND_UNKNOWN")))
+
+        // 제한된 과거 값을 먼저 읽은 뒤 잘못된 요청을 보내 두 경우의 처리가 구분되는지 확인한다.
         for (limit in listOf(0, 51)) {
             assertFailsWith<LearningBusinessException> { query.execute(1, null, null, day, day, null, null, null, limit) }
         }

@@ -52,12 +52,14 @@ internal fun migrationFailureDiagnosticLines(failure: Throwable): List<String> {
     return lines
 }
 
+// 제한된 원인 체인을 TLS·인증·시간 초과·연결·스키마 순으로 분류해 고정 진단 코드를 반환한다.
 private fun migrationFailureCategory(chain: List<Throwable>): String = when {
     chain.any { it is SSLException } -> "TLS"
     chain.any {
         it is SQLInvalidAuthorizationSpecException ||
             (it is SQLException && (it.sqlState?.startsWith("28") == true || it.errorCode in setOf(1044, 1045)))
     } -> "AUTHENTICATION"
+    // 타임아웃을 먼저 보아 같은 체인의 포괄적인 JDBC 연결 오류가 더 정확한 분류를 덮지 않게 한다.
     chain.any { it is SocketTimeoutException || it is SQLTimeoutException } -> "TIMEOUT"
     chain.any {
         it is SocketException || it is UnknownHostException ||
@@ -68,6 +70,7 @@ private fun migrationFailureCategory(chain: List<Throwable>): String = when {
     else -> "UNKNOWN"
 }
 
+// 운영체제 소켓 예외에서 허용된 정확한 문구에 맞는 고정 원인만 반환한다. 다른 메시지는 UNKNOWN이다.
 private fun socketFailureReason(failure: SocketException): String = when (failure.message) {
     // 완전히 일치하는 운영체제 메시지만 고정 코드로 바꾼다. 접속 대상 등의 원문은 출력하지 않는다.
     "Connection reset", "Connection reset by peer" -> "RESET"

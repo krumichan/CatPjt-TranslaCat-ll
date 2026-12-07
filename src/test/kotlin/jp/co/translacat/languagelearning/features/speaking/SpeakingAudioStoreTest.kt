@@ -19,6 +19,7 @@ class SpeakingAudioStoreTest {
     @get:Rule
     val directory = TemporaryFolder()
 
+    /** 임시 저장소에서 지정 키로만 녹음을 읽고, 중복 저장은 원본을 보존하며 반복 삭제 후에는 읽을 수 없는지 확인한다. */
     @Test
     fun `로컬 음성은 기존 객체를 덮어쓰지 않고 지정된 UUID 경계만 접근한다`() = runBlocking {
         // 준비
@@ -39,6 +40,7 @@ class SpeakingAudioStoreTest {
         Unit
     }
 
+    /** 루프백의 합성 S3에서 저장·읽기·중복 거절·반복 삭제를 수행해 HTTP 호출 수와 오디오의 형식·비공개 캐시 계약을 확인한다. */
     @Test
     fun `S3 호환 저장은 실제 로컬 HTTP와 정적 합성 자격증명만 사용한다`() = runBlocking {
         // 준비: 테스트에서 소유한 loopback 서버만 만들며 실제 AWS에는 접근하지 않는다.
@@ -119,12 +121,18 @@ class SpeakingAudioStoreTest {
         }
     }
 
+    /** 테스트 HTTP 수신 본문의 청크 길이와 구분자를 읽어 이어 붙인 원본 바이트를 반환한다. 마지막 길이 0에서 종료한다. */
     private fun decodeChunks(bytes: ByteArray): ByteArray {
         val result = ByteArrayOutputStream()
         var position = 0
         while (position < bytes.size) {
             var end = position
-            while (end + 1 < bytes.size && !(bytes[end] == 13.toByte() && bytes[end + 1] == 10.toByte())) end++
+            while (
+                end + 1 < bytes.size &&
+                !(bytes[end] == 13.toByte() && bytes[end + 1] == 10.toByte())
+            ) end++
+
+            // 크기 줄의 확장을 제외해 실제 길이를 읽은 다음 CRLF를 건너뛰고 본문을 복사한다.
             val size = bytes.copyOfRange(position, end).toString(Charsets.US_ASCII).substringBefore(';').toInt(16)
             position = end + 2
             if (size == 0) break

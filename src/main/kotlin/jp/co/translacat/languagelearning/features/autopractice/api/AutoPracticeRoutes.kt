@@ -20,7 +20,7 @@ internal data class AutoPracticeLimitsRequest(val limits: Map<AutoPracticeArea, 
 @Serializable
 internal data class AutoPracticeSessionResponse(val sessionId: Long)
 
-/** 사용자 플랜과 관리자 상한을 내부 인증에서 분리하며 준비 목록은 저장 데이터만 읽는다. */
+/** 내부 인증 사용자의 준비 목록·수동 요청·예약 재시도·플랜 관리 경로를 등록한다. 사용자 작업의 소유자는 인증 주체에서 확인하고 상한 조회·수정은 관리자에게 제한한다. */
 internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
     authenticate(INTERNAL_AUTH) {
         route("/internal/v1/language-learning/auto-practice") {
@@ -30,6 +30,8 @@ internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
             post("/manual") {
                 call.respond(service.prepareManually(call.owner().user.userId))
             }
+
+            // 회차 식별자를 먼저 확인해 잘못된 요청으로 예약 재시도 상태를 변경하지 않는다.
             post("/jobs/{id}/retry") {
                 val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: run {
                     call.respond(HttpStatusCode.NotFound, InternalApiError("SESSION_NOT_FOUND", "회차를 찾을 수 없습니다."))
@@ -45,6 +47,8 @@ internal fun Route.autoPracticeRoutes(service: AutoPracticeService) {
                 }
                 call.respond(AutoPracticeSessionResponse(service.startPreparedSpeaking(call.owner().user.userId, id)))
             }
+
+            // 실행 중 회차와 별도로 플랜 편집 요청을 처리하고, 모두 같은 인증 소유자 ID를 사용한다.
             post("/plans") {
                 call.respond(service.save(call.owner().user.userId, null, call.receive<AutoPracticePlanInput>()))
             }

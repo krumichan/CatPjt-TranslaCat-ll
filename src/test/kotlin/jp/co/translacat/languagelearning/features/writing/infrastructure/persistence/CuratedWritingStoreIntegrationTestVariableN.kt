@@ -29,6 +29,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
     private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.int
     private fun JsonObject.items() = getValue("items").jsonArray.map { it.jsonObject }
 
+    /** 세 유형에서 아홉 목표를 모두 저장하고, 미리보기·중복 시작·재조회가 항목이나 공식 평가를 추가하지 않고 제출 전 참조 답안을 숨기는지 확인한다. */
     @Test
     fun `세 유형과 가변 목표 전체를 실제 DB에 저장하고 읽기는 쓰기를 만들지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -71,6 +72,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         } }
     }
 
+    /** 목표 30의 부분 계획에 27개를 제출한 뒤 새 저장소에서 부족한 세 개만 채우며, 기존 답안과 내용 변경 번호가 그대로인지 확인한다. */
     @Test
     fun `27개 확보 후 재시작 보충은 세개만 채우고 기존 답안과 revision을 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -119,6 +121,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         } }
     }
 
+    /** 10건 계획을 30건으로 늘려도 기존 원문·답안과 유형은 그대로 유지하며, 별도 18건 제출·소유자·언어·동일 날짜 정책 경계를 확인한다. */
     @Test
     fun `10에서30 확대는18답안 저장과 별도로 동작하고 언어 소유 정책 충돌을 막는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -161,6 +164,8 @@ class CuratedWritingStoreIntegrationTestVariableN {
                 snapshots.submit(3001, LearningPublicId.decode(oldItem.getValue("itemId").jsonPrimitive.content),
                     "保存された回答", oldItem.getValue("contentRevision").jsonPrimitive.content, date, 7)
             }
+
+            // 변동 계획 내부의 소유권 검사와 별개로 기존 고정형·생성형 세트와의 날짜 정책 충돌을 확인한다.
             val fixedFive = snapshots.start(request(3002))
             assertFailsWith<IllegalArgumentException> { plans.start(request(3002), 10, false) }
             val invalidOrder = assertFailsWith<Exception> {
@@ -179,6 +184,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         } }
     }
 
+    /** 재고 보충 권한의 만료·취소·계획 확대 뒤 늦은 결과를 모두 거절하고, 새 번호로 복구해도 항목이 중복되지 않는지 확인한다. */
     @Test
     fun `lease 만료 취소 확대 후의 늦은 보충은 저장하지 않으며 재획득으로 복구한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -217,6 +223,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         } }
     }
 
+    /** 처음에는 문항을 확보하지 못한 준비 상태의 계획을 확대해, 최초 확보일만 반영하고 점수·평가 행은 생성하지 않는지 확인한다. */
     @Test
     fun `빈 계획을 확대로 처음 확보하면 기존 준비 projection만 반영하고 평가값을 만들지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -236,6 +243,8 @@ class CuratedWritingStoreIntegrationTestVariableN {
             val before = work.read { checkNotNull(growth.profile(8001)) }
             assertEquals(0, blocked.number("acquiredItemCount"))
             assertNull(before.calibrationStartedDate)
+
+            // 문항 없는 상태에서 준비일이 비었음을 먼저 확인한 뒤, 확대에 사용할 재고를 추가한다.
             val stock = CuratedWritingPlanFixtures.manifest(20)
             val stocked = CuratedWritingStore(runner, stock, clock)
             stocked.importManifest()
@@ -267,6 +276,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         }
     }
 
+    /** 앞의 일반 난이도 재고가 없어도 뒤에 채울 수 있는 어려운 후보를 배치당 다섯 건씩 넣고 기존 항목을 보존하는지 확인한다. */
     @Test
     fun `앞 슬롯 재고가 없어도 뒤의 공급 가능한 셀을 배치 크기만큼 복구한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -285,7 +295,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
             next.importManifest()
             val restarted = CuratedWritingPlanStore(runner, next, stock.releaseId, limits, clock)
 
-            // 실행
+            // 첫 보충 결과를 기준으로 두 번째도 배치 상한을 지키고 이전 항목을 유지하는지 비교한다.
             val first = restarted.restore(req, initial.id(), 1)
             val second = restarted.restore(req, initial.id(), 1)
 
@@ -298,6 +308,7 @@ class CuratedWritingStoreIntegrationTestVariableN {
         } }
     }
 
+    /** 이미 노출된 의미에 새로운 후보 ID가 붙어도 기본 조회는 제외하고, 재학습이 명시되고 QA 허용 범위일 때만 후보를 돌려주는지 확인한다. */
     @Test
     fun `다른 ID의 같은 의미 노출은 새 문항으로 반복하지 않고 명시적 재학습만 허용한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -310,6 +321,8 @@ class CuratedWritingStoreIntegrationTestVariableN {
             seed(runner, 7001)
             val req = request(7001)
             CuratedWritingPlanStore(runner, original, manifest.releaseId, clock = clock).start(req, 1, false)
+
+            // 원래 의미의 노출을 먼저 남기고 ID와 지문만 바꿔 새 항목으로 인식되는지 비교한다.
             val alias = item.copy(id = item.id + "-alias", contentHash = CuratedWritingManifestCodec.sha256("alias"))
             val changed = manifest.copy(items = listOf(alias))
             val snapshots = CuratedWritingStore(runner, changed, clock)

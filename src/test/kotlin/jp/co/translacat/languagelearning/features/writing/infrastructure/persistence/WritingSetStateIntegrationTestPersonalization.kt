@@ -14,12 +14,14 @@ import kotlin.test.*
 class WritingSetStateIntegrationTestPersonalization {
     private val clock = Clock.fixed(Instant.parse("2026-10-03T01:00:00Z"), ZoneOffset.UTC)
 
+    /** 저장된 평가의 사용자·유형·언어·정책과 삭제 여부로 조회 범위를 가르고, 같은 시각의 유효한 평가 중 최신 20개가 반환되는지 검사한다. */
     @Test
     fun `최근 문맥 점수는 원본 언어 유형 owner 정책과 삭제를 따르고 최대 20개만 읽는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
             runBlocking {
                 // 준비: 실 DB에 서로 다른 owner·언어·유형·정책과 metadata 누락을 가진 합성 기록을 저장한다.
                 val work = ExposedWritingSetUnitOfWork(JdbcTransactionRunner(factory.database, 4), clock)
+                /** 지정 문맥에서 실제 답안을 제출한 뒤 평가 행을 합성 조건으로 조정하고 답안 ID를 반환한다. */
                 suspend fun seed(
                     day: Int, language: String = "en", type: WritingType = WritingType.FREE,
                     owner: Long = 121, policy: String? = WritingScoring.policyVersion,
@@ -40,6 +42,8 @@ class WritingSetStateIntegrationTestPersonalization {
                     ), "existing-prompt"))
                     val item = work.read { items.list(owner, set.id).single() }
                     val answer = WritingAnswerState(work).submit(owner, item.id, "Synthetic answer", null, date, 7, true)
+
+                    // 실제 제출이 만든 행을 사용한 뒤 이 사례가 검증할 정책·상태·스냅샷만 바꾼다.
                     db.connect().use { connection ->
                         connection.prepareStatement(
                             "UPDATE language_learning_writing_evaluation SET status=?, overall_score=?, " +
@@ -65,6 +69,8 @@ class WritingSetStateIntegrationTestPersonalization {
                     }
                     return answer.id
                 }
+
+                // 상한을 넘는 정상 기록을 먼저 저장한 뒤 조건 하나씩 다른 사례를 섞는다.
                 for (day in 1..21) seed(day)
                 seed(22, language = "ja")
                 seed(23, type = WritingType.TRANSLATION)

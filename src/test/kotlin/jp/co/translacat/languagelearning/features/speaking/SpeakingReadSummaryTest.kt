@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy
 import kotlin.test.*
 
 class SpeakingReadSummaryTest {
+    /** 읽기 전용 저장소로 각 결과 타입의 진행·완료 조회를 비교한다. 완료 상태에서 증거 또는 코칭이 없으면 저장값을 고치지 않고 요약만 숨기는지 검사한다. */
     @Test
     fun `원본 근거가 없는 완료 요약과 코칭 결과가 없는 완료 요약은 숨긴다`() = runBlocking {
         // 준비: DB·모델 호출 없는 읽기 저장소로 legacy와 no-job 코칭의 상태 경계를 검사한다.
@@ -50,6 +51,8 @@ class SpeakingReadSummaryTest {
                     "free-session-coaching-v1" else "speaking-evaluation-policy-v2",
             ))
             assertEquals(JsonPrimitive(current.sessionSummary), service.session(41, current.id)["sessionSummary"])
+
+            // 같은 원문과 요약을 둔 채 완료 상태만 바꿔 노출 정책의 차이만 확인한다.
             current = current.copy(status = SpeakingSessionStatus.COMPLETED, completedAt = fixture.now)
             val response = service.session(41, current.id)
             assertEquals(JsonNull, response["sessionSummary"])

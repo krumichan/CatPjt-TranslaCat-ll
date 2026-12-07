@@ -16,6 +16,7 @@ import kotlin.test.*
 class PracticeStateIntegrationTest {
     private val clock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
 
+    /** 두 읽기 묶음을 실제 DB로 게시하고 동시 중복 제출 중 한 건과 공식 학습 성장만 반영되는지 확인한다. */
     @Test
     fun `지문 공개 답변과 Growth 완료는 실제 DB에서 단 한 번 반영된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -54,13 +55,14 @@ class PracticeStateIntegrationTest {
         }
     }
 
+    /** 만료 전 획득한 작업을 새 pool로 회수한다. 이전 결과를 거절하고 새 시도가 실패해도 이미 제출한 답변을 보존하는지 확인한다. */
     @Test
     fun `재기동 lease 회수는 늦은 결과를 거부하고 실패해도 기존 답변을 보존한다`() = LocalScratchMysql.use { db ->
         var setId = 0L
         var old: PracticeGenerationClaim? = null
         DatabaseFactory(db.settings()).use { factory ->
             runBlocking {
-                // 준비
+                // 첫 pool에서 첫 지문과 답변을 먼저 저장한 뒤 두 번째 지문의 진행 lease를 남긴다.
                 val work = work(factory)
                 val state = PracticeGenerationState(work)
                 setId = seed(work, 303).id
@@ -91,11 +93,12 @@ class PracticeStateIntegrationTest {
         }
     }
 
+    /** 세 번째 문항의 정답을 잘못 구성해 게시를 실패시킨 뒤 DB에 앞 문항이 남지 않고 동일 lease로 유효한 묶음을 게시할 수 있는지 확인한다. */
     @Test
     fun `잘못된 묶음은 부분 문항을 남기지 않고 rollback된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
             runBlocking {
-                // 준비
+                // 마지막 문항만 깨뜨려 앞선 정상 문항이 일부 저장되는 경우를 재현한다.
                 val work = work(factory)
                 val state = PracticeGenerationState(work)
                 val set = seed(work, 404)
@@ -107,7 +110,7 @@ class PracticeStateIntegrationTest {
                     },
                 )
 
-                // 실행 및 검증
+                // 실패 직후 빈 상태를 조회한 다음 같은 lease로 원래 묶음을 게시한다.
                 assertFailsWith<PracticeFailure> { state.publish(claim, broken) }
                 assertTrue(work.read { records.questions(set.id).isEmpty() })
                 assertTrue(state.publish(claim, valid))
@@ -130,6 +133,8 @@ class PracticeStateIntegrationTest {
             recentMistakes = emptyList(),
             generationDate = date.toString(),
         )
+
+        // 실제 요청 형식으로 직렬화한 값을 세트에 저장해야 재시도가 같은 생성 조건을 복원할 수 있다.
         records.save(
             PracticeSet(
                 0, userId, date, PracticeDomain.READING,
@@ -142,9 +147,12 @@ class PracticeStateIntegrationTest {
     private fun work(factory: DatabaseFactory, at: Clock = clock) =
         ExposedPracticeUnitOfWork(JdbcTransactionRunner(factory.database, 4), at)
 
+    // 첫 순서 1이면 p1 세 문항, 나머지는 p2 두 문항을 반환한다. 실제 커리큘럼의 슬롯 순서와 난이도를 유지한다.
     private fun bundle(first: Int): ReadingGeneratedBundle {
         val slots =
             PracticePolicy.slots("COMPREHENSION", 3).filter { it.globalOrder in (if (first == 1) 1..3 else 4..5) }
+
+        // 게시할 구간의 슬롯을 고른 후 각 슬롯의 난이도와 skill을 생성 결과에 복사한다.
         return ReadingGeneratedBundle(
             "reading-vocabulary-generation",
             slots.map { slot ->

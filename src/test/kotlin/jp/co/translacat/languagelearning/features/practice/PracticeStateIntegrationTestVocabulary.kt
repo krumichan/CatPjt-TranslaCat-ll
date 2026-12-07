@@ -20,6 +20,7 @@ import kotlin.test.*
 class PracticeStateIntegrationTestVocabulary {
     private val clock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
 
+    /** 이미 저장한 어휘 활동을 실제 DB에 제출해 첫 시도와 공식 복습만 숙련도에 반영되고 다른 계정으로 전파되지 않는지 확인한다. */
     @Test
     fun `기존 Vocabulary 첫 답변과 복습 mastery는 공식 시도만 반영하고 사용자별로 격리한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -116,6 +117,7 @@ class PracticeStateIntegrationTestVocabulary {
         }
     }
 
+    /** 경계 점수와 미평가 표현으로 상태별 개수, 평가 평균, 최대 20개의 취약 표현을 검증한다. */
     @Test
     fun `mastery 요약은 원본 단계 경계와 미평가 제외 및 취약 표현 20개 상한을 유지한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -130,7 +132,7 @@ class PracticeStateIntegrationTestVocabulary {
                     (1..20).forEach { records.saveMastery(VocabularyMastery(703, "strong-$it", "Strong $it", 80.0, 1)) }
                 }
 
-                // 실행
+                // 경계 점수를 모두 확정한 뒤 업무 조회를 실행해 평균과 단계 집계를 같은 상태에서 읽는다.
                 val summary = PracticeReadService(work).mastery(703)
 
                 // 검증: NEW는 평균·취약 목록에서 제외되며 같은 원본 단계 기준으로 집계한다.

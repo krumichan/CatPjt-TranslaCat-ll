@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingFeedbackV13PolicyTest {
+    /** 서버 위치에서 답안을 재결합한 뒤 공백 조각만 근거로 넣은 검증 응답을 거절하는지 확인한다. */
     @Test
     fun `답안 source는 공백과 줄바꿈도 그대로 보존하되 빈 줄을 의미 근거로 선택할 수 없다`() {
         // 준비: 원문 인용은 재작성 없이 복원되어야 하며 빈 줄은 사건 근거가 아니다.
@@ -19,6 +20,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV13Policy.validateVerification(invalid, plan) }
     }
 
+    /** 같은 답안을 두고 공개 과제 문구만 바꾼다. 등록된 계약에는 계획을 제공하고 변경된 과제에는 계획을 반환하지 않아야 한다. */
     @Test
     fun `알려진 공개 과제만 준비하고 변경된 과제는 추측 적용하지 않는다`() {
         // 준비: 동일한 공개 과제와 다른 prompt를 구분한다.
@@ -30,6 +32,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertNull(CuratedWritingFeedbackV13Policy.prepare(changed, plan.requirements, plan.segments))
     }
 
+    /** 서버에 고정한 부분 조건을 그대로 조립하는지 확인한다. 동일한 판정에서 귀가 누락과 다른 조건의 충족을 구별한다. */
     @Test
     fun `고정 친구 참석과 귀가 원자를 교정 생성 단계가 재분할할 수 없다`() {
         // 준비: 참석은 표현했고 귀가는 쓰지 않은 독립 근거를 만든다.
@@ -52,6 +55,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertFalse(CuratedWritingFeedbackV13Policy.compositionSchema(plan, verified).toString().contains("unitAssignments"))
     }
 
+    /** 합성 추출의 정상 근거를 받아들인 뒤 새 인용 필드와 미등록 위치를 각 단계에서 거절하는지 확인한다. */
     @Test
     fun `근거는 서버 ID로 복원하고 비연속 답안도 원문을 새로 인용하지 않는다`() {
         // 준비: 여러 문장과 쉼표에 걸친 실제 문자열을 선택한다.
@@ -70,6 +74,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV13Policy.validateVerification(invalid, plan) }
     }
 
+    /** 동일 원문 근거에서 수신자·행위만 바꾼다. 당사자 요청, 평가 지시, 근거 부재가 각기 예상된 검증 결과를 내야 한다. */
     @Test
     fun `당사자 요청은 허용하지만 평가자 지시나 행위 불일치를 충족 근거로 삼지 못한다`() {
         // 준비: 실제 요청과 자기 계획은 독립 checker에서 구별해야 할 서로 다른 관계다.
@@ -91,6 +96,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertEquals("UNMET", CuratedWritingFeedbackV13Policy.assemble(CuratedWritingFeedbackV13TestPayload.content(), plan, absent).rows().getValue("C1").string("status"))
     }
 
+    /** 변경 사건을 오후로 고치는 교정만 받아들인다. 수정 제안이 있어도 원래 답안의 충돌과 다른 충족 조건은 그대로 반환한다. */
     @Test
     fun `변경 문의의 오전은 고정 오후와 서버 대조하고 틀린 시각 교정도 거절한다`() {
         // 준비: 모델의 SUPPORT 자체와 무관하게 변경 사건의 명시 값은 오전이다.
@@ -114,6 +120,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertEquals("MET", result.rows().getValue("C1").string("status"))
     }
 
+    /** 변경 문의의 명시 시각을 생략했다고 보고하거나 기존 예약 시각을 대신 제출했을 때 검증을 실패시킨다. */
     @Test
     fun `명시 오전을 implicit으로 숨기거나 원래 시각 근거와 바꾸면 거절한다`() {
         // 준비: 원래 예약 오전과 변경문의 오전은 별개의 source다.
@@ -131,6 +138,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 같은 마감이 두 요구에 연결된 답안을 평가한다. 오류 상태는 각각 보존하고 필요한 교정 행만 하나 저장하는지 확인한다. */
     @Test
     fun `마감 충돌은 같은 조건에도 전파하고 단일 국소 교정으로 두 요구를 수리한다`() {
         // 준비: 같은 18시 마감이 제출 조건에도 걸린다.
@@ -146,6 +154,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertEquals(1, result.getValue("necessaryCorrections").jsonArray.size)
     }
 
+    /** 긴 시각 문자열에 포함된 짧은 숫자를 모델이 골라도 근거로 채택되지 않는지 확인한다. */
     @Test
     fun `긴 시각 안의 짧은 숫자 토큰으로 원문 값을 바꿔 읽지 못한다`() {
         // 준비: 오후5시와 18시의 가장 긴 명시 표현만 값을 갖는다.
@@ -162,6 +171,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 정시 값이 다른 숫자나 분 표현에 포함된 원문을 제공한다. 전체 시각과 다른 값으로 해석하면 거절한다. */
     @Test
     fun `숫자 경계나 정시 뒤 분 단위를 잘라 다른 값으로 정규화하지 않는다`() {
         // 준비: 유효한 사전 값 17시를 더 긴 명시 시각 내부에서 억지 선택한다.
@@ -176,6 +186,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 형태 오류 근거와 교정을 짝으로 만들고 둘 중 하나만 빠진 응답을 거절하는지 비교한다. */
     @Test
     fun `실제 문법 오류 양성과 잘못된 필수 교정 음성을 모두 유지한다`() {
         // 준비: 같은 atom 의미와 별개로 실제 활용 오류 위치만 독립 근거로 둔다.
@@ -194,6 +205,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 정상 교정과 무효 행을 섞은 초안에 복구를 적용한다. 기존 교정의 보존, 중복 추가와 근거 덮어쓰기의 거절을 대조한다. */
     @Test
     fun `국소 복구는 정상 교정을 보존하고 무효 행만 제거 또는 교체한다`() {
         // 준비: 실제 시간 충돌 교정과 근거 없는 문법 선호가 함께 있다.
@@ -218,6 +230,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV13Policy.assembleLocalRepair(JsonObject(additions + ("atoms" to JsonObject(emptyMap()))), plan, verified, draft) }
     }
 
+    /** 출처가 같은 두 교정에서 사실값의 올바름을 비교한다. 원래 판정은 유지하면서 잘못된 교정만 치환해야 한다. */
     @Test
     fun `권한 형식만 맞고 사실값을 잘못 고친 행은 국소 복구에서 고정하지 않는다`() {
         // 준비: 오전을 오후가 아닌 정오로 바꾼 교정은 원문과 권한 형식만 유효하다.
@@ -237,6 +250,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertEquals("UNMET", result.rows().getValue("C2").string("status"))
     }
 
+    /** 기대 시각을 포함해도 틀린 선택지가 남는 후보를 만든다. 사실 충돌을 끝내지 못한 교정은 거절해야 한다. */
     @Test
     fun `틀린 값과 정답을 대안으로 함께 남긴 교정은 완료로 보지 않는다`() {
         // 준비: 같은 변경 사건에서 오전을 남기거나 다른 틀린 시각을 새로 넣는다.
@@ -253,6 +267,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 한 근거 문장에 두 사건을 배치한다. 변경 대상만 고친 문장이 저장되고 원래 시각의 판정은 유지되는지 확인한다. */
     @Test
     fun `같은 source의 다른 사건 시각을 보존하면서 변경 시각만 고칠 수 있다`() {
         // 준비: 원래 시각과 변경 대상이 같은 source 안에 있으므로 전체 source의 값 집합으로 막지 않는다.
@@ -270,6 +285,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         assertEquals("MET", result.rows().getValue("C1").string("status"))
     }
 
+    /** 비슷하지만 다른 제목과 서로 다른 인용 부호를 준다. 정상 제목을 통과시킨 뒤 접두 일치와 암시 처리를 거절한다. */
     @Test
     fun `명시 제목의 접두 부분을 다른 책의 제목과 같다고 정규화하지 않는다`() {
         // 준비: 정상 제목과 긴 다른 제목은 모두 실제 인용 표기를 사용한다.
@@ -289,6 +305,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         }
     }
 
+    /** 동일 문장의 인용되지 않은 책 제목과 인용한 용어를 비교한다. 제목 확인은 관계가 맞는 근거만 사용해야 한다. */
     @Test
     fun `같은 문장의 용어 인용을 책 제목으로 오인하지 않는다`() {
         // 준비: 과제는 제목의 인용 부호를 강제하지 않으며 별도의 용어 인용도 허용한다.
@@ -299,6 +316,7 @@ class CuratedWritingFeedbackV13PolicyTest {
         CuratedWritingFeedbackV13Policy.validateVerification(libraryVerification(plan), plan)
     }
 
+    // 대출 연장 시나리오의 제목과 두 날짜를 실제 원문 위치에 연결한 합성 검증 응답을 반환한다.
     private fun libraryVerification(plan: CuratedWritingFeedbackV13Policy.Plan): JsonObject {
         val sources = plan.sources
         return CuratedWritingFeedbackV13TestPayload.verified(plan)
@@ -307,6 +325,7 @@ class CuratedWritingFeedbackV13PolicyTest {
             .fact("requested_due_date", sources.first { it.text.contains("6月22日") }.id, "6月22日")
     }
 
+    // 예약·문의·방문 조건을 서로 다른 문장에 묶고, 두 사건의 실제 오전 값을 지정해 시간 충돌 검사를 준비한다.
     private fun clinicVerification(plan: CuratedWritingFeedbackV13Policy.Plan): JsonObject {
         val all = CuratedWritingFeedbackV13TestPayload.verified(plan)
         return all.atom("C1.A1", CuratedWritingFeedbackV13TestPayload.edge("SUPPORT", plan.sources.filter { it.segmentId == "S1" }.map { it.id }))
@@ -322,6 +341,7 @@ class CuratedWritingFeedbackV13PolicyTest {
 
 /** 합성 계약 검사 전용이다. 이 helper의 SUPPORT는 언어 의미의 정답 판정을 주장하지 않는다. */
 internal object CuratedWritingFeedbackV13TestPayload {
+    /** 고정 후보 리소스에서 공개 과제를 읽어 주어진 답안의 계획을 만든다. ID가 리소스에 하나만 있어야 한다. */
     fun catalog(id: String, answer: String): CuratedWritingFeedbackV13Policy.Plan {
         val stream = checkNotNull(javaClass.getResourceAsStream("/writing/curated-candidates.json"))
         val manifest = stream.bufferedReader(Charsets.UTF_8).use { CuratedWritingManifestCodec.parse(it.readText()) }
@@ -342,13 +362,29 @@ internal object CuratedWritingFeedbackV13TestPayload {
         listOf("다음 주 월요일 오전 병원 예약이 수업과 겹친다는 사실을 옮길 것", "병원에 예약을 오후로 바꿀 수 있는지 문의한 사실을 옮길 것", "변경이 어려우면 원래 예약 시간에 방문할 계획을 옮길 것"),
         "来週の月曜日の午前に病院の予約がありますが、授業と重なっています。病院に午前の別の時間に変更できるか聞きました。変更が難しければ、元の予約時間に行く予定です。")
 
-    fun prepare(type: WritingType, prompt: String, requirements: List<String>, answer: String,
-                facts: List<String> = emptyList(), intents: List<String> = emptyList(), constraints: List<String> = emptyList()): CuratedWritingFeedbackV13Policy.Plan {
+    /** 작성 유형·공개 조건·답안을 검사기에 넣어 합성 평가 계획을 만든다. 해당 계획을 구성할 수 없으면 테스트의 준비를 실패시킨다. */
+    fun prepare(
+        type: WritingType,
+        prompt: String,
+        requirements: List<String>,
+        answer: String,
+        facts: List<String> = emptyList(),
+        intents: List<String> = emptyList(),
+        constraints: List<String> = emptyList()
+    ): CuratedWritingFeedbackV13Policy.Plan {
         val context = CuratedWritingFeedbackPolicy.Context(type, buildJsonObject {
             put("originText", prompt); put("providedFacts", JsonArray(facts.map(::JsonPrimitive)))
             put("requiredIntents", JsonArray(intents.map(::JsonPrimitive))); put("responseConstraints", JsonArray(constraints.map(::JsonPrimitive)))
         }, "ko", "ja")
-        return checkNotNull(CuratedWritingFeedbackV13Policy.prepare(context, requirements.mapIndexed { index, text -> "C${index + 1}" to text }, CuratedWritingFeedbackPolicy.segments(answer)))
+
+        // 저장 모델과 같은 조건 순서로 C 식별자를 매기고 입력 답안을 공용 규칙으로 분절한 뒤 계획과 연결한다.
+        return checkNotNull(
+            CuratedWritingFeedbackV13Policy.prepare(
+                context,
+                requirements.mapIndexed { index, text -> "C${index + 1}" to text },
+                CuratedWritingFeedbackPolicy.segments(answer)
+            )
+        )
     }
 
     fun extracted(plan: CuratedWritingFeedbackV13Policy.Plan): JsonObject = buildJsonObject {
@@ -365,7 +401,9 @@ internal object CuratedWritingFeedbackV13TestPayload {
         put("recipient", recipient); put("kind", kind); put("modality", "AFFIRMED"); put("semanticReading", "Synthetic actor-action-target-condition relation")
     }
 
+    /** 계획의 모든 원자와 사실 칸을 채우는 합성 검사기 응답을 반환한다. 테스트에서 관찰할 원자나 사실값은 호출자가 따로 교체한다. */
     fun verified(plan: CuratedWritingFeedbackV13Policy.Plan): JsonObject = buildJsonObject {
+        // 일반 원자와 선택형 원자를 계약에 따라 채워 이후의 테스트가 관측할 항목만 바꿀 수 있게 한다.
         put("atoms", buildJsonObject {
             plan.contract.atoms.forEach { atom ->
                 val value = edge("SUPPORT", plan.sources.map { it.id })
@@ -374,6 +412,8 @@ internal object CuratedWritingFeedbackV13TestPayload {
                 })
             }
         })
+
+        // 실제 원문에서 찾은 토큰 중 긴 것을 먼저 고른다. 일치하는 토큰이 없으면 명시 사실 대신 암시 상태로 분류한다.
         put("facts", buildJsonObject {
             plan.contract.facts.forEach { fact ->
                 val found = plan.sources.flatMap { source -> fact.normalizedAlternatives.keys.filter { source.text.contains(it) }.map { source to it } }
@@ -385,6 +425,8 @@ internal object CuratedWritingFeedbackV13TestPayload {
                 })
             }
         })
+
+        // 의미 판정만으로 문법 오류가 생기지 않게 독립적인 형태 오류 증거는 기본값에서 비워 둔다.
         put(CuratedWritingLanguageFormEvidence.key, JsonArray(emptyList()))
     }
 
@@ -392,8 +434,16 @@ internal object CuratedWritingFeedbackV13TestPayload {
         put("necessaryCorrections", JsonArray(corrections)); put("optionalAlternatives", JsonArray(emptyList())); put("uncertainties", JsonArray(emptyList()))
     }
 
-    fun correction(requirementId: String, segmentId: String, original: String, replacement: String, authority: String,
-                   issueType: String = "TASK_FACT_CONFLICT", reason: String = "NONE"): JsonObject = buildJsonObject {
+    /** 원문 교체 구간과 출처를 지정해 합성 교정 행을 만든다. 기본 유형은 과제 사실 충돌이며 형태 오류의 이유는 호출자가 넘긴다. */
+    fun correction(
+        requirementId: String,
+        segmentId: String,
+        original: String,
+        replacement: String,
+        authority: String,
+        issueType: String = "TASK_FACT_CONFLICT",
+        reason: String = "NONE"
+    ): JsonObject = buildJsonObject {
         put("requirementId", requirementId); put("segmentId", segmentId)
         put("patch", buildJsonObject { put("original", original); put("replacement", replacement) })
         put("issueType", issueType); put("sourceFactId", authority); put("sourceAuthorityId", ""); put("formReason", reason)

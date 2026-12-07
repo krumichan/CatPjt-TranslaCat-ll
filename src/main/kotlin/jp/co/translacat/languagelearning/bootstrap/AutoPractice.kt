@@ -33,6 +33,7 @@ import kotlinx.coroutines.sync.Semaphore
 import java.util.concurrent.ConcurrentHashMap
 
 /** 새 프로바이더를 등록하지 않고 활성화된 각 영역의 기존 생성 작업에 예약을 보낸다. */
+/** 내부 인증과 저장소가 준비된 환경에 자동 연습의 정책·스케줄러를 등록한다. 각 영역에서 사용 가능한 발행기만 연결하며 예약 작업은 애플리케이션 수명에 따른다. */
 internal suspend fun Application.configureAutoPractice(automaticSpeaking: AutoPracticePublisher? = null) {
     if (!loadInternalApiSettings().enabled || !dependencies.resolve<DatabaseSettings>().enabled) return
     val settings = dependencies.resolve<SettingsServiceOperations>()
@@ -94,6 +95,8 @@ internal suspend fun Application.configureAutoPractice(automaticSpeaking: AutoPr
     val service = AutoPracticeService(store, settings, publishers, keywordsReady = { owner, date ->
         keywords.candidates(owner, facts.hasStartedLearning(owner), date).isNotEmpty()
     })
+
+    // 활성 기능의 발행기와 예약 저장소를 조합한 이후에만 API와 예약 루프에서 같은 서비스를 사용한다.
     routing { autoPracticeRoutes(service) }
 
     // 음성 개시 실행은 별도 슬롯에 보내 다른 영역의 예약과 자정 판정을 지연시키지 않는다.

@@ -10,6 +10,7 @@ import java.lang.reflect.Proxy
 import kotlin.test.*
 
 class SpeakingReadScoredSummaryRegressionTest {
+    /** 세 점수형 모드의 원문이 요청과 일치하면 코칭 결과가 없어도 사용자 상세·이력이 같은 요약을 반환하고 다른 사용자의 ID는 거절하는지 확인한다. */
     @Test
     fun `정상 완료된 세 점수형 모드는 코칭 결과가 없어도 저장 원본과 일치하는 요약을 표시한다`() = runBlocking {
         // 준비: 기존 점수형 계약의 저장 요청·원본을 제공하고 코칭 결과와 모델 호출은 제공하지 않는다.
@@ -34,6 +35,7 @@ class SpeakingReadScoredSummaryRegressionTest {
         }
     }
 
+    /** 완료된 점수형 세션에서 원문 또는 저장 요청을 바꿔 저장된 요약과 실제 원본이 맞지 않을 때 요약을 숨기는지 확인한다. */
     @Test
     fun `점수형의 삭제 재녹음 제외 도움말 질문 변경은 저장된 요약을 다시 노출하지 않는다`() = runBlocking {
         // 준비: 정상 완료 원본에 각 변경 하나만 적용한다.
@@ -56,6 +58,8 @@ class SpeakingReadScoredSummaryRegressionTest {
             assertEquals(JsonNull, response["sessionSummary"])
             assertEquals("UNAVAILABLE", response.getValue("summaryEvidenceAvailability").jsonPrimitive.content)
         }
+
+        // 실시간 원문 변경과 별도로, 저장 요청 자체를 바꿔도 원본 결합에 실패하는지 확인한다.
         val mismatched = listOf(
             job.copy(sessionId = session.id + 1),
             job.copy(resultPolicyVersion = "unknown-scoring-policy"),
@@ -71,6 +75,7 @@ class SpeakingReadScoredSummaryRegressionTest {
         }
     }
 
+    /** 저장 요청이 없는 예전 세션은 원문이 남아 있으면 제한 표시와 함께 요약을 반환하고, 원문 누락이나 미상 정책은 상태와 무관하게 숨기는지 확인한다. */
     @Test
     fun `저장 요청 없는 정상 legacy는 제한을 유지하며 표시하고 미상 정책과 원본 누락은 숨긴다`() = runBlocking {
         // 준비: 세 점수형 모드 모두 과거 대화 원본은 남아 있으나 평가 요청만 없는 경우다.
@@ -96,6 +101,7 @@ class SpeakingReadScoredSummaryRegressionTest {
         }
     }
 
+    /** 실패·대기·근거 부족 상태에서도 원본이 일치하면 대화 요약을 표시하고, 조회가 실제 세션과 평가 상태를 변경하지 않는지 확인한다. */
     @Test
     fun `평가 실패와 대기 상태는 원본이 일치하는 대화 요약과 별도로 유지한다`() = runBlocking {
         // 준비: 요약은 대화에서 저장한 원문이며 평가의 성공 결과가 아니다.
@@ -116,6 +122,7 @@ class SpeakingReadScoredSummaryRegressionTest {
         }
     }
 
+    /** 지정 모드의 평가 완료 세션과 같은 언어·요약을 담은 저장 요청을 짝으로 반환한다. */
     private fun scoredSource(
         fixture: SpeakingCoachingReadFixtures, mode: SpeakingPracticeMode,
     ): Pair<SpeakingSessionRecord, SpeakingJobRecord> {
@@ -128,6 +135,8 @@ class SpeakingReadScoredSummaryRegressionTest {
                 resultPolicyVersion = "speaking-evaluation-policy-v2",
             ),
         )
+
+        // 세션의 모드·언어·요약을 확정한 뒤 같은 속성을 저장 요청에 복사한다.
         val request = JsonObject(fixture.job.request.filterKeys {
             it !in setOf("resultKind", "resultPolicyVersion", "sourceSnapshotHash")
         } + mapOf(
@@ -145,6 +154,7 @@ class SpeakingReadScoredSummaryRegressionTest {
         )
     }
 
+    /** 전달한 세션·발화·작업만 읽을 수 있는 서비스를 만든다. 다른 소유자의 조회는 비우고 변경 시도는 오류로 드러낸다. */
     private fun readOnlyService(
         session: SpeakingSessionRecord, turns: List<SpeakingTurnRecord>, job: SpeakingJobRecord?,
         fixture: SpeakingCoachingReadFixtures,

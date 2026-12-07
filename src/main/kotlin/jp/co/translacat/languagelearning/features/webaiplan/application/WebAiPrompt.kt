@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 internal object WebAiPrompt {
     private val json = Json { encodeDefaults = true; prettyPrint = true }
 
+    /** 확정된 학습 계획 회차를 외부 AI용 지시문으로 렌더링한다. 원문·학습·피드백 언어와 문항 ID·수량 형식을 일관되게 넣어, 이후 가져오기가 동일한 회차 계약을 확인할 수 있게 한다. */
     fun build(run: WebAiRun, focus: String): String = """
         You are my language learning tutor. Follow these settings throughout this learning session.
         Source language: ${run.originLanguage}

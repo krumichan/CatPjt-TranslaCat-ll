@@ -20,6 +20,7 @@ internal object PracticePolicy {
         }
     }
 
+    /** 기준 점수로 난이도 1~5의 초기값을 정하고 최근 다섯 점수의 평균에 따라 범위 안에서 한 단계 조정한다. 기준 점수가 없으면 3부터 시작한다. */
     fun complexityBand(baseScore: Double?, recentScores: List<Double>): Int {
         val base = when {
             baseScore == null -> 3
@@ -29,6 +30,8 @@ internal object PracticePolicy {
             baseScore < 85 -> 4
             else -> 5
         }
+
+        // 기준점으로 정한 난이도에 최근 학습 결과를 한 번만 반영하고 최종값은 허용 범위로 제한한다.
         val average = recentScores.take(5).average()
         return (base + when {
             average >= 85 -> 1
@@ -37,7 +40,7 @@ internal object PracticePolicy {
         }).coerceIn(1, 5)
     }
 
-    /** 기존 두 지문당 다섯 위치 내에서 직접 설정한 난이도 순서를 보존한다. */
+    /** 유효한 읽기 유형과 난이도에서 최대 다섯 문항의 슬롯을 구성한다. 예약 난이도가 제공되면 순서를 유지하고, 생략하면 기존 난이도 조합을 사용한다. */
     fun slots(mode: String, band: Int, scheduled: List<PracticeDifficulty>? = null): List<ReadingSlot> {
         require(mode in readingModes && band in 1..5)
         require(scheduled == null || scheduled.size in 1..5)
@@ -46,6 +49,8 @@ internal object PracticePolicy {
             "STRUCTURE" -> listOf("GIST", "STRUCTURE", "STRUCTURE", "GIST", "STRUCTURE")
             else -> listOf("CONTEXT_INFERENCE", "INFERENCE", "CONTEXT_INFERENCE", "INFERENCE", "CONTEXT_INFERENCE")
         }
+
+        // 유형에 맞는 기술 구성을 고른 뒤 입력한 난이도 순서를 적용한다. 난이도는 각 슬롯에서 허용 범위로 보정한다.
         val mix = scheduled ?: listOf(
             PracticeDifficulty.CURRENT, PracticeDifficulty.EASIER,
             PracticeDifficulty.CURRENT, PracticeDifficulty.CHALLENGE, PracticeDifficulty.CURRENT,
@@ -65,6 +70,7 @@ internal object PracticePolicy {
         }
     }
 
+    /** 문항의 답안을 공백 정리한 후 단일 선택·순서 배열의 형식과 이전 시도 횟수를 검사한다. 호출자는 답변 이력을 같은 작업 범위에서 읽어야 한다. */
     fun validateAnswer(
         question: PracticeQuestionContent, answer: List<String>, attempts: List<PracticeAttempt>,
     ): List<String> {
@@ -79,11 +85,18 @@ internal object PracticePolicy {
         ) {
             throw PracticeFailure("LANGUAGE_LEARNING_ANSWER_NOT_ALLOWED")
         }
-        if (question.questionType == PracticeQuestionType.ORDERING &&
-            (normalized.size != question.correctAnswer.size || normalized.size != keys.size || normalized.toSet() != keys.toSet())
+        if (
+            question.questionType == PracticeQuestionType.ORDERING &&
+            (
+                normalized.size != question.correctAnswer.size ||
+                    normalized.size != keys.size ||
+                    normalized.toSet() != keys.toSet()
+            )
         ) {
             throw PracticeFailure("LANGUAGE_LEARNING_ANSWER_NOT_ALLOWED")
         }
+
+        // 답안이 유효해도 이미 맞혔거나 세 번 답한 문제는 다시 처리하지 않는다.
         if (attempts.lastOrNull()?.correct == true || attempts.size >= 3) throw PracticeFailure(
             "LANGUAGE_LEARNING_ANSWER_NOT_ALLOWED",
         )

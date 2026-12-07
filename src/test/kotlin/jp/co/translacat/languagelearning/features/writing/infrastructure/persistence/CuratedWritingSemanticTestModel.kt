@@ -21,9 +21,12 @@ internal object CuratedWritingSemanticTestModel {
         return original.copy(items = listOf(original.items.single { it.id == "ko-ja-translation-b3-01" }))
     }
 
+    /** QA 입력 경로가 지정됐을 때 V13 과제별 원문 계약과 관찰 입력을 확인한다. 출력 경로가 지정되고 비어 있으면 결과를 새 파일로 쓴다. */
     fun verifyQaCasesIfRequested() {
         val sourcePath = System.getenv("LL_QA_SEMANTIC_CASES") ?: return
         val cases = Json.parseToJsonElement(Files.readString(Path.of(sourcePath))).jsonObject.getValue("cases").jsonArray
+
+        // 고정 과제를 원래 권한으로 해석할 수 있어야 관찰 입력을 내보낼 수 있다.
         val report = JsonArray(cases.map { raw ->
             val case = raw.jsonObject
             val item = case.getValue("manifest").jsonObject.getValue("items").jsonArray.single().jsonObject
@@ -50,10 +53,13 @@ internal object CuratedWritingSemanticTestModel {
         }
     }
 
+    /** 요청 스키마에 맞는 V13 합성 응답을 돌려준다. 지정한 오류 모드는 없는 원문 ID 또는 불필요한 국소 교정을 재현한다. */
     fun response(command: ModelExecutionCommand, invalidEvidence: Boolean = false, invalidComposition: Boolean = false): JsonObject {
         val input = Json.parseToJsonElement(command.messages.single().content).jsonObject
         val sources = input.getValue("answerSources").jsonArray.map { it.jsonObject }
         val ids = JsonArray(sources.map { it.getValue("id") })
+
+        // 요청 본문에서 원문 ID를 추출한 뒤 해당 단계의 응답에 같은 ID를 사용한다.
         return when (command.schemaName) {
             "writing_observed_claims" -> buildJsonObject {
                 put("observations", buildJsonArray { add(buildJsonObject {

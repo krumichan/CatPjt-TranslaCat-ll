@@ -16,11 +16,14 @@ internal object WritingDemandSchemaContract {
         Triple("COHERENT_REGISTER", "UNSURE", null),
     )
 
+    /** Python 기준 스키마에서 demand 정의만 아홉 가지 닫힌 조합으로 바꾼 기대 스키마를 반환한다. */
     fun upgrade(original: JsonElement): JsonObject {
         val schema = original.jsonObject
         val definitions = schema.getValue("\$defs").jsonObject
         val demand = definitions.getValue("ProductionDemandCheck").jsonObject
         val baseProperties = demand.getValue("properties").jsonObject
+
+        // 기존 필드를 읽은 다음 각 상태·사유 조합에서 고유하게 바뀌는 허용값과 근거의 최소 수만 바꾼다.
         val variants = rows.map { (code, status, gap) ->
             val gapRule = if (gap == null) buildJsonObject { put("type", "null") } else buildJsonObject {
                 put("anyOf", buildJsonArray {
@@ -44,6 +47,8 @@ internal object WritingDemandSchemaContract {
                 put("additionalProperties", false)
             }
         }
+
+        // 전체 정의를 그대로 복사하고 대조 대상으로 승인된 한 정의만 교체한다.
         return JsonObject(schema + ("\$defs" to JsonObject(definitions +
             ("ProductionDemandCheck" to buildJsonObject { put("anyOf", JsonArray(variants)) }))))
     }

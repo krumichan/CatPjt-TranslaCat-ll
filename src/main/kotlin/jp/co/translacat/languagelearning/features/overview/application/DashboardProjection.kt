@@ -5,6 +5,7 @@ import java.time.LocalDate
 
 /** 기존 BE DashboardProjectionPolicy의 표시·집계 임계값을 유지한다. */
 internal object DashboardProjection {
+    /** 통합 대시보드에 사용할 최신 지표와 표본 수, 수집 상태를 기존 추세 JSON에서 구성한다. */
     fun ability(trend: JsonObject): JsonObject {
         val collecting = trend.getValue("collectingData").jsonPrimitive.boolean
         val metrics = trend.getValue("metrics").jsonObject.entries.sortedBy { it.key }.map { (name, raw) ->
@@ -19,9 +20,12 @@ internal object DashboardProjection {
                 put("collectingData", insufficient)
             }
         }
+
+        // 지표별 최신 날짜와 데이터 충분 여부를 확정한 뒤 전체 평균과 그룹을 산출한다.
         return integrated(metrics)
     }
 
+    /** 점수가 있는 듣기 프로필을 통합 표시 형식으로 반환한다. 표본이 3개 미만인 지표는 수집 중으로 표시한다. */
     fun listeningAbility(profiles: JsonArray): JsonObject = integrated(
         profiles.map { it.jsonObject }
             .filter { it.number("score") != null }.map { profile ->
@@ -35,6 +39,7 @@ internal object DashboardProjection {
             }.sortedBy { it.text("metric") },
     )
 
+    /** 추세의 지표별 날짜 점수를 비교 구간에 넣고 표시 임계값을 넘은 개선만 변화량 순으로 반환한다. */
     fun growth(trend: JsonObject): JsonArray = JsonArray(
         trend.getValue("metrics").jsonObject.mapNotNull { (metric, raw) ->
             window(
@@ -47,10 +52,13 @@ internal object DashboardProjection {
         }.sortedByDescending { it.number("delta") },
     )
 
+    /** 점수가 있는 듣기 완료 기록의 과제·지표별 개선을 표본 수로 가중해 변화량 내림차순으로 반환한다. */
     fun listeningGrowth(trends: JsonArray): JsonArray {
         // 기존 Task/metric별 날짜 평균과 sample 가중치를 그대로 사용한다.
         val grouped = trends.map { it.jsonObject }.filter { it.number("averageScore") != null }
             .groupBy { it.text("taskType") to checkNotNull(it.text("metric")) }
+
+        // 과제가 섞이지 않게 묶은 뒤에만 각 그룹의 날짜를 비교하고 표시할 변화량을 산출한다.
         return JsonArray(
             grouped.mapNotNull { (key, rows) ->
                 window(
@@ -66,10 +74,13 @@ internal object DashboardProjection {
         )
     }
 
+    /** 측정된 점수만 평균과 그룹 신뢰도에 반영하고 지표 목록에는 원래 수집 중 상태도 보존한다. */
     private fun integrated(metrics: List<JsonObject>): JsonObject {
         val measured = metrics.filter { it.number("score") != null }
         val scores = measured.map { checkNotNull(it.number("score")) }
         val grouped = measured.groupBy { group(checkNotNull(it.text("metric"))) }
+
+        // 점수가 없는 지표를 제외한 집계와 전체 표시 지표를 같은 응답에 담아 표본 부족을 숨기지 않는다.
         return buildJsonObject {
             put("overall", scores.takeUnless(List<Double>::isEmpty)?.average()?.let(::round))
             put(
@@ -114,15 +125,20 @@ internal object DashboardProjection {
         }
     }
 
+    /** 최근/이전 구간의 표본 가중 평균을 계산한다. 각 구간에 표본이 3개 이상이고 차이가 5점 이상일 때만 반환한다. */
     private fun window(points: List<Point>): Window? {
         // 최근 최대5개 날짜와 그 이전 최대5개 날짜를 분리하고 양쪽 최소3개 근거를 확인한다.
         val ordered = points.sortedByDescending { it.date }
         if (ordered.size < 6) return null
         val recent = ordered.take(5)
         val previous = ordered.drop(recent.size).take(5)
+
+        // 날짜별 행 개수와 실제 관측 수를 따로 센다. 두 가중치 분모가 충분한 뒤에만 평균을 비교한다.
         val recentCount = recent.sumOf { it.samples }
         val previousCount = previous.sumOf { it.samples }
         if (recentCount < 3 || previousCount < 3) return null
+
+        // 양쪽 근거를 확인한 상태에서 반올림한 차이로 표시 여부를 결정한다.
         val recentAverage = recent.sumOf { it.score * it.samples } / recentCount
         val previousAverage = previous.sumOf { it.score * it.samples } / previousCount
         val delta = round(recentAverage - previousAverage)

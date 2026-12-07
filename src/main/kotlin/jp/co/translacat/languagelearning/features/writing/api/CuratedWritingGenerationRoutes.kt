@@ -15,8 +15,11 @@ import jp.co.translacat.languagelearning.shared.security.INTERNAL_AUTH
 import jp.co.translacat.languagelearning.shared.security.InternalUserPrincipal
 import kotlinx.serialization.json.*
 
-/** loopback·QA DB 검사를 통과한 bootstrap에서만 설치하는 후보 준비 경계다. */
-internal fun Route.curatedWritingGenerationRoutes(service: CuratedWritingGenerationService, settings: SettingsServiceOperations) {
+/** 격리 QA 환경에서 한국어→일본어 쓰기 후보 준비 POST와 저장 결과 GET을 등록한다. 호출자는 내부 인증이 필요하다. */
+internal fun Route.curatedWritingGenerationRoutes(
+    service: CuratedWritingGenerationService,
+    settings: SettingsServiceOperations
+) {
     val root = "/internal/v1/language-learning/writing/curated/preparations"
     suspend fun ApplicationCall.owner(): Long {
         val owner = checkNotNull(principal<InternalUserPrincipal>()).user.userId
@@ -27,6 +30,8 @@ internal fun Route.curatedWritingGenerationRoutes(service: CuratedWritingGenerat
         }
         return owner
     }
+
+    // 내부 사용자임을 확인한 뒤 각 요청에서 실제 학습 설정을 조회해 허용 언어쌍을 검증한다.
     authenticate(INTERNAL_AUTH) {
         post(root) {
             call.generationResult {
@@ -42,17 +47,28 @@ internal fun Route.curatedWritingGenerationRoutes(service: CuratedWritingGenerat
                     ?: error("WRITING_REQUEST_INVALID")
                 val type = runCatching { WritingType.valueOf(text("writingType")) }.getOrNull() ?: error("WRITING_REQUEST_INVALID")
                 val band = (body["targetBand"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: error("WRITING_REQUEST_INVALID")
-                service.prepare(call.owner(), text("requestKey"), type, band, text("topicKey"),
+
+                // 허용 키와 형식을 검증한 뒤 사용자와 준비 키로 선점한다. 수정 요청에는 두 보정 필드가 함께 들어온다.
+                service.prepare(
+                    call.owner(),
+                    text("requestKey"),
+                    type,
+                    band,
+                    text("topicKey"),
                     if ("repairOfRequestKey" in body) text("repairOfRequestKey") else null,
-                    if ("repairNotes" in body) text("repairNotes") else null)
+                    if ("repairNotes" in body) text("repairNotes") else null
+                )
             }
         }
+
+        // 동일한 주체 검사를 거쳐 기존 준비 레코드만 조회한다.
         get("$root/{requestKey}") {
             call.generationResult { service.get(call.owner(), call.parameters["requestKey"].orEmpty()) }
         }
     }
 }
 
+/** 후보 준비 결과 또는 공개된 요청·미존재·경합 HTTP 오류를 응답한다. 매핑되지 않은 예외는 공통 처리기에 전파한다. */
 private suspend fun ApplicationCall.generationResult(action: suspend () -> JsonObject) {
     val result = try { action() } catch (failure: Exception) {
         val code = failure.message.orEmpty()
@@ -66,5 +82,6 @@ private suspend fun ApplicationCall.generationResult(action: suspend () -> JsonO
         respond(status, InternalApiError(code, "Writing 후보 준비 요청을 처리할 수 없습니다."))
         return
     }
+
     respond(result)
 }

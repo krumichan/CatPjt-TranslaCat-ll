@@ -26,6 +26,7 @@ internal class CuratedWritingSelectionTest {
         assertEquals(listOf(4, 5, 5, 5, 5), last.map { it.targetBand })
     }
 
+    /** 같은 의미가 다른 등급에 있어도 다섯 슬롯 전체에서 고유하고 최근 사용하지 않은 조합을 찾아야 한다. */
     @Test
     fun `전체 조합을 찾아 의미 중복과 최근 문항을 피한다`() {
         // 준비: band 2의 한 후보가 band 3 후보와 의미가 같아도 대체 조합이 있다.
@@ -62,6 +63,7 @@ internal class CuratedWritingSelectionTest {
             emptySet(), false, "seed"))
     }
 
+    /** 최근 문항의 재학습과 미승인 QA 후보 허용은 각각 명시적 선택이 있을 때만 함께 적용된다. */
     @Test
     fun `명시적 재학습과 QA 후보는 각각 별도 입력으로만 허용한다`() {
         // 준비: 다섯 후보는 최근 문항이며 사람 승인이 없다.

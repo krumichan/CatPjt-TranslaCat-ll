@@ -16,6 +16,7 @@ internal object SpeakingConversationContract {
     fun schema(kind: String, target: String): JsonObject = assets.getValue(kind + target).jsonObject
     fun instructions(kind: String): String = assets.getValue(kind + "Instructions").jsonPrimitive.content
 
+    /** 대화 또는 도움 요청을 저장된 스키마의 기본값과 형식으로 읽는다. 권장 시작 방식과 낭독 문항·시도 조합도 검사한다. */
     fun request(kind: String, value: JsonObject): JsonObject {
         val decoded = decoder.decode(value, schema(kind, "Request"))
         if (kind == "conversation") {
@@ -34,8 +35,10 @@ internal object SpeakingConversationContract {
         return decoded
     }
 
+    /** 제공자 응답을 요청한 종류와 연습 모드에 맞춰 검증한다. 이 응답이 다른 도움 종류나 다른 연습 구조면 예외를 전달한다. */
     fun payload(kind: String, request: JsonObject, output: JsonElement): JsonObject {
         val value = decoder.decode(output, schema(kind, "Payload"))
+        // 도움 응답은 종류만 요청과 대조하고, 일반 대화의 주제·낭독 구조 검사는 적용하지 않는다.
         if (kind == "assistance") {
             require(value["type"] == request["assistanceType"])
             return value
@@ -80,6 +83,7 @@ internal object SpeakingConversationContract {
         }
     }
 
+    /** 검증된 요청에서 해당 작업에 필요한 필드와 최근 대화만 골라 모델 입력을 만든다. */
     fun prompt(kind: String, request: JsonObject): String {
         val fields = if (kind == "conversation") listOf(
             "requestId", "sessionId", "turnIndex", "problemIndex", "attemptIndex",
@@ -94,6 +98,8 @@ internal object SpeakingConversationContract {
             "learningLanguage", "topic", "targetLevel", "assistantText", "conversationHistory",
             "selectedKeywords", "sessionSummary",
         )
+
+        // 전달할 항목을 먼저 선정한 뒤 중첩 값만 기존 직렬화 계약의 숫자와 배열 구조에 맞춘다.
         val requestSchema = schema(kind, "Request")
         val payload = buildJsonObject {
             fields.forEach { name ->
@@ -125,6 +131,7 @@ internal object SpeakingConversationContract {
         return prefix + payload.toString()
     }
 
+    /** 원본 스키마를 기준으로 중첩 JSON의 숫자·배열 표현을 재귀 정규화한다. null과 정의가 없는 값은 유지한다. */
     private fun wire(value: JsonElement, definition: JsonObject, root: JsonObject): JsonElement {
         if (value == JsonNull) return value
         definition["\$ref"]?.jsonPrimitive?.content?.let {
@@ -133,6 +140,8 @@ internal object SpeakingConversationContract {
         definition["anyOf"]?.jsonArray?.let { options ->
             return wire(value, options.first { it.jsonObject["type"] != JsonPrimitive("null") }.jsonObject, root)
         }
+
+        // 참조나 nullable 분기에서 실제 정의를 찾은 다음에만 값의 형식에 맞춰 내려간다.
         return when (definition["type"]?.jsonPrimitive?.content) {
             "number" -> JsonPrimitive(value.jsonPrimitive.double)
             "object" -> JsonObject(

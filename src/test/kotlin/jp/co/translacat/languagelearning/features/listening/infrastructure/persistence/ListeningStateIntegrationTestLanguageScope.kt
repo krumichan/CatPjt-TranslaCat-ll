@@ -32,16 +32,24 @@ class ListeningStateIntegrationTestLanguageScope {
     private val date = LocalDate.parse("2026-10-16")
     private val dictationTasks = listOf(ListeningTaskType.DICTATION, ListeningTaskType.INTERPRETATION)
 
+    // 호출자 거래에 사용자 904의 지정 언어·날짜·모드로 준비된 한 문항과 오디오를 저장하고 그 세트를 반환한다.
     private fun ListeningTransaction.readySet(
         language: String, learningDate: LocalDate = date, mode: String = "DICTATION",
     ): ListeningSetState {
         val setId = allocateId()
         val itemId = allocateId()
         val audioId = allocateId()
+
+        // 참조할 blob과 checksum을 먼저 저장한 뒤 준비된 문항에 그 ID를 연결한다.
         val bytes = byteArrayOf(1, 2, 3)
         val checksum = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        insertAudio(ListeningAudioState(audioId, 904, itemId, 0, "audio/wav", checksum, bytes,
-            nowUtc.plusDays(1), null))
+        insertAudio(
+            ListeningAudioState(
+                audioId, 904, itemId, 0, "audio/wav", checksum, bytes,
+                nowUtc.plusDays(1), null
+            )
+        )
+
         val value = ListeningSetState(
             setId, 904, learningDate.toString(), "ko", language, mode, "MY_LEVEL", 1,
             buildJsonObject { put("originLanguage", "ko"); put("learningLanguage", language) }, status = "READY",
@@ -53,6 +61,7 @@ class ListeningStateIntegrationTestLanguageScope {
         return value
     }
 
+    /** 진행 중인 일본어 세션을 만든 뒤 영어로 전환해 현재 언어의 자동 재개와 명시적 과거 세션 조회를 함께 확인한다. */
     @Test
     fun `일본어 진행 세션은 영어 자동 재개와 새 공식 세션을 막지 않고 명시 조회로 보존된다`() = LocalScratchMysql.use { db ->
         // 준비: 실제 저장소에 재생 가능한 두 언어의 세트를 만들고 일본어 세션을 먼저 시작한다.

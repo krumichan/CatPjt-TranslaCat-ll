@@ -11,6 +11,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 class ListeningRepeatExecutionTest {
+    /** 무음 임계값 바로 아래의 정규화 값을 반환한다. 표시용 반올림과 관계없이 무음으로 분류하고 전사 호출을 생략해야 한다. */
     @Test
     fun `원시 무음 경계를 반올림하기 전에 검사한다`() = runTest {
         // 준비
@@ -36,6 +37,7 @@ class ListeningRepeatExecutionTest {
         assertFalse(transcribed)
     }
 
+    /** 정상 음성 정규화 뒤 전사 어댑터의 프로토콜 오류를 발생시킨다. 학습자 평가 결과로 흡수하지 않고 재시도 불가 오류를 전달해야 한다. */
     @Test
     fun `STT 프로토콜 오류는 학습 평가 불가로 바꾸지 않는다`() = runTest {
         // 준비

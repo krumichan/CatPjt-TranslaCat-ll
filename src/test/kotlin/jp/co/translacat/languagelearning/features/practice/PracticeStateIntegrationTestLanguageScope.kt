@@ -30,6 +30,7 @@ class PracticeStateIntegrationTestLanguageScope {
         explanationLearning = "Synthetic explanation", canonicalKey = "shared-key", targetExpression = text,
     )
 
+    /** 영어를 현재 언어로 설정한 뒤 일본어 과거 문제를 제출해 숙련도와 Growth가 기존 일본어에만 기록되는지 확인한다. */
     @Test
     fun `이전 일본어 단어 답변은 영어 활성화 후에도 일본어 숙련도와 성장 신호에만 반영한다`() = LocalScratchMysql.use { db ->
         // 준비: 같은 canonical key를 영어·일본어·귀속 불명 legacy scope에 각각 저장한다.
@@ -49,7 +50,7 @@ class PracticeStateIntegrationTestLanguageScope {
                 records.addQuestion(set.id, question("日本語")).id
             }
 
-            // 실행
+            // 현재 설정을 바꾼 뒤 과거 문제를 제출해 현재 언어 설정과 답변이 귀속될 언어를 구별한다.
             PracticeAnswerService(work).submit(901, questionId, listOf("A"))
             val current = PracticeReadService(work).mastery(901)
 
@@ -66,6 +67,7 @@ class PracticeStateIntegrationTestLanguageScope {
         } }
     }
 
+    /** 더 최신인 일본어와 손상된 과거 기록을 넣고, 영어 범위가 최근 점수·실수의 제한보다 먼저 적용되는지 확인한다. */
     @Test
     fun `영어 읽기 난이도와 최근 실수는 일본어 및 언어 미상 과제를 섞지 않는다`() = LocalScratchMysql.use { db ->
         // 준비: 영어 기록보다 최근에 일본어 다섯 건과 손상된 옛 snapshot을 저장한다.
@@ -88,7 +90,7 @@ class PracticeStateIntegrationTestLanguageScope {
                 }
             }
 
-            // 실행
+            // 보유 기록이 섞인 상태에서 현재 영어의 점수와 실수를 각각 조회한다.
             val scores = work.read { records.recentScores(902, PracticeDomain.READING, "COMPREHENSION") }
             val mistakes = work.read { records.recentMistakes(902, PracticeDomain.READING) }
 
@@ -99,6 +101,7 @@ class PracticeStateIntegrationTestLanguageScope {
         } }
     }
 
+    /** 언어가 다른 같은 날짜·모드의 읽기 세트를 보존하고 현재 언어로만 조회하되 이전 ID도 직접 조회 가능한지 확인한다. */
     @Test
     fun `같은 학습일과 모드라도 일본어 세트를 영어 세트로 재사용하지 않는다`() = LocalScratchMysql.use { db ->
         // 준비: timezone 변경으로 같은 날짜가 다시 와도 언어별 일일 세트를 저장할 수 있어야 한다.
@@ -114,7 +117,7 @@ class PracticeStateIntegrationTestLanguageScope {
                 )) }
             }
 
-            // 실행
+            // 먼저 현재 영어 기준으로 읽고 설정을 재전환해 같은 날짜의 일본어 세트가 남아 있는지 확인한다.
             val english = work.read { records.today(903, today, PracticeDomain.READING) }
             work.write(903) {
                 val settings = ExposedUserSettingsRepository { }

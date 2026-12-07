@@ -46,6 +46,7 @@ class CuratedWritingHttpDatabaseIntegrationTestGeneration {
         override suspend fun listeningPolicy(): ListeningPolicy = error("not used")
     }
 
+    /** 인증된 세 유형의 준비 결과가 같은 식별자로 실제 계획에 복사되고, 소유자 위조·무권한 조회를 막으며 같은 요청을 재사용하는지 확인한다. */
     @Test
     fun `인증된 세 유형 후보는 실제 계획에서 선택되고 무권한 조회와 metadata 주입은 거절된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -91,6 +92,8 @@ class CuratedWritingHttpDatabaseIntegrationTestGeneration {
                     val prepared = Json.parseToJsonElement(response.bodyAsText()).jsonObject
                     assertEquals("SUCCEEDED", prepared.getValue("status").jsonPrimitive.content)
                     assertEquals(prepared, Json.parseToJsonElement(post("/preparations", request).bodyAsText()))
+
+                    // 준비의 재호출이 동일한 결과를 돌려준 뒤 그 ID를 계획에 넣어 같은 후보가 선택되는지 검사한다.
                     val planResponse = post("/plans", buildJsonObject {
                         put("writingType", type.name); put("targetItemCount", 1)
                         put("catalogIds", buildJsonArray { add(prepared.getValue("catalogId")) })
@@ -127,6 +130,7 @@ class CuratedWritingHttpDatabaseIntegrationTestGeneration {
         }
     }
 
+    /** B2 요청이 모델의 선택 ID만 받아 사용한 후보를 재선택하지 않는지 검사한다. 소진 시 충돌을 반환하고 명시한 교체는 기존 후보를 변경하지 않아야 한다. */
     @Test
     fun `B2 HTTP 준비는 선택 ID만 저장하고 소진 시 충돌로 응답한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -157,6 +161,8 @@ class CuratedWritingHttpDatabaseIntegrationTestGeneration {
                         put("targetBand", 2); put("topicKey", topic)
                     }.toString())
                 }
+
+                // 먼저 하나의 선택을 재조회해 고정됨을 확인하고, 다른 요청으로 남은 후보를 소진한다.
                 val first = prepare("first")
                 assertEquals(HttpStatusCode.OK, first.status, first.bodyAsText())
                 val firstBody = first.bodyAsText()

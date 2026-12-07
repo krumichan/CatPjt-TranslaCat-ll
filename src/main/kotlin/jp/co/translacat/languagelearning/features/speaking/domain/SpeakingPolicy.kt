@@ -84,6 +84,7 @@ internal object SpeakingPolicy {
         }
     }
 
+    /** 전사 근거의 발화 수·길이·신뢰도를 모델 호출 요건과 대조한다. 부족한 기준과 표시용 수치를 함께 반환한다. */
     fun eligibility(
         turns: List<SpeakingEvidenceTurn>,
         minSttConfidence: Double = .55,
@@ -114,6 +115,7 @@ internal object SpeakingPolicy {
         !turn.excludedFromEvaluation && turn.transcript.isNotBlank() && turn.sttConfidence >= threshold &&
             turn.segmentConfidences.all { it >= threshold }
 
+    /** 화면의 세션 완료 조건을 계산한다. 평가 제외·업로드 대기 발화는 빼며, 낭독과 대화에는 서로 다른 요건을 사용한다. */
     fun completionEligibility(mode: SpeakingPracticeMode, turns: List<SpeakingCompletionTurn>): SpeakingEligibility {
         // Core 화면·완료 조건은 업로드 대기를 제외하고 transcript 존재만 집계했다.
         // 모델 호출 전 STT 신뢰도 검사는 eligibility()에서 원래대로 별도 수행한다.
@@ -136,12 +138,15 @@ internal object SpeakingPolicy {
         )
     }
 
+    /** 모드와 전사 근거만으로 판단할 수 없는 평가 항목을 사유 코드와 함께 반환한다. */
     fun unsupportedMetrics(mode: SpeakingPracticeMode): Map<SpeakingMetricType, String> {
         // STT 메타데이터나 오디오 참조만으로 텍스트 평가기에 음향 평가 능력을 부여하지 않는다.
         val unsupported = linkedMapOf(
             SpeakingMetricType.PRONUNCIATION to "TEXT_EVALUATOR_HAS_NO_ACOUSTIC_EVIDENCE",
             SpeakingMetricType.FLUENCY to "NO_VERIFIED_TEMPORAL_FLUENCY_MEASUREMENTS",
         )
+
+        // 낭독은 자발적 표현의 증거가 없으므로 공통 음성 제약에 낭독 전용 제한을 추가한다.
         if (mode == SpeakingPracticeMode.READ_ALOUD) {
             SpeakingMetricType.entries.filter { it != SpeakingMetricType.MEANING && it !in unsupported }.forEach {
                 unsupported[it] = "READ_ALOUD_COPIED_TEXT_IS_NOT_SPONTANEOUS_LANGUAGE_EVIDENCE"
@@ -150,6 +155,7 @@ internal object SpeakingPolicy {
         return unsupported
     }
 
+    /** 평가된 항목의 실제 가중치를 기준으로 0~100점을 반환한다. 계산할 수 있는 항목이 없으면 null을 돌려준다. */
     fun overall(metrics: List<SpeakingMetricValue>): Int? {
         // 평가 가능한 축의 기존 가중치만 정규화한다. 평가 불가 축은 0점으로 치환하지 않는다.
         var weighted = 0.0
@@ -160,6 +166,8 @@ internal object SpeakingPolicy {
             weighted += metric.score * weight
             availableWeight += weight
         }
+
+        // 평가된 항목의 가중치가 없으면 계산을 끝낸다. 그 외에는 유효한 축의 합으로 점수를 정규화한다.
         if (availableWeight <= 0) return null
         return (weighted / availableWeight + .5).toInt().coerceIn(0, 100)
     }

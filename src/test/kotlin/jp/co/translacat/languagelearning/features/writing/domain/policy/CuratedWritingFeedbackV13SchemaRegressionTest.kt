@@ -21,6 +21,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
     private val missingAuthorityFixture by lazy { Json.parseToJsonElement(missingAuthorityBytes.toString(Charsets.UTF_8)).jsonObject }
     private val missingAuthorityCase by lazy { missingAuthorityFixture.getValue("case").jsonObject }
 
+    /** 고정 합성 답안과 모델 원본 필드의 UTF-8 지문이 기록된 출처와 같은지 확인한다. */
     @Test
     fun `실제 합성 과제 응답 원본과 답안 fingerprint를 보존한다`() {
         // 준비: 실제 OpenAI output_text만 고정했다. 비밀정보와 encrypted reasoning은 자원에 포함하지 않는다.
@@ -39,6 +40,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 세 개의 채집된 합성 원본을 검증에 직접 넘겨 기존 오류 분류를 모두 유지하는지 확인한다. */
     @Test
     fun `변경하지 않은 실제 실패 세 응답은 기존 엄격 검증기가 계속 거절한다`() {
         // 준비: 빈 ABSENT 설명, 원문에 없는 동의 token, SUPPORT와 false 관계를 그대로 읽는다.
@@ -64,10 +66,12 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
 
             // 실행·검증: 원본은 schema에도 맞지 않지만 최소한의 올바른 표현은 맞는다.
             assertFalse(matches(schema, output(row)), row.string("id"))
+            // 같은 계획의 최소 형식 보완본도 통과해야 구조 제약이 유효한 근거까지 차단하지 않는다.
             assertTrue(matches(schema, represented(row)), row.string("id"))
         }
     }
 
+    /** 원문에 있는 값과 상태별 참조 개수가 생성 스키마의 각 분기에 정확히 들어가는지 확인한다. */
     @Test
     fun `schema는 nonblank와 실제 source별 literal 및 SUPPORT ABSENT 관계를 명시한다`() {
         // 준비: 실제로 없었던 다음주 동의표현을 고를 수 없는 FT03 schema를 사용한다.
@@ -108,6 +112,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         assertEquals(setOf("NEXT_MONDAY"), dictionary.values.toSet())
     }
 
+    /** 표현 형식만 보완한 복사본의 의미·근거 동일성을 먼저 비교한 뒤 전체 피드백 저장 계약을 검증한다. */
     @Test
     fun `최소 표현 정정은 의미 상태와 실제 source를 바꾸지 않고 전체 저장 계약을 통과한다`() {
         // 준비: 이 copy는 schema 계약 검사 전용이며 실제 Provider 원본이나 저장 결과를 고치지 않는다.
@@ -143,6 +148,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 유효한 형태에서도 실제 근거가 누락되거나 발화의 역할을 바꾸면 엄격 검증기가 거절하는지 확인한다. */
     @Test
     fun `정상 표현도 미지 근거나 평가자 지시로 바꾸면 통과하지 않는다`() {
         // 준비: 정상 표현의 G04 참석 근거를 훼손한다.
@@ -164,6 +170,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 원문 날짜 표현의 경계를 정확히 검증해 다른 주를 나타내는 합성 대조가 사실 후보가 되지 않는지 확인한다. */
     @Test
     fun `더 긴 상대 주 표현 안의 다음 주 부분 문자열을 사실 token으로 선택하지 못한다`() {
         // 준비: 같은 공개 과제에서 결과 시점만 다른 주로 바꾼 합성 부정 대조다. 실제 fixture는 바꾸지 않는다.
@@ -175,6 +182,8 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
             "翌翌週月曜" to "翌週月曜",
             "翌々週月曜" to "翌週月曜",
         )
+
+        // 실제 답안과 비교할 문자열을 함께 묶어 더 긴 표현 하나씩 독립 대조한다.
         samples.forEach { (actual, forged) ->
             val row = JsonObject(original + ("answer" to JsonPrimitive(original.string("answer").replace("翌週月曜", actual))))
             val plan = plan(row)
@@ -196,6 +205,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 다음 주 정상 변형 여덟 개와 이전 제출 마감이 원래 근거를 유지한 상태로 평가되는지 확인한다. */
     @Test
     fun `이번 주 마감과 다음 주 여덟 정상 요일 표현은 실제 원문 token으로 유지한다`() {
         // 준비: 来週/翌週·조사·요일 축약은 같은 공개 의미의 정상 대조다.
@@ -219,6 +229,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 별도 합성 자료의 답안과 근거·조립·보수 단계 원문을 출처 지문별로 독립 대조한다. */
     @Test
     fun `실제 G05 권한 혼합 compose repair와 검증 근거 원본을 별도 자원에 보존한다`() {
         // 준비: 첫 실제 실패 세 응답 자원은 그대로 두고 두 번째 실행의 다른 실패를 별도로 고정한다.
@@ -235,6 +246,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 사실과 조건 교정 권한을 섞은 원본 조립·보수 출력을 각각의 검증 함수와 스키마로 거절하는지 확인한다. */
     @Test
     fun `실제 두 권한 혼합 출력은 엄격 전체 검증과 새 schema에서 계속 거절한다`() {
         // 준비: 일본어 patch가 맞더라도 T4와 P2를 같은 종류의 교정 권한에 섞을 수 없다.
@@ -256,6 +268,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         assertFalse(matches(CuratedWritingFeedbackV13Policy.localRepairSchema(plan, verified, compose), repair))
     }
 
+    /** 혼합 권한을 정리한 시험용 복사본을 저장 계약에 넣고 기존 판단과 교정 범위가 그대로인지 대조한다. */
     @Test
     fun `test 전용 빈 조건 권한 copy는 같은 patch와 고정 의미를 바꾸지 않고 저장 계약을 통과한다`() {
         // 준비: 원본은 고치지 않고 test 안에서 잘못 섞은 P 권한 필드 하나만 비운 copy를 만든다.
@@ -289,6 +302,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 같은 근거에서 사실·조건별 권한은 각각 허용하고 혼합 값과 근거 없는 문법 교정을 거절하는지 확인한다. */
     @Test
     fun `문법 사실 조건 교정의 schema는 상호 배타적인 권한과 이유를 요구한다`() {
         // 준비: 실제 G05의 고정된 귀가 CONFLICT에는 T4/P2만 있고 문법 오류 finding은 없다.
@@ -328,6 +342,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         invalid.forEach { assertFalse(matches(item, it), it.toString()) }
     }
 
+    /** 원문의 실제 문법 근거에 연결된 교정만 허용하고 다른 문장·오류 유형·권한을 얹은 경우를 거절하는지 확인한다. */
     @Test
     fun `실제 문법 finding이 있는 원문 위치와 정확한 이유에서만 LF schema를 허용한다`() {
         // 준비: 정상 문체가 아니라 실제 잘못된 활용과 독립 finding이 있는 답안이다.
@@ -359,6 +374,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         }
     }
 
+    /** 누락을 새 교정 권한으로 만든 합성 원본을 보존한 상태에서 재검증하며 실제 누락 판단을 유지하는지 확인한다. */
     @Test
     fun `실제 누락 권한 발명 원본을 보존하고 원래 검증과 frozen schema에서 거절한다`() {
         // 준비: S3의 실제 G04 귀가 누락을 다른 문장에 발명 삽입한 compose/repair 원본이다.
@@ -370,6 +386,8 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
             assertEquals(value.getValue("provenance").jsonObject.string("outputTextSha256"),
                 sha(value.string("outputText").toByteArray(Charsets.UTF_8)))
         }
+
+        // 지문을 모두 확인한 뒤에 원문 근거를 고정해 조립과 보수 거절을 같은 판단에 대조한다.
         val plan = plan(missingAuthorityCase)
         val evidence = missingAuthorityOutput("evidence")
         val verified = CuratedWritingFeedbackV13Policy.validateVerification(evidence, plan)
@@ -393,6 +411,7 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
         assertEquals(listOf("PRESENT", "ABSENT"), c4.getValue("requirementParts").jsonArray.map { it.jsonObject.string("status") })
     }
 
+    /** 필수 교정 근거가 없을 때 임의 교정을 거절하되 의미가 같은 선택 표현은 기존 저장 계약을 통과하는지 확인한다. */
     @Test
     fun `정상 MET에도 없는 필수 교정을 만들지 않고 의미 보존 선택 표현은 유지한다`() {
         // 준비: 정상 번역에는 충돌·문법 finding이 없으며 G04에는 소감 부분의 정상 선택 표현이 가능하다.
@@ -455,8 +474,11 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
 
     private fun output(row: JsonObject) = Json.parseToJsonElement(row.string("outputText")).jsonObject
 
+    /** 결과의 의미를 고정한 채 세 합성 원본을 스키마 표현에 맞춘 시험용 복사본으로 반환한다. */
     private fun represented(row: JsonObject): JsonObject {
         val original = output(row)
+
+        // 각 형식 문제는 실제 사례 ID로 분리해 수정 대상 외의 근거와 의미 필드를 보존한다.
         return when (row.string("id")) {
             "G04" -> {
                 val atoms = original.getValue("atoms").jsonObject
@@ -499,10 +521,12 @@ class CuratedWritingFeedbackV13SchemaRegressionTest {
             .any { it.jsonPrimitive.content == state }
     }.jsonObject
 
-    /** 과제 의미를 구현하지 않는 JSON-schema subset 검사다. enum/type/범위/패턴과 객체 구조만 대조한다. */
+    /** 시험 fixture의 스키마 일부를 읽어 값이 구조·enum·범위·패턴에 맞는지 판정한다. 별도 규칙인 의미 검증은 호출자가 수행한다. */
     private fun matches(schema: JsonObject, value: JsonElement): Boolean {
         if (schema["anyOf"]?.jsonArray?.none { matches(it.jsonObject, value) } == true) return false
         if (schema["enum"]?.jsonArray?.contains(value) == false) return false
+
+        // 선택 분기와 enum을 먼저 거른 뒤 실제 값의 타입에 필요한 구조 제약만 검사한다.
         val type = schema["type"]?.jsonPrimitive?.content
         return when (type) {
             null -> true

@@ -24,6 +24,7 @@ class LevelContentContractGoldenTest {
     private class Inspector {
         private val value = LevelContentContract()
 
+        /** 합성 문항의 공개·비공개 필드를 내용 검증에 그대로 전달한다. 선택적으로 학습 언어와 답변 모드별 길이 제한을 제공한다. */
         fun inspect(question: Question, learningLanguage: String? = null): Health = value.inspectValues(
             domain = question.domain,
             itemType = question.type,
@@ -41,6 +42,7 @@ class LevelContentContractGoldenTest {
         )
     }
 
+    /** 쓰기 번역의 공개 원문과 구조화된 원문이 일치하면 허용하고, 같은 형식에서 참고 원문만 달라지면 거절하는지 확인한다. */
     @Test
     fun `writing translation requires exact origin source payload`() {
         val response = question(
@@ -55,6 +57,7 @@ class LevelContentContractGoldenTest {
         )
         assertTrue(policy.inspect(response).valid)
 
+        // 정상 구조를 먼저 통과시킨 뒤 원문과 참조가 서로 다른 사례의 거절 사유를 확인한다.
         val invalid = question(
             LevelTestDomain.WRITING,
             LevelTestItemType.WRITING_TRANSLATION,
@@ -68,6 +71,7 @@ class LevelContentContractGoldenTest {
         assertEquals("WRITING_TRANSLATION_SOURCE_INVALID", policy.inspect(invalid).reason)
     }
 
+    /** 유도 쓰기 문항의 사실과 요구 의도가 부족한 경우 첫 번째 거절 사유가 사실 부족인지 확인한다. */
     @Test
     fun `guided writing rejects insufficient facts and intents`() {
         val response = question(
@@ -88,6 +92,7 @@ class LevelContentContractGoldenTest {
         assertEquals("GUIDED_TASK_FACTS_INSUFFICIENT", policy.inspect(response).reason)
     }
 
+    /** 강조 문장·원문 지문·공개 질문이 서로 일치하는 독해 문항을 허용하는지 확인한다. */
     @Test
     fun `reading discourse requires visible structured emphasis`() {
         val emphasized = "これは、新たな戦略が必要であることを示している。"
@@ -112,6 +117,7 @@ class LevelContentContractGoldenTest {
         assertTrue(policy.inspect(response).valid)
     }
 
+    /** 공개 프롬프트에 지문과 질문이 있어도 구조화 자료가 빠지면 기준 오류로 거절되는지 확인한다. */
     @Test
     fun `reading rejects prompt without structured passage and question`() {
         val prompt = "今日は駅前の図書館へ行きました。静かで勉強しやすい場所でした。\n\n" +
@@ -133,6 +139,7 @@ class LevelContentContractGoldenTest {
         assertEquals("READING_STRUCTURE_INVALID", policy.inspect(response).reason)
     }
 
+    /** 공개 프롬프트에 듣기 질문만 있고 음성 원문은 별도 내부 필드에 있을 때 해당 문항을 허용하는지 확인한다. */
     @Test
     fun `listening requires separate learner question and keeps script hidden`() {
         val sourceText = "来週末のパーティーは田中さんの家で開き、料理は持ち寄りにする予定です。"
@@ -150,6 +157,7 @@ class LevelContentContractGoldenTest {
         assertTrue(policy.inspect(response).valid)
     }
 
+    /** 음성 전체 원문을 공개 프롬프트에 넣은 경우 내부 필드가 있더라도 누출 사유로 거절하는지 확인한다. */
     @Test
     fun `listening rejects full audio script leak in prompt`() {
         val sourceText = "来週末のパーティーは田中さんの家で開き、料理は持ち寄りにする予定です。"
@@ -167,6 +175,7 @@ class LevelContentContractGoldenTest {
         assertEquals("LISTENING_SCRIPT_LEAK", policy.inspect(response).reason)
     }
 
+    /** 질문과 선택지에 내용 단서를 쓰되 음성 전문을 노출하지 않은 듣기 문항을 허용하는지 확인한다. */
     @Test
     fun `listening allows short keyword reference without exposing transcript`() {
         val sourceText = "新製品の海外展開では、現地の流通チャネルを早期に確保することが最も重要です。" +
@@ -200,6 +209,7 @@ class LevelContentContractGoldenTest {
         assertFalse(policy.inspect(response, "ja").valid)
     }
 
+    /** 일본어 학습의 듣기 문항에서 일본어 원문이 있더라도 공개 질문·선택지가 모국어면 언어 불일치로 거절하는지 확인한다. */
     @Test
     fun `listening choice rejects origin language question and options in Japanese lane`() {
         val sourceText = "会議は午後三時から始まります。"

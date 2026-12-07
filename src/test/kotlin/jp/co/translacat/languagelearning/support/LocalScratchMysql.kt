@@ -28,7 +28,7 @@ internal data class LocalScratchMysql(
     override fun toString(): String = "LocalScratchMysql(name=$name, credentials=<redacted>)"
 
     companion object {
-        /** 호출 중 생성에 성공한 무작위 DB만 finally에서 정리한다. 기존 DB 이름은 입력받지 않는다. */
+        /** 루프백 서버에서 무작위 임시 DB를 만들어 전달한다. 작업 종료 시 이 호출에서 만든 DB만 정리하며, 작업 실패가 있으면 정리 오류를 부가 정보로 남긴다. */
         fun use(action: (LocalScratchMysql) -> Unit) {
             val serverUrl = requireNotNull(System.getenv("LL_TEST_MYSQL_URL")) { "LL_TEST_MYSQL_* 환경변수가 필요합니다." }
             val username = requireNotNull(System.getenv("LL_TEST_MYSQL_USERNAME"))
@@ -38,6 +38,8 @@ internal data class LocalScratchMysql(
             require(uri.host in setOf("localhost", "127.0.0.1", "::1", "[::1]")) { "로컬 MySQL만 허용합니다." }
             require(uri.rawUserInfo == null && uri.rawFragment == null)
             require(uri.path.isNullOrEmpty() || uri.path == "/") { "기존 DB가 없는 서버 URL만 허용합니다." }
+
+            // 기존 DB를 가리키지 않는 서버 URL을 확인한 다음 이 호출이 소유할 이름을 결정한다.
             val name = "translacat_ll_it_" + UUID.randomUUID().toString().replace("-", "")
             check(Regex("translacat_ll_it_[0-9a-f]{32}").matches(name))
             val url = serverUrl.substringBefore('?').trimEnd('/') + "/" + name + (uri.rawQuery?.let { "?$it" } ?: "")
@@ -46,6 +48,8 @@ internal data class LocalScratchMysql(
                 admin.createStatement().use {
                     it.executeUpdate("CREATE DATABASE `$name` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
                 }
+
+                // DB 생성 성공 뒤에만 정리 범위에 들어가며 기존 작업 예외를 보존한다.
                 var original: Throwable? = null
                 try {
                     action(LocalScratchMysql(name, url, username, password))

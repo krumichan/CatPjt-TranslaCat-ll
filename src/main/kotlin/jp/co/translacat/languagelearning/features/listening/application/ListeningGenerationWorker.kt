@@ -30,11 +30,15 @@ internal class ListeningGenerationWorker(
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(clock),
     private val publication: AutoPracticePublication? = null,
 ) {
+    /** 생성 또는 TTS 작업을 임대해 수행한다. 다른 작업자가 확보했으면 반환하며, 취소를 전달하고 실패는 저장 정책에 따라 기록한다. */
     suspend fun process(pending: ListeningJob) {
         require(pending.type in setOf("GENERATE", "TTS"))
+        // 작업 종류를 확인한 후 사용자 쓰기 경계에서 임대를 얻어 같은 작업을 동시에 시작하지 않는다.
         val claim = work.write(pending.userId) {
             claim(pending.userId, pending.id, UUID.randomUUID().toString(), nowUtc.plusMinutes(5))
         } ?: return
+
+        // 확보한 작업에만 현재 정책과 임대 연장을 연결한다.
         val policy = settings.listeningPolicy()
         val lease = ListeningLease.start(work, claim)
         try {
@@ -57,6 +61,7 @@ internal class ListeningGenerationWorker(
         }
     }
 
+    /** 논리 슬롯 하나의 문항을 생성한다. 임대·대체 후보가 그대로인 경우에만 결과와 후속 음성 작업을 저장한다. */
     private suspend fun generate(claim: ListeningJob, policy: ListeningPolicy, deadline: java.time.Instant) {
         val request = work.read {
             val set = checkNotNull(set(claim.userId, claim.aggregateId))
@@ -74,6 +79,8 @@ internal class ListeningGenerationWorker(
                 )
             }
             check(set.items.size + 1 <= policy.hardItemLimit)
+
+            // 교체 대상은 제외하고 최근 사용 이력과 현재 세트를 더해 후보의 중복을 판단할 문맥을 준비한다.
             val recent = sets(claim.userId).filter { it.learningLanguage == set.learningLanguage }
                 .flatMap { it.items.asReversed() }.filter { it.id != previous?.id }.take(200)
             val historyContext = fingerprints.context(claim.userId, set.learningLanguage, nowUtc)
@@ -129,6 +136,8 @@ internal class ListeningGenerationWorker(
                 },
             )
         }
+
+        // 읽기 경계에서 고정한 요청으로 외부 생성을 실행한다. 늦은 응답의 채택 여부는 아래 쓰기 경계가 정한다.
         val generated = generation.generate(request, deadline).single()
 
         // claim fence를 먼저 확인한 같은 commit에서 새 문항·fingerprint·후속 작업을 저장한다.
@@ -161,7 +170,7 @@ internal class ListeningGenerationWorker(
         }
     }
 
-    // 배치 세트는 기존 음원 파이프라인을 쓰되 논리 문항마다 플랜과 같은 난이도로 요청한다.
+    /** 예약 세트에서 해당 슬롯의 난이도와 복잡도 범위를 반영한다. 예약 난이도가 없는 기존 요청은 그대로 반환한다. */
     private fun scheduledItemRequest(saved: JsonObject, index: Int): JsonObject {
         val difficulties = saved["scheduledDifficulties"] as? JsonArray ?: return saved
         val difficulty = difficulties[index - 1].jsonPrimitive.content
@@ -182,6 +191,7 @@ internal class ListeningGenerationWorker(
         ))
     }
 
+    /** 저장된 문항과 보이스로 음원을 합성한다. 현재 문항과 임대가 일치해야 음원을 등록하며 길이 실패는 평가 불가로 기록한다. */
     private suspend fun synthesize(claim: ListeningJob, policy: ListeningPolicy, deadline: java.time.Instant) {
         val snapshot = work.read { checkNotNull(set(claim.userId, claim.aggregateId)) }
         val item = snapshot.items.single { it.id == claim.payload.long("itemId") }
@@ -189,6 +199,7 @@ internal class ListeningGenerationWorker(
             work.write(claim.userId) { finish(claim) }
             return
         }
+
         // 이전 세트의 음성 작업을 재시도할 때도 세트 생성 시 고정한 음성을 사용한다.
         val referenceVoice = snapshot.request.getValue("referenceVoice").jsonObject
         val voiceId = referenceVoice.getValue("voiceKey").jsonPrimitive.content
@@ -223,6 +234,8 @@ internal class ListeningGenerationWorker(
                 if (!failure.retryable || attempt >= policy.automaticRetryLimit || clock.instant() >= deadline) throw failure
             }
         }
+
+        // 전송이 끝난 음원의 크기와 길이를 먼저 판정하고 저장 구역에서 실패 여부를 현재 문항에 적용한다.
         val audio = checkNotNull(result)
         if (audio.audioBytes.size > policy.maxAudioFileBytes) throw ListeningProtocolFailure("AUDIO_TOO_LARGE")
         val seconds = ListeningDuration.measuredSeconds(audio.audioBytes, audio.contentType)
@@ -232,7 +245,9 @@ internal class ListeningGenerationWorker(
             demandJson.getValue("maxSeconds").jsonPrimitive.double,
         )
         val durationFailure = when {
-            seconds < demand.minimum -> "AUDIO_TOO_SHORT"; seconds > demand.maximum -> "AUDIO_TOO_LONG"; else -> null
+            seconds < demand.minimum -> "AUDIO_TOO_SHORT";
+            seconds > demand.maximum -> "AUDIO_TOO_LONG";
+            else -> null
         }
 
         // 이미 채택된 소스나 audio는 늦은 결과로 교체하지 않는다. blob도 이 transaction에서만 추가한다.
@@ -285,6 +300,7 @@ internal class ListeningGenerationWorker(
         }
     }
 
+    /** 확보한 작업의 실패를 저장한다. 자동 재시도가 소진되면 작업 유형과 실패 원인에 따라 집계·후속 생성 상태를 갱신한다. */
     private suspend fun recordFailure(
         claim: ListeningJob, policy: ListeningPolicy, code: String, retryable: Boolean, retryAfter: Duration,
     ) {
@@ -298,9 +314,13 @@ internal class ListeningGenerationWorker(
                 updateSet(refresh(set.copy(generationFailure = code)))
                 return@write
             }
+
+            // 음성 단계는 여전히 대기 중인 문항만 평가 불가로 바꿔 이미 채택된 문항을 보존한다.
             val item = set.items.single { it.id == claim.payload.long("itemId") }
             if (item.status != "TTS_PENDING") return@write
             val failed = item.copy(status = "NOT_EVALUABLE", errorCode = code)
+
+            // 원문과 무관한 음성 의존 장애에서는 문항을 바꿔도 같은 실패가 반복될 수 있어 대체 생성을 하지 않는다.
             val sourceIndependent = code in setOf("PROVIDER_RATE_LIMITED", "PROVIDER_UNAVAILABLE", "PROVIDER_TIMEOUT")
             val canReplace =
                 !sourceIndependent && item.replacementSequence < 1 && item.content.int("qualityCorrectionCount") == 0 &&
@@ -317,6 +337,7 @@ internal class ListeningGenerationWorker(
         }
     }
 
+    /** 목표 범위에서 번호가 가장 이른 미배정 논리 슬롯을 기존 요청 키로 예약한다. 모든 슬롯이 배정됐으면 반환한다. */
     private fun ListeningTransaction.nextMissing(set: ListeningSetState) {
         val missing = (1..set.targetItemCount).firstOrNull { index -> set.items.none { it.index == index } } ?: return
         enqueue(
@@ -329,11 +350,14 @@ internal class ListeningGenerationWorker(
         )
     }
 
+    /** 길이 보정과 일반 음성 대체 요청을 다른 키로 예약한다. 교체 대상 ID와 다음 교체 번호를 작업 본문에 보존한다. */
     private fun ListeningTransaction.enqueueReplacement(
         set: ListeningSetState, item: ListeningItemState, correction: JsonObject?,
     ) {
         val key = if (correction != null) "listening:set:${set.id}:duration-correction:${item.index}"
         else "listening:set:${set.id}:replace:${item.index}:${item.replacementSequence + 1}:tts-manual:${item.ttsRetries}"
+
+        // 키로 목적을 확정한 뒤 원본을 찾는 ID와 다음 상태를 워커에 전달한다.
         enqueue(
             set.userId, set.id, "GENERATE", key,
             buildJsonObject {
@@ -358,10 +382,13 @@ internal class ListeningGenerationWorker(
         },
     )
 
+    /** 재생 가능 슬롯과 대기 상태를 집계해 세트를 갱신한다. 완료 세트를 그대로 유지하고 목표를 채운 경우 실패 표시를 지운다. */
     private fun refresh(set: ListeningSetState): ListeningSetState {
         if (set.status == "COMPLETED") return set
         val ready = set.items.filter { it.status == "READY" }.map { it.index }.distinct().size
         val pending = set.items.any { it.status == "TTS_PENDING" }
+
+        // 교체본이나 재시도로 슬롯이 겹쳐도 각 논리 번호가 한 번만 완성 수에 포함된다.
         val status = when {
             ready >= set.targetItemCount -> "READY"
             ready > 0 || pending || set.generationFailure != null && set.items.isNotEmpty() -> "PARTIAL"

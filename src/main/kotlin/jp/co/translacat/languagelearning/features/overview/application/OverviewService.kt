@@ -159,6 +159,7 @@ internal class OverviewService(
         }
     }
 
+    /** 현재 학습 언어의 최근 교정 근거를 선별한다. 출처가 지원 범위를 벗어나면 업무 오류를 전파한다. */
     suspend fun insights(userId: Long, source: String?, limit: Int): JsonArray {
         // 최근 활동과 현재 Listening 프로필은 원본에서 사용하던 서로 다른 조회 창을 유지한다.
         val snapshot = settings.userSnapshot(userId)
@@ -189,6 +190,7 @@ internal class OverviewService(
         return HistoryProjection.streak(dates, today)
     }
 
+    /** 사용자의 학습일과 출처로 활동을 조회한다. 듣기에는 태스크를 전달하고, 상태는 결과를 모은 뒤 거른다. */
     suspend fun history(
         userId: Long, source: String?, period: String?, status: String?, task: ListeningTaskType?,
     ): JsonArray {
@@ -245,6 +247,7 @@ internal class OverviewService(
         return HistoryProjection.history(values, status)
     }
 
+    /** 사용자 소유 활동의 출처별 상세를 공개 ID로 조회한다. 지원하지 않거나 조회할 수 없는 활동은 찾을 수 없음으로 처리한다. */
     suspend fun detail(userId: Long, activityId: String): JsonObject {
         // UUID 결과는 기존 음수 숫자 ID로 해석하지 않고 저장소에서 소유권을 다시 확인한다.
         if (activityId.startsWith("WEB_AI:")) {
@@ -277,6 +280,7 @@ internal class OverviewService(
         return buildJsonObject { put("activityId", activityId); put("source", source); put("detail", detail) }
     }
 
+    /** 선택한 언어·기간의 통계 입력을 모은다. 웹 AI 결과가 이미 조회됐다면 동일한 목록을 재사용한다. */
     private suspend fun facts(
         userId: Long, today: LocalDate, from: LocalDate, to: LocalDate,
         languagePair: ConfiguredLanguagePair,
@@ -362,12 +366,15 @@ internal class OverviewService(
     )
 
     private fun average(values: List<Double>) = if (values.isEmpty()) null else round2(values.average())
+
+    /** 최근 통합 근거와 듣기 프로필을 약점 키로 합쳐, 근거가 많은 항목을 최대 10개 반환한다. */
     private fun weaknesses(insights: JsonArray, profiles: JsonArray): JsonArray {
         data class Weakness(
             val key: String, var state: String = "WEAKNESS", var evidence: Int = 0, var score: Double? = null,
             var focus: String? = null, val sources: MutableSet<String> = linkedSetOf(),
         )
 
+        // 앞뒤 공백과 대소문자를 정규화해 같은 약점을 묶고, ACTIVE 상태가 유지되도록 순서대로 합친다.
         val values = linkedMapOf<String, Weakness>()
         fun merge(key: String?, state: String?, evidence: Int, score: Double?, sources: List<String>, focus: String?) {
             if (key.isNullOrBlank()) return

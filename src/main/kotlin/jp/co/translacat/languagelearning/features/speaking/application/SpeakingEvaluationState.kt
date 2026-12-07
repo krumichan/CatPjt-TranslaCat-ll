@@ -9,6 +9,7 @@ internal data class SpeakingEvaluationClaim(
 )
 
 internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
+    /** 실행 가능한 사용자 세션의 평가 작업을 선점하고 새 토큰을 반환한다. 대상이 없거나 아직 실행할 수 없으면 null이다. */
     suspend fun claim(userId: Long, sessionId: Long, problemIndex: Int): SpeakingEvaluationClaim? = work.write(userId) {
         val session = records.session(userId, sessionId) ?: return@write null
         val job = records.job(sessionId, problemIndex) ?: return@write null
@@ -24,6 +25,8 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
             changeStatus(session, job, "FAILED")
             return@write null
         }
+
+        // 회수 한도를 확인한 다음 새 토큰을 저장한다. 상태 표시와 반환값에서도 같은 선점 기록을 사용한다.
         val claimed = records.saveJob(
             job.copy(
                 status = SpeakingJobStatus.RUNNING,
@@ -36,6 +39,7 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
         SpeakingEvaluationClaim(userId, session, claimed)
     }
 
+    /** 선점 토큰이 여전히 일치하면 응답 검증과 결과 적용을 진행해 완료한다. 유실된 선점은 결과를 저장하지 않고 false를 반환한다. */
     suspend fun complete(
         claim: SpeakingEvaluationClaim,
         response: JsonObject,
@@ -46,17 +50,22 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
         val session = records.session(claim.userId, claim.session.id) ?: return@write false
         val current = records.job(session.id, claim.job.problemIndex) ?: return@write false
         if (!current.owns(claim.job.claimToken)) return@write false
+
+        // 현재 토큰인지 먼저 확인한 뒤 응답을 검증한다. 검증과 결과 반영이 모두 끝나야 성공 상태를 쓸 수 있다.
         validate(current, response)
         applyResult(session, current, response)
         records.saveJob(current.copy(status = SpeakingJobStatus.SUCCEEDED, claimToken = null, lastError = null))
         true
     }
 
+    /** 현재 선점의 결과 적용이 롤백된 뒤 실패 상태를 기록한다. 다른 선점이 이어받았으면 false를 반환한다. */
     suspend fun fail(claim: SpeakingEvaluationClaim): Boolean = work.write(claim.userId) {
         // 결과 적용이 rollback된 뒤에만 호출하며 실패 코드 외의 모델 원문은 저장하지 않는다.
         val session = records.session(claim.userId, claim.session.id) ?: return@write false
         val current = records.job(session.id, claim.job.problemIndex) ?: return@write false
         if (!current.owns(claim.job.claimToken)) return@write false
+
+        // 작업 종류별 공개 실패 코드를 정한다. 세션이나 결과 화면 상태도 같은 트랜잭션에서 반영한다.
         val code =
             if (current.resultKind == SpeakingResultKind.SESSION_COACHING) "SPEAKING_COACHING_FAILED" else "SPEAKING_EVALUATION_FAILED"
         records.saveJob(current.copy(status = SpeakingJobStatus.FAILED, claimToken = null, lastError = code))
@@ -64,6 +73,7 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
         true
     }
 
+    /** 현재 선점을 정상 취소로 해제해 다시 대기시킨다. 선점 소유자가 바뀌었으면 기존 작업을 수정하지 않는다. */
     suspend fun release(claim: SpeakingEvaluationClaim): Boolean = work.write(claim.userId) {
         val session = records.session(claim.userId, claim.session.id) ?: return@write false
         val current = records.job(session.id, claim.job.problemIndex) ?: return@write false
@@ -77,12 +87,16 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
         true
     }
 
+    /** 사용자 요청으로 실패한 평가를 새 시도 상태로 돌린다. 진행 중이면 같은 작업을 반환하고 권한·한도 위반은 오류로 처리한다. */
     suspend fun retry(userId: Long, sessionId: Long, problemIndex: Int): SpeakingJobRecord = work.write(userId) {
         val session = records.session(userId, sessionId) ?: throw SpeakingFailure("SESSION_NOT_FOUND")
         if (!session.snapshot.policy.speakingEvaluationEnabled) throw SpeakingFailure("SPEAKING_DISABLED")
         val job = records.job(sessionId, problemIndex) ?: throw SpeakingFailure("EVALUATION_FAILED")
         if (job.status in setOf(SpeakingJobStatus.PENDING, SpeakingJobStatus.RUNNING)) return@write job
-        if (job.status != SpeakingJobStatus.FAILED || job.manualRetryCount >= session.snapshot.policy.manualRetryLimitPerStage) {
+        if (
+            job.status != SpeakingJobStatus.FAILED ||
+            job.manualRetryCount >= session.snapshot.policy.manualRetryLimitPerStage
+        ) {
             throw SpeakingFailure("EVALUATION_FAILED")
         }
 
@@ -99,6 +113,7 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
         retried
     }
 
+    // 같은 작업 전이 안에서 세션 평가 상태 또는 문제별 결과를 갱신한다. 자유 대화 코칭은 공식 점수 상태에 반영하지 않는다.
     private fun SpeakingTransaction.changeStatus(
         session: SpeakingSessionRecord, job: SpeakingJobRecord, status: String,
     ) {
@@ -110,6 +125,8 @@ internal class SpeakingEvaluationState(private val work: SpeakingUnitOfWork) {
                 "EVALUATING" -> SpeakingSessionStatus.EVALUATING
                 else -> SpeakingSessionStatus.EVALUATION_FAILED
             }
+
+            // 세션 상태를 먼저 저장한 뒤 새 전이가 활동 화면에도 필요한 경우에만 기록을 남긴다.
             records.saveSession(
                 session.copy(status = sessionStatus, evaluationStatus = SpeakingEvaluationStatus.valueOf(status)),
             )
@@ -144,6 +161,7 @@ internal fun speakingRetryRequest(job: SpeakingJobRecord, count: Int): JsonObjec
     )
 }
 
+/** 정책이 평가를 허용하면 세션·문제에 해당하는 기존 작업을 반환하거나 현재 트랜잭션에서 하나를 저장한다. */
 internal fun SpeakingTransaction.enqueueSpeaking(
     session: SpeakingSessionRecord,
     problemIndex: Int,
@@ -151,6 +169,8 @@ internal fun SpeakingTransaction.enqueueSpeaking(
 ): SpeakingJobRecord {
     if (!session.snapshot.policy.speakingEvaluationEnabled) throw SpeakingFailure("SPEAKING_DISABLED")
     records.job(session.id, problemIndex)?.let { return it }
+
+    // 같은 문제의 기존 작업을 먼저 찾는다. 처음 등록하는 경우에만 당시 증거와 정책 버전을 작업에 고정한다.
     return records.saveJob(
         SpeakingJobRecord(
             sessionId = session.id, problemIndex = problemIndex,

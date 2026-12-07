@@ -11,6 +11,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SpeakingConversationExecutionTest {
+    /** 한국어·일본어 사용자의 영어 대화 세 모드를 실제 계약을 거쳐 합성 실행하여 요청 언어와 학습자에게 반환할 영어 과제를 대조한다. */
     @Test
     fun `한국어와 일본어 사용자의 영어 대화 세 모드가 학습 언어와 영문 과제를 보존한다`() = runBlocking {
         // 준비: 실제 실행·schema 검증을 사용하며 모델 출력만 합성한다.
@@ -62,6 +63,7 @@ class SpeakingConversationExecutionTest {
         }
     }
 
+    /** 고정 Python 대화·도움말 사례의 프롬프트와 스키마, 성공·오류 및 중복 실행의 모델 호출 수를 Kotlin 실행과 대조한다. */
     @Test
     fun `원본 Python 대화 도움말 흐름의 prompt schema 결과 실패 호출수를 보존한다`() = runBlocking {
         // 준비: 기존 Python 서비스를 직접 실행한 결과를 읽는다. 모델 응답만 고정한다.
@@ -134,6 +136,7 @@ class SpeakingConversationExecutionTest {
         }
     }
 
+    /** 동시 실행의 같은 키는 성공 결과를 한 번 얻고 다른 키는 독립 실행하며, 취소된 요청은 이후 캐시에 남지 않는지 검사한다. */
     @Test
     fun `동시 같은 키만 합치고 취소는 다른 키와 이후 재시도를 막지 않는다`() = runBlocking {
         // 준비: 실제 coroutine 병렬 호출을 하나의 Provider 대기 지점에서 겹치게 한다.
@@ -143,6 +146,8 @@ class SpeakingConversationExecutionTest {
         var calls = 0
         val body = buildJsonObject { put("synthetic", true) }
         val first = async { cache.execute("same") { calls++; entered.complete(Unit); release.await(); body } }
+
+        // 첫 호출이 진행 중인 시점을 확인한 후 같은 키를 보내 동시 요청 합류를 재현한다.
         entered.await()
         val second = async { cache.execute("same") { calls++; body } }
 

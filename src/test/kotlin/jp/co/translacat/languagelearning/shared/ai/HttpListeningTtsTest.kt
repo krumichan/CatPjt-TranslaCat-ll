@@ -29,6 +29,8 @@ class HttpListeningTtsTest {
         val received = CopyOnWriteArrayList<Pair<String, String>>()
         val created = ConcurrentHashMap.newKeySet<String>()
         val wave = waveFixture()
+
+        // 첫 제출은 큐에 넣고, 같은 키로 다시 제출하면 기존 작업의 완료 상태를 돌려준다.
         withServer { request ->
             if (request.requestHeaders.getFirst("Authorization") != "Bearer $TOKEN") {
                 request.reply(401)
@@ -38,8 +40,11 @@ class HttpListeningTtsTest {
             when {
                 request.requestMethod == "POST" -> {
                     val key = request.requestHeaders.getFirst("Idempotency-Key")
-                    val body = Json.parseToJsonElement(request.requestBody.readAllBytes().decodeToString()).jsonObject
+                    val body = Json.parseToJsonElement(
+                        request.requestBody.readAllBytes().decodeToString()
+                    ).jsonObject
                     received.add(key to body.getValue("text").jsonPrimitive.content)
+
                     val id = key.substringAfterLast(':').padStart(32, '0')
                     val first = created.add(key)
                     request.reply(if (first) 202 else 200, status(id, if (first) "queued" else "succeeded"))
@@ -70,17 +75,20 @@ class HttpListeningTtsTest {
     /** 서비스 장애는 LL 재시도 계약에 들어가며 만료된 요청은 TTS로 전달하지 않는다. */
     @Test
     fun mapsUnavailableServiceAndExpiredDeadline() = runBlocking {
+        // 루프백 서버가 받은 메서드를 기록해 로컬 거절과 원격 장애를 구별한다.
         val requests = CopyOnWriteArrayList<String>()
         withServer { request ->
             requests.add(request.requestMethod)
             request.reply(503)
         }.use { fixture ->
             HttpListeningTts(fixture.origin, TOKEN, mapOf("fish-audio-01" to "Ono_Anna")).use { client ->
+                // 만료 요청을 먼저 보내야 관찰한 POST 한 건을 유효 요청에 귀속할 수 있다.
                 val expired = assertFailsWith<ModelExecutionFailure> {
                     client.synthesize(command("語").copy(deadlineUtc = Instant.EPOCH))
                 }
                 val unavailable = assertFailsWith<ModelExecutionFailure> { client.synthesize(command("語")) }
 
+                // 재시도 결정에 필요한 상태와 실제 전송 횟수를 각각 확인한다.
                 assertEquals(504, expired.status)
                 assertEquals(false, expired.retryable)
                 assertEquals(503, unavailable.status)

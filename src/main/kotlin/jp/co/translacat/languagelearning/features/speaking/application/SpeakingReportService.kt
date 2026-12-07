@@ -20,6 +20,9 @@ internal class SpeakingReportService(
     private val evaluationView: suspend (Long, Long) -> JsonElement,
     private val writing: WritingReportQueries,
 ) {
+    /** 사용자의 말하기 기간 통계와 최근 평가 근거를 읽어 반환한다.
+     * 날짜가 없으면 현지 학습일 기준 최근 30일을 사용한다. 기간이 역순이면 거절하고, 선택 언어 쌍이 있으면 저장 세션에서 비교한다.
+     */
     suspend fun report(
         userId: Long, from: LocalDate?, to: LocalDate?, languagePair: ConfiguredLanguagePair? = null,
     ): JsonObject {
@@ -35,6 +38,8 @@ internal class SpeakingReportService(
             val all = records.sessions(userId, firstDate, lastDate).filter {
                 languagePair == null || languagePair.matches(it.snapshot.originLanguage, it.snapshot.learningLanguage)
             }
+
+            // 조회 기간은 집계에만 적용한다. 오늘 완료와 교차 학습의 최근 근거는 선택 기간 때문에 빠지지 않아야 한다.
             val selected = all.filter { it.learningDate in start..end }
             val todayCompleted = all.filter { it.learningDate == today && completed(it) }
             val facts = all.mapNotNull { session -> evaluationFact(session) }
@@ -43,6 +48,8 @@ internal class SpeakingReportService(
                     "overallScore",
                 ) != null
             }
+
+            // 점수가 저장된 기간의 평가만 평균에 사용하고, 목표 계산은 오늘의 완료 시간에서 독립적으로 구한다.
             val minutes = round(todayCompleted.sumOf { it.totalDurationSeconds } / 60.0)
             val goal = current.result.settings.dailySpeakingGoalMinutes
             val metrics = ranged.flatMap { it.result.response.rows("metrics") }.map { it.jsonObject }
@@ -148,9 +155,12 @@ internal class SpeakingReportService(
         }
     }
 
+    /** 소유한 세션의 대화 이력과 코칭 결과를 읽는다. 점수형 평가가 존재하는 경우에만 점수 응답을 조회한다. */
     suspend fun history(userId: Long, sessionId: Long): JsonObject {
         // 원본 이력 조회는 상태를 변경하지 않으며 미평가 결과는 오류 대신 null로 반환한다.
         val detail = reads.historyPayload(userId, sessionId)
+
+        // 먼저 소유 이력 조회를 통과해야 추가 결과를 읽을 수 있고, 평가 유형이 다르면 응답을 null로 둔다.
         val hasEvaluation = work.read {
             records.result(sessionId, 0)?.resultKind == SpeakingResultKind.SCORED_EVALUATION
         }
@@ -163,11 +173,14 @@ internal class SpeakingReportService(
         }
     }
 
+    /** 현재 학습 언어 쌍의 최근 쓰기·말하기 근거를 사용해 다음 말하기 주제를 위한 연습 포인트를 반환한다. */
     suspend fun recommendedFocus(userId: Long, limit: Int = 10): List<String> {
         // 새 대화의 추천은 현재 언어쌍의 실제 원본만 사용한다. 미설정·과거 언어를 추측하지 않는다.
         val current = settings.userSnapshot(userId).result.settings
         val origin = current.originLanguage?.takeIf { it.isNotBlank() } ?: return emptyList()
         val learning = current.learningLanguage?.takeIf { it.isNotBlank() } ?: return emptyList()
+
+        // 양쪽 언어가 모두 설정된 경우에만 두 학습 유형에서 같은 언어 쌍을 가져온다.
         val pair = ConfiguredLanguagePair(origin, learning)
         val writingData = writing.read(userId)
         val matchingSetIds = writingData.sets.filter { pair.matches(it.originLanguage, it.learningLanguage) }
@@ -227,6 +240,7 @@ internal data class SpeakingFocusActivity(
 
 /** 기존 RecentLearningProfileInsight의 Speaking 전용 추천 계산을 그대로 보존한다. */
 internal object SpeakingRecentFocus {
+    /** 두 학습 유형의 최신 30개에 포함된 말하기 근거를 모아 빈도와 신뢰도에 따른 추천 문구를 반환한다. */
     fun recommended(
         writingTimes: List<LocalDateTime>, speaking: List<SpeakingFocusActivity>, limit: Int,
     ): List<String> {
@@ -268,6 +282,8 @@ internal object SpeakingRecentFocus {
                 signal.text("recommendedFocus")?.takeUnless(String::isBlank)?.let { value.focus = it }
             }
         }
+
+        // 여러 활동에서 반복된 패턴만 추천하고, 가중치 순서로 같은 문구를 하나로 줄인다.
         return values.values.filter { it.count >= 2 }.sortedByDescending { it.weight }.take(30)
             .mapNotNull { it.focus }.distinct().take(limit.coerceAtLeast(1))
     }

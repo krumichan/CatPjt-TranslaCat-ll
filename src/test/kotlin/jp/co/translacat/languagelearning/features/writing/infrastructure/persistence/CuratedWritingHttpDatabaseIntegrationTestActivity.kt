@@ -56,6 +56,7 @@ class CuratedWritingHttpDatabaseIntegrationTestActivity {
         override suspend fun listeningPolicy(): ListeningPolicy = error("not used")
     }
 
+    /** 목표 30개를 만든 뒤 답안 18개 중 두 피드백을 실패시키고 재시도한다. 활동의 18/30과 이력·권한을 유지하며 삭제는 현재 변경 번호에서만 성공하는지 확인한다. */
     @Test
     fun `한 계획18답안의16성공2실패와 재시도는활동18대30을유지하며 삭제조회와권한을지킨다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -125,6 +126,8 @@ class CuratedWritingHttpDatabaseIntegrationTestActivity {
                 assertEquals(18, submitted.getValue("submittedItemCount").jsonPrimitive.int)
                 assertEquals(16, submitted.getValue("feedbackCompletedItemCount").jsonPrimitive.int)
                 assertEquals("IN_PROGRESS", submitted.getValue("activity").jsonObject.getValue("status").jsonPrimitive.content)
+
+                // 재시도 전 활동을 고정해야 성공한 피드백의 처리와 활동 기록의 변경을 별도로 대조할 수 있다.
                 val before = getActivities()
                 val activity = before.getValue("activities").jsonArray.single().jsonObject
                 assertEquals(0, activity.getValue("durationSeconds").jsonPrimitive.int)
@@ -143,6 +146,8 @@ class CuratedWritingHttpDatabaseIntegrationTestActivity {
                 assertTrue(getActivities(9602).getValue("activities").jsonArray.isEmpty())
                 assertEquals(HttpStatusCode.NotFound, post("/$setId/delete", """{"planRevision":2}""", 9602).status)
                 assertEquals(HttpStatusCode.Conflict, post("/$setId/delete", """{"planRevision":1}""").status)
+
+                // 타인과 오래된 번호를 거절한 뒤 현재 번호로 삭제하고 종속 저장 행까지 검사한다.
                 checkedPost("/$setId/delete", """{"planRevision":2}""")
                 assertTrue(getActivities().getValue("activities").jsonArray.isEmpty())
                 assertEquals(HttpStatusCode.NotFound, post("/answers/${failed.first().getValue("answerId").jsonPrimitive.content}/feedback/retry", "{}").status)

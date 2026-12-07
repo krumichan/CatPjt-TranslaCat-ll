@@ -52,6 +52,7 @@ internal object WritingCandidatePolicy {
         "grammarFocusCodes", "lexicalFocusCodes", "semanticSummary", "requiresBackgroundKnowledge",
     )
 
+    /** 공급자 후보에서 서버 소유 필드를 걷어내고 본문·안내·분류를 형식 검증해 초안으로 반환한다. */
     fun parse(raw: JsonObject): WritingCandidateDraft {
         val value = JsonObject(raw.filterKeys { it !in owned })
         exact(value.keys, candidateFields)
@@ -62,6 +63,8 @@ internal object WritingCandidatePolicy {
         val backgroundField = metadata["requiresBackgroundKnowledge"] as? JsonPrimitive ?: invalid()
         if (backgroundField.isString) invalid()
         val background = backgroundField.booleanOrNull ?: invalid()
+
+        // 허용 분류와 진짜 boolean을 확인한 뒤 본문·안내의 길이와 모델이 선택한 초점 지표를 검사한다.
         return WritingCandidateDraft(
             string(value, "originText", 2000), strings(value, "keywords", 20, 200),
             strings(value, "focusMetrics", 5, 200, min = 1).map(::canonical).also {
@@ -80,6 +83,7 @@ internal object WritingCandidatePolicy {
         )
     }
 
+    /** 생성된 초안의 유형·원문·난이도와 키워드 다양성 계약을 검사해 첫 거부 코드나 null을 반환한다. */
     fun reason(request: JsonObject, type: WritingType, targetBand: Int, draft: WritingCandidateDraft): String? {
         val groups = listOf(draft.providedFacts, draft.requiredIntents, draft.responseConstraints)
         if (groups.flatten().any(String::isBlank)) return "GUIDANCE_CONTAINS_BLANK_VALUE"
@@ -94,6 +98,8 @@ internal object WritingCandidatePolicy {
         if (!selected.containsAll(draft.keywords)) return "UNKNOWN_KEYWORD"
         if (draft.focusMetrics.size != draft.focusMetrics.toSet().size) return "DUPLICATE_FOCUS_METRIC"
         if (groups.any { it.size != it.toSet().size }) return "DUPLICATE_GUIDANCE"
+
+        // 공통 형식과 선택값의 소유권을 먼저 확인한 뒤 유형에 따라 사용자에게 보이는 원문·안내를 같은 언어 검사에 넣는다.
         val sourceFields = linkedMapOf("originText" to draft.originText)
         if (type == WritingType.GUIDED) {
             sourceFields["providedFacts"] = draft.providedFacts.joinToString(" ")
@@ -107,6 +113,8 @@ internal object WritingCandidatePolicy {
             draft.originText, draft.focusReason, draft.providedFacts,
             draft.requiredIntents, draft.responseConstraints, spec,
         )?.let { return it }
+
+        // 수치 규칙을 통과한 뒤 실제 원문 문자권을 확인하므로 별도 원문 복구가 필요한 후보의 원인을 구분할 수 있다.
         val originLanguage = request.getValue("originLanguage").jsonPrimitive.content
         val scriptCodes = mapOf(
             "originText" to "ORIGIN_TEXT_SCRIPT_MISMATCH",
@@ -115,6 +123,8 @@ internal object WritingCandidatePolicy {
             "responseConstraints" to "GUIDED_RESPONSE_CONSTRAINTS_SCRIPT_MISMATCH",
         )
         for ((field, text) in sourceFields) if (missingScript(originLanguage, text)) return scriptCodes.getValue(field)
+
+        // 최종 장면과 의도는 변경 후 같은 세트에서 허용되는지 확인한다.
         val plan = WritingDiversityPolicy.plan(request)
         if (draft.metadata.scenarioCategory !in plan.allowedScenarios) return "DIVERSITY_SCENARIO_LIMIT"
         if (draft.metadata.communicativeIntent !in plan.allowedIntents) return "DIVERSITY_INTENT_LIMIT"
@@ -136,7 +146,7 @@ internal object WritingCandidatePolicy {
         return sha256(canonicalJson(content))
     }
 
-    /** 승인 근거를 학습 문항·노트·분류·선택 키워드 범위에 결합한다. */
+    /** 요청의 언어·키워드 범위와 초안의 본문·노트·분류를 묶은 승인 근거용 SHA-256을 반환한다. */
     fun contentHash(request: JsonObject, draft: WritingCandidateDraft): String {
         val selected = (request["selectedKeywords"] as? JsonArray ?: JsonArray(emptyList())).map { keyword ->
             val value = keyword.jsonObject
@@ -146,6 +156,8 @@ internal object WritingCandidatePolicy {
                 put("type", value.getValue("type"))
             }
         }
+
+        // 후보의 주장과 서버가 제공한 선택 범위를 모두 포함해 하나라도 바뀌면 새 근거 식별자를 만들게 한다.
         val material = buildJsonObject {
             put("originLanguage", request.getValue("originLanguage"))
             put("learningLanguage", request.getValue("learningLanguage"))

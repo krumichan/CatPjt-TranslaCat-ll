@@ -17,6 +17,7 @@ class DatabaseMigrationIntegrationTestUpgrade {
         "language_learning_profile", "language_learning_result_stream", "language_learning_result_event",
     )
 
+    /** V036 설정에 현재·예약 언어와 감사 시각을 넣고 최신 버전으로 이행한다. 설명 언어만 기존 원문 값으로 초기화하고 다른 값은 보존해야 한다. */
     @Test
     fun `V037은 기존 원문 언어를 설명 언어로 보존하고 다른 활성 및 예약값을 유지한다`() =
         LocalScratchMysql.use { db ->
@@ -67,6 +68,7 @@ class DatabaseMigrationIntegrationTestUpgrade {
             }
         }
 
+    /** V008에 합성 설정·학습·원장 자료를 만들고 최신 마이그레이션과 검증 모드를 실행한다. 기존 행을 보존하고 언어별 성장 프로필이 별도로 초기화되는지 확인한다. */
     @Test
     fun `기존 V008 설정 키워드 레벨 성장 원장을 최신 버전과 재시작에서 그대로 보존한다`() = LocalScratchMysql.use { db ->
         // 준비: 일반 데이터를 복사하지 않고 원래 LL 스키마에 합성 완료 자료를 만든다.
@@ -120,6 +122,7 @@ class DatabaseMigrationIntegrationTestUpgrade {
         }
     }
 
+    /** V008 임시 DB에서 기존 데이터를 대표할 합성 설정·키워드·레벨·프로필·원장 행을 참조 순서대로 삽입한다. */
     private fun seed(connection: Connection) {
         val statements = listOf(
             """INSERT INTO language_learning_learner(user_id,created_at,updated_at)
@@ -160,6 +163,7 @@ class DatabaseMigrationIntegrationTestUpgrade {
 
     private data class TableSnapshot(val columns: List<String>, val rows: List<List<String?>>)
 
+    /** 보존 대상 테이블의 열 순서와 각 행의 문자열 값을 읽는다. 같은 기준 정렬로 이행 전후를 대조한다. */
     private fun snapshot(connection: Connection): Map<String, TableSnapshot> =
         preservedTables.associateWith { table ->
             connection.createStatement().use { statement ->

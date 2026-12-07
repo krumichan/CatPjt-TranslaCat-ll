@@ -20,6 +20,7 @@ import kotlin.test.*
 
 /** 실제 소유 scratch MySQL로 검사하고 AI 단계만 합성한다. 실모델 품질 판정이 아니다. */
 class CuratedWritingStoreIntegrationTestServerRepair {
+    /** 필수·선택 결과를 저장한 뒤 재기동·중복 요청은 같은 결과를 반환하고, 다른 소유자와 이전 내용 번호에 저장 결과를 내주지 않는지 검사한다. */
     @Test
     fun `새 답안 V14 핵심과 선택 결과는 저장 재시작 중복 owner revision 경계를 보존한다`() {
         CuratedWritingServerRepairQaExport.verifyIfRequested()
@@ -38,6 +39,8 @@ class CuratedWritingStoreIntegrationTestServerRepair {
             assertEquals("server-repair-plan-v1", result.string("repairPlanVersion"))
             assertEquals(64, result.string("repairPlanHash").length)
             assertEquals(saved, scope.submit())
+
+            // 중복 저장을 먼저 대조한 뒤 모델 호출 자체가 오류인 새 워커로 결과가 영속됐는지 확인한다.
             val restarted = CuratedWritingFeedbackWorker(scope.runner, scope.snapshots, scope.releaseId,
                 ModelExecutionPort { error("Saved V14 GET must not call AI") }, clock)
             val plans = CuratedWritingPlanStore(scope.runner, scope.snapshots, scope.releaseId, clock = clock, feedback = restarted)
@@ -64,6 +67,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 같은 마감을 참조하는 두 요구의 충돌을 하나의 결정적 교정으로 저장한다. 모델 작성 요청은 생략하고 실제 적용 결과만 별도로 검수하는지 확인한다. */
     @Test
     fun `공유 마감 C1 C2는 모델 core 없이 실제 DB에 단일 결정적 교정으로 저장한다`() {
         val model = CuratedWritingSemanticV14TestModel()
@@ -85,6 +89,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 선택 검수 거절·중복·합성 공급자 실패를 각각 재현해 필수 성공은 보존하고 중복 제출에서도 호출이 늘지 않는지 확인한다. */
     @Test
     fun `선택 검수 거절 중복 모델실패는 핵심 성공을 유지하며 자동 재전송하지 않는다`() {
         for ((mode, calls) in listOf(CuratedWritingSemanticV14TestModel.OptionalMode.REJECT to 4,
@@ -110,6 +115,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 선택 생성이 승인되지 않은 모델을 반환하면 선택 검수에 진입하지 않고 결과 없이 전체 실패를 저장하는지 확인한다. */
     @Test
     fun `선택 단계 모델 변경은 핵심 성공에 흡수하지 않고 전체 실패로 저장한다`() {
         val model = CuratedWritingSemanticV14TestModel(optionalMode = CuratedWritingSemanticV14TestModel.OptionalMode.MODEL_CHANGED)
@@ -134,6 +140,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 독립 검수에서 실패한 문법 교정 하나만 다시 보내고 유효한 교정은 고정한다. 호출 한도를 소진하면 선택 미실행 사유를 따로 남기는지 확인한다. */
     @Test
     fun `실패 문법 작업만 한 번 복구하고 선택 예산 부족은 별도 저장한다`() {
         val model = CuratedWritingSemanticV14TestModel(coreMode = CuratedWritingSemanticV14TestModel.CoreMode.REPAIR_ONCE)
@@ -158,6 +165,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 잘못된 원문 범위·반복 교정 실패·승인되지 않은 작업에서 결과 없이 실패를 영속화하며 선택 생성과 중복 호출을 막는지 확인한다. */
     @Test
     fun `범위 위조 core 반복실패 추가작업은 실제 실패로 저장하고 선택 단계에 진입하지 않는다`() {
         val scenarios = listOf(
@@ -184,6 +192,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 선택 생성과 검수에 필요한 전체 호출 수가 남지 않으면 두 단계 모두 시작하지 않고 성공한 필수 교정만 보존하는지 확인한다. */
     @Test
     fun `core와 선택 두 단계 합계는 다섯 호출을 넘지 않는다`() {
         val model = CuratedWritingSemanticV14TestModel(optionalMode = CuratedWritingSemanticV14TestModel.OptionalMode.VALID)
@@ -203,6 +212,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 전체 교정 문장을 원래 부분 범위에 결합할 때 기존 어미를 중복하지 않고 올바른 부분 치환과 문장 전체를 저장하는지 확인한다. */
     @Test
     fun `부분 활용 범위는 전체 적용문장에서 추출하고 마지막 음절을 중복하지 않는다`() {
         val model = CuratedWritingSemanticV14TestModel()
@@ -222,6 +232,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 필수 교정 자체가 새 문법 오류를 만들면 독립 검수에서 거절하고 선택 단계 없이 전체 실패를 저장하는지 확인한다. */
     @Test
     fun `새 문법 오류를 만든 필수 교정은 선택 실패로 숨기지 않고 전체 실패로 저장한다`() {
         val model = CuratedWritingSemanticV14TestModel(
@@ -247,6 +258,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 모델 검증 뒤 DB만 실패한 경우 다른 사용자는 재시도할 수 없고, 소유자는 추가 호출 없이 필수 성공과 선택 실패를 그대로 재저장하는지 확인한다. */
     @Test
     fun `V14 저장 실패 후 타인 거절과 본인 무호출 복구는 선택 상태까지 보존한다`() {
         val model = CuratedWritingSemanticV14TestModel(optionalMode = CuratedWritingSemanticV14TestModel.OptionalMode.REJECT)
@@ -269,6 +281,8 @@ class CuratedWritingStoreIntegrationTestServerRepair {
                 }.message)
                 assertTrue(assertNotNull(scope.plans.byId(scope.request.userId, scope.setId, date, 7)).feedback()
                     .getValue("canRetry").jsonPrimitive.boolean)
+
+                // 타인이 저장된 복구 상태를 지우지 못함을 확인한 다음 저장 장애만 제거한다.
                 scope.connection { it.execute("DROP TRIGGER qa_v14_save_failure") }
 
                 // 검증: 이미 검증한 핵심/선택 실패 상태를 그대로 저장하며 모델을 다시 부르지 않는다.
@@ -280,6 +294,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         }
     }
 
+    /** 마지막 응답 직전 소유자가 계획을 삭제하면 늦은 결과와 이후 재시도가 답안·피드백·활동을 되살리지 못하는지 확인한다. */
     @Test
     fun `V14 마지막 모델 응답 전 계획 삭제는 늦은 저장과 재시도로 복원되지 않는다`() {
         val model = CuratedWritingSemanticV14TestModel(optionalMode = CuratedWritingSemanticV14TestModel.OptionalMode.VALID)
@@ -318,6 +333,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
         suspend fun submit(): JsonObject = plans.submit(request, itemId, answer, revision)
     }
 
+    /** 실제 격리 카탈로그에 지정 합성 모델과 고정 답안으로 쓸 계획을 열고, 소유자와 다른 계정을 만들어 검증 블록에 넘긴다. */
     private fun scenario(model: CuratedWritingSemanticV14TestModel, free: Boolean = false,
                          answer: String = CuratedWritingSemanticTestModel.answer, block: suspend (Scope) -> Unit) = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory -> runBlocking {
@@ -330,6 +346,8 @@ class CuratedWritingStoreIntegrationTestServerRepair {
                 val now = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)
                 growth.saveProfile(GrowthProfile(userId = owner, state = "ACTIVE", baseLevelScore = 60.0, createdAt = now, updatedAt = now))
             } }
+
+            // 후보와 소유자 프로필을 영속한 뒤 워커를 조립하고, 셋업이 끝난 계획에서만 시나리오를 시작한다.
             val worker = CuratedWritingFeedbackWorker(runner, snapshots, manifest.releaseId, model, clock)
             val plans = CuratedWritingPlanStore(runner, snapshots, manifest.releaseId, clock = clock, feedback = worker)
             val request = CuratedWritingStore.Start(user, date, if (free) WritingType.FREE else WritingType.TRANSLATION,

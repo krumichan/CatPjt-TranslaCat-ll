@@ -5,6 +5,7 @@ import jp.co.translacat.languagelearning.features.writing.domain.model.WritingTy
 import kotlin.test.*
 
 class CuratedWritingPlanPolicyTest {
+    /** 다양한 목표 수와 등급 경계에서 정수 배분의 총합과 범주가 고정 기준을 따르는지 확인한다. */
     @Test
     fun `목표 수와 경계 단계 모두 합계와 고정 비율 반올림을 보존한다`() {
         // 준비: 100은 시험값이며 더 큰 생성자 상한도 같은 정책을 사용한다.
@@ -34,6 +35,7 @@ class CuratedWritingPlanPolicyTest {
         assertEquals(Int.MAX_VALUE, CuratedWritingPlanPolicy.distribution(Int.MAX_VALUE).values.sum())
     }
 
+    /** 목표를 늘릴 때 기존 배정부터 유지하고, 축소와 한도 초과는 거절하는지 확인한다. */
     @Test
     fun `확대는 기존 슬롯을 보존하고 작은 목표의 반올림 편차를 숨기지 않는다`() {
         // 준비
@@ -50,6 +52,7 @@ class CuratedWritingPlanPolicyTest {
         CuratedWritingPlanLimits(maxTargetItemCount = 101).requireTarget(101)
     }
 
+    /** 의미가 같은 후보가 여러 슬롯을 경쟁하더라도 가장 많이 채우는 유효한 조합을 찾아야 한다. */
     @Test
     fun `최대 매칭은 부족 항목만 남기고 의미 중복과 후보 버전 중복을 선택하지 않는다`() {
         // 준비: 슬롯 간 의미 키 경쟁이 있어도 확보 가능한 수를 최대화한다.
@@ -69,6 +72,7 @@ class CuratedWritingPlanPolicyTest {
             listOf(second, alternative, first.copy(version = 2), first), "seed"))
     }
 
+    /** 충분한 재고에서는 100개의 고유 의미를 선택하고, 재고가 부족하면 확보 가능한 27개만 선택한다. */
     @Test
     fun `백개 문항 선택은 합성 재고에서 전부 확보하고 부족한 세개만 남긴다`() {
         // 준비
@@ -91,8 +95,11 @@ internal object CuratedWritingPlanFixtures {
         (1..5).flatMap { band -> (1..perBand).map { item(type, band, it) } }
     })
 
+    /** 지정한 유형·등급·번호로 반복 재현 가능한 초안 후보를 만든다. 가이드 유형에만 공개 사실·요청·조건을 포함한다. */
     fun item(type: WritingType, band: Int, index: Int): CuratedWritingItem {
         val id = "synthetic-${type.name.lowercase()}-b$band-$index"
+
+        // 유형·등급에서 정해지는 ID를 지문과 의미 키에 함께 써 합성 재고의 고유성을 유지한다.
         return CuratedWritingItem(id, 1, CuratedWritingManifestCodec.sha256(id), CuratedReviewStatus.DRAFT,
             "synthetic-variable-n", "ko", "ja", type, band, id, "topic-$index",
             "합성 기술 테스트 $id. 안내를 읽고 답안을 작성하세요.",

@@ -36,7 +36,11 @@ internal class SpeakingExecutionCache(
         }
     }
 
+    /** 동일 키 실행을 합치고 성공 결과와 캐시 재생 여부를 반환한다.
+     * 삭제된 세션의 결과는 반환하거나 저장하지 않는다. 실행 실패와 취소는 호출자에게 전달한다.
+     */
     suspend fun execute(key: String, session: String? = null, operation: suspend () -> JsonObject): Pair<JsonObject, Boolean> {
+        // 순서를 기다리기 전 소유 상태를 확인하고, 대기 뒤 또는 작업 뒤에도 상태가 바뀔 수 있어 다시 확인한다.
         requireOwnerActive(session)
         // 같은 키만 직렬화하며 다른 세션의 모델 호출은 서로 기다리지 않는다.
         val slot = synchronized(monitor) { pending.getOrPut(key) { Pending() }.also { it.users++ } }
@@ -66,6 +70,7 @@ internal class SpeakingExecutionCache(
                 value to false
             }
         } finally {
+            // 마지막 대기자가 나갈 때만 키의 잠금을 제거해 아직 대기 중인 호출과 엇갈리지 않게 한다.
             synchronized(monitor) {
                 slot.users--
                 if (slot.users == 0) pending.remove(key, slot)

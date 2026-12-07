@@ -26,6 +26,7 @@ internal object CuratedWritingOptionalSuggestionsV14 {
     // 제한된 관계 표현은 왼쪽의 실제 문자 anchor와 묶어 그대로 보존한다. 일본어 전체 의미 분석기는 아니다.
     private val spatialPhrase = Regex("[\\p{L}\\p{N}々ー]+?(?:の(?:近く|付近|そば|周辺|内側|外側)|付近|沿い|に沿って)")
 
+    /** 필수 결과를 다시 검증한 뒤 이미 충족했고 수정되지 않은 원문 구간을 최대 두 개 골라 표현 제안의 대상으로 고정한다. */
     fun planTargets(
         plan: CuratedWritingFeedbackV13Policy.Plan,
         verified: JsonObject,
@@ -37,6 +38,8 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         listOf("observations", "necessaryCorrections", "uncertainties", "resultPolicy").forEach { field ->
             require(coreResult.getValue(field) == strict.getValue(field)) { "WRITING_OPTIONAL_CORE_CHANGED" }
         }
+
+        // 필수 교정을 실제 구간에 적용해 이후 선택 제안을 평가할 때 이미 수정된 문맥을 그대로 전달할 수 있게 한다.
         val corrected = strict.getValue("necessaryCorrections").jsonArray.map { it.jsonObject }
         val correctedIds = corrected.map { it.getValue("segmentId").jsonPrimitive.content }.toSet()
         val segments = plan.segments.associate { segment ->
@@ -68,6 +71,8 @@ internal object CuratedWritingOptionalSuggestionsV14 {
                     }
                 }
             }
+
+        // 미수정 구간과 필수 결과를 같은 원문 버전으로 결속해 다른 답안의 제안이 합류하지 않게 한다.
         val revision = CuratedWritingEvidenceV14.sourceRevisionHash(plan)
         val coreHash = digest(buildJsonObject { put("sourceRevisionHash", revision); put("core", strict) }.toString())
         return TargetPlan(plan, verified, strict, revision, coreHash, picked, segments)
@@ -101,10 +106,13 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         ))
     }
 
+    /** 원문·필수 결과 해시에 결속된 제안만 받아 유효한 대상·일본어·공간 관계를 검사한다. 단순 축약이 아닌 항목은 제외한다. */
     fun validateProposals(output: JsonElement, targets: TargetPlan): JsonObject {
         val root = output.jsonObject
         require(root.keys == setOf("sourceRevisionHash", "coreHash", "proposals"))
         require(root.string("sourceRevisionHash") == targets.sourceRevisionHash && root.string("coreHash") == targets.coreHash)
+
+        // 대상 중복이나 잘못된 원문은 먼저 거부한 뒤 유용한 축약 여부를 검사한다.
         val rows = root.getValue("proposals").jsonArray
         require(rows.size <= targets.targets.size)
         val targetIds = mutableSetOf<String>()
@@ -140,8 +148,11 @@ internal object CuratedWritingOptionalSuggestionsV14 {
     private fun spatialPhrases(text: String): Map<String, Int> =
         spatialPhrase.findAll(text).map { it.value }.groupingBy { it }.eachCount()
 
+    /** 검증할 표현 제안을 다시 대조하고 개별 적용 결과와 전체 적용 문맥을 독립 검증 입력에 담는다. */
     fun verificationPrompt(targets: TargetPlan, proposals: JsonObject): String {
         val checked = validateProposals(proposals, targets)
+
+        // 필터를 통과한 제안에 해시를 부여하고 모든 제안을 함께 적용했을 때 의미가 달라지는 경우도 보게 한다.
         return JsonObject(basePrompt(targets) + mapOf(
             "proposalHash" to JsonPrimitive(digest(checked.toString())),
             "combinedPatchedContext" to JsonPrimitive(combinedContext(targets, checked)),
@@ -178,9 +189,12 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         Do not change fixed task evidence, core corrections, statuses or learner original. Echo all hashes.
     """.trimIndent()
 
+    /** 실제 제안 대상과 동일한 수의 독립 판정 및 항목별 boolean을 요구하는 닫힌 스키마를 만든다. */
     fun verificationSchema(targets: TargetPlan, proposals: JsonObject): JsonObject {
         val checked = validateProposals(proposals, targets)
         val ids = checked.getValue("proposals").jsonArray.map { it.jsonObject.string("targetId") }
+
+        // 모양을 확인한 제안 ID와 해시를 스키마에 넣어 이전 검증 응답을 재사용하기 어렵게 한다.
         val fields = linkedMapOf<String, JsonElement>("targetId" to if (ids.isEmpty()) prose() else text(ids))
         checks.forEach { fields[it] = buildJsonObject { put("type", "boolean") } }
         fields["reason"] = prose()
@@ -197,6 +211,10 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         ))
     }
 
+    /**
+     * 원문·필수 결과·제안 해시와 독립 판정 전부가 일치할 때만 화면용 제안을 반환한다.
+     * 사용자에게 제안을 보낼 수 없는 경우에는 이유 코드와 빈 목록을 반환한다.
+     */
     fun validateVerifiedSuggestions(
         output: JsonElement,
         targets: TargetPlan,
@@ -210,6 +228,8 @@ internal object CuratedWritingOptionalSuggestionsV14 {
             require(root.string("sourceRevisionHash") == targets.sourceRevisionHash && root.string("coreHash") == targets.coreHash)
             require(root.string("proposalHash") == digest(checked.toString()))
             val proposed = checked.getValue("proposals").jsonArray.map { it.jsonObject }
+
+            // 최종 해시가 맞은 뒤 새 제안 전체에 대한 결정이 중복 없이 한 번씩 있는지 검사한다.
             val decisions = root.getValue("decisions").jsonArray.map { it.jsonObject }
             require(decisions.map { it.string("targetId") }.toSet() == proposed.map { it.string("targetId") }.toSet())
             require(decisions.size == proposed.size && decisions.map { it.string("targetId") }.distinct().size == decisions.size)
@@ -223,6 +243,8 @@ internal object CuratedWritingOptionalSuggestionsV14 {
                 }.all { it }
             }
             if (!passed) return Result(Status.FAILED, JsonArray(emptyList()), "OPTIONAL_SEMANTIC_REJECTED")
+
+            // 승인 후에는 모델 설명을 보정하지 않고 서버의 중립 설명과 고정된 관계 판정을 조립한다.
             val rows = JsonArray(proposed.map { row ->
                 val target = targets.targets.single { it.id == row.string("targetId") }
                 val observation = targets.coreResult.getValue("observations").jsonArray
@@ -250,6 +272,7 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         }
     }
 
+    /** 제안 작성과 독립 검증이 공유하는 과제·근거·필수 수정 및 대상 구간 입력을 반환한다. */
     private fun basePrompt(targets: TargetPlan): JsonObject = buildJsonObject {
         put("sourceRevisionHash", targets.sourceRevisionHash)
         put("coreHash", targets.coreHash)
@@ -257,6 +280,8 @@ internal object CuratedWritingOptionalSuggestionsV14 {
         put("taskMeaningContract", targets.plan.contract.promptJson())
         put("frozenEvidence", targets.verified)
         put("strictCoreResult", targets.coreResult)
+
+        // 원문과 필수 수정본을 각각 보내 제안이 보존해야 할 학습자 진술과 이미 교정된 문맥을 대조하게 한다.
         put("originalLearnerContext", targets.plan.segments.joinToString("") { it.text })
         put("coreContext", targets.plan.segments.joinToString("") { targets.coreSegments.getValue(it.id) })
         put("targets", JsonArray(targets.targets.map { target -> buildJsonObject {

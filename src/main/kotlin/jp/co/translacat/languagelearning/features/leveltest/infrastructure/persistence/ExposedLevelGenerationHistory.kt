@@ -17,6 +17,7 @@ internal class ExposedLevelGenerationHistory(private val requireTransaction: () 
     LevelGenerationHistoryRepository {
     private val fingerprints = ExposedGenerationFingerprintRepository(requireTransaction, "LEVEL_TEST")
 
+    /** 현재 트랜잭션에서 같은 사용자·학습 언어의 다른 기능 지문을 읽고, 직접 전달된 레벨 문항과 합쳐 반환한다. */
     override fun context(
         userId: Long, learningLanguage: String, current: List<LevelItem>, recent: List<LevelItem>, now: LocalDateTime,
     ): JsonObject {
@@ -44,6 +45,8 @@ internal class ExposedLevelGenerationHistory(private val requireTransaction: () 
                 },
             )
         }
+
+        // DB 조회가 끝난 후 공통 정책에 기간·상한·해시 중복 처리 순서를 맡긴다.
         return LevelGenerationHistory.context(current, recent, other, now)
     }
 

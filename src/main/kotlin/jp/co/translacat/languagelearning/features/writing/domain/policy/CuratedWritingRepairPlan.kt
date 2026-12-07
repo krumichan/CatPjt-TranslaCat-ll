@@ -40,8 +40,11 @@ internal object CuratedWritingRepairPlan {
         fun task(id: String): Task = tasks.single { it.id == id }
     }
 
+    /** 독립 검증 근거에서 필수 수정 목록을 만들고 원문·검증 해시에 결속한다. 수정 위치가 모호하거나 겹치면 차단 사유를 반환한다. */
     fun create(plan: CuratedWritingFeedbackV13Policy.Plan, verified: JsonObject): Plan {
         CuratedWritingFeedbackV13Policy.validateVerification(verified, plan)
+
+        // 검증된 입력을 바탕으로 위치와 권한을 계산하고 마지막에 같은 버전으로 작성한 계획인지 확인할 해시를 잡아 둔다.
         val sourceRevision = CuratedWritingEvidenceV14.sourceRevisionHash(plan)
         val verifiedHash = digest(verified.toString())
         val decisions = CuratedWritingFeedbackV13Policy.resolvedAtoms(plan, verified)
@@ -155,6 +158,8 @@ internal object CuratedWritingRepairPlan {
                 task.segmentId == other.segmentId && task.start < other.end && other.start < task.end
             }.forEach { other -> blockers += "OVERLAPPING_DISTINCT_REPAIRS:${task.id}:${other.id}" }
         }
+
+        // 구간순으로 부여한 수정 ID와 차단 사유까지 해시에 포함해 같은 근거의 계획만 재사용되게 한다.
         val identity = buildJsonObject {
             put("version", version); put("sourceRevisionHash", sourceRevision); put("verificationHash", verifiedHash)
             put("tasks", JsonArray(numbered.map(::taskJson)))
@@ -163,27 +168,45 @@ internal object CuratedWritingRepairPlan {
         return Plan(sourceRevision, verifiedHash, numbered, blockers.distinct(), digest(identity.toString()))
     }
 
+    /** 원문·판정의 버전과 필수 수정 범위를 다시 확인한다. 차단 사유가 있는 계획은 수정에 사용할 수 없다. */
     fun requireBound(plan: CuratedWritingFeedbackV13Policy.Plan, verified: JsonObject, repairs: Plan) {
-        require(repairs.sourceRevisionHash == CuratedWritingEvidenceV14.sourceRevisionHash(plan) &&
-            repairs.verificationHash == digest(verified.toString())) { "WRITING_FEEDBACK_REPAIR_REVISION_MISMATCH" }
+        require(
+            repairs.sourceRevisionHash == CuratedWritingEvidenceV14.sourceRevisionHash(plan)
+            && repairs.verificationHash == digest(verified.toString())
+        ) { "WRITING_FEEDBACK_REPAIR_REVISION_MISMATCH" }
         require(repairs.blockers.isEmpty()) { "WRITING_FEEDBACK_REPAIR_PLAN_BLOCKED:${repairs.blockers.joinToString(",")}" }
+
+        // 계획 전체를 결속한 뒤 현재 원문에서 각 범위와 선택 근거가 그대로인지 확인한다.
         repairs.tasks.forEach { task ->
             val segment = plan.segments.single { it.id == task.segmentId }
-            require(task.originalSegment == segment.text && task.start >= 0 && task.start < task.end &&
-                task.end <= segment.text.length && segment.text.substring(task.start, task.end) == task.original) {
+            require(
+                task.originalSegment == segment.text
+                && task.start >= 0
+                && task.start < task.end
+                && task.end <= segment.text.length
+                && segment.text.substring(task.start, task.end) == task.original
+            ) {
                 "WRITING_FEEDBACK_REPAIR_RANGE_MISMATCH"
             }
             task.rangeProof?.requireBound(plan, verified)
         }
     }
 
+    /** 수정 작업의 ID, 원문 범위, 목표와 적용 권한을 해시 및 모델 입력에 공통으로 사용할 JSON으로 조립한다. */
     fun taskJson(task: Task): JsonObject = buildJsonObject {
-        put("id", task.id); put("kind", task.kind); put("segmentId", task.segmentId)
-        put("start", task.start); put("end", task.end); put("original", task.original); put("target", task.target)
+        put("id", task.id);
+        put("kind", task.kind);
+        put("segmentId", task.segmentId)
+        put("start", task.start);
+        put("end", task.end);
+        put("original", task.original);
+        put("target", task.target)
         put("originalSegment", task.originalSegment)
         put("sourceRangeProof", task.rangeProof?.promptJson() ?: JsonNull)
         put("formReason", task.formReason); put("factKey", task.factKey?.let(::JsonPrimitive) ?: JsonNull)
         put("deterministicReplacement", task.deterministicReplacement?.let(::JsonPrimitive) ?: JsonNull)
+
+        // 같은 수정 목표를 뒷받침하는 요구·판정·권한 ID는 각각 남겨 응답과 독립적으로 대조할 수 있게 한다.
         put("coverage", JsonArray(task.coverage.map { row -> buildJsonObject {
             put("requirementId", row.requirementId); put("atomId", row.atomId)
             put("issueType", row.issueType); put("authorityId", row.authorityId)
@@ -192,10 +215,17 @@ internal object CuratedWritingRepairPlan {
 
     private data class Anchor(val start: Int, val end: Int, val text: String)
 
-    private fun uniqueAnchor(plan: CuratedWritingFeedbackV13Policy.Plan, source: CuratedWritingFeedbackV13Policy.Source,
-                             coreStart: Int, coreEnd: Int): Anchor? {
+    /** 오류 핵심을 포함하는 가장 짧은 유일 문맥을 같은 근거 조각 안에서 찾는다. 중복이 끝까지 남으면 null이다. */
+    private fun uniqueAnchor(
+        plan: CuratedWritingFeedbackV13Policy.Plan,
+        source: CuratedWritingFeedbackV13Policy.Source,
+        coreStart: Int,
+        coreEnd: Int
+    ): Anchor? {
         val segment = plan.segments.single { it.id == source.segmentId }
         val offset = sourceOffsets(plan).getValue(source.id)
+
+        // 핵심의 위치에서 조금씩 확장하되 출처 범위와 유니코드 경계 안에 있어야 한다.
         for (radius in 0..source.text.length) {
             val start = maxOf(offset, coreStart - radius)
             val end = minOf(offset + source.text.length, coreEnd + radius)
@@ -218,9 +248,12 @@ internal object CuratedWritingRepairPlan {
         return result
     }
 
+    /** 기대값과 일치하는 허용 표기 중 시간·날짜·오전과 오후의 정형 표현만 선택한다. 다른 표기는 모델 계획에 맡긴다. */
     private fun deterministicToken(fact: CuratedWritingMeaningContract.FactConstraint): String? {
         val value = fact.expectedValue
         val candidates = fact.normalizedAlternatives.filterValues { it == value }.keys
+
+        // 검증된 대체 목록에서만 골라 사실은 맞아도 승인되지 않은 표기가 결과에 포함되지 않게 한다.
         return when {
             value.matches(Regex("\\d{2}:\\d{2}")) -> candidates.filter { it.matches(Regex("\\d{1,2}時")) }.minByOrNull { it.length }
             value.matches(Regex("\\d{2}-\\d{2}")) -> candidates.filter { it.contains("月") && it.contains("日") }.minByOrNull { it.length }

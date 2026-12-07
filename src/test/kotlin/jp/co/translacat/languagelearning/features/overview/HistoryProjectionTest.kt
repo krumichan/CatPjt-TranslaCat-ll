@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class HistoryProjectionTest {
+    /** 오늘 기록이 비고 과거 최장 구간이 따로 있는 입력으로 연속 학습일과 출처 정렬을 확인한다. 잘못되거나 범위를 벗어난 기간도 기존 값으로 해석돼야 한다. */
     @Test
     fun `원본 기간 파싱과 어제까지의 streak 및 출처 enum 순서를 보존한다`() {
         // 준비: 오늘 공백과 이전의 더 긴 연속 구간, 같은 날 역순으로 입력된 두 출처를 만든다.

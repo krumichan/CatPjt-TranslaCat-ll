@@ -62,6 +62,7 @@ internal object WritingDiversityPromptContract {
         Both observations must cite actual task segment IDs only, never N1, history or hidden originals.
     """.trimIndent()
 
+    /** 기준 지시의 기존 문장을 앵커로 삼아 난이도 보정·FREE 내용 선택·유형별 관측 지침만 추가한 문자열을 반환한다. */
     fun calibratedInstructions(original: String): String = original.replace(
         "visible prompt actually asks, not how sophisticated a learner could choose to be.\n",
         "visible prompt actually asks, not how sophisticated a learner could choose to be.\n$calibration\n",
@@ -81,9 +82,11 @@ internal object WritingDiversityPromptContract {
         "proof of truth: actually check every criterion against the supplied text.\n$typeObservation\n",
     )
 
-    // 이 기존 golden의 두 이력에는 안내 필드가 없으며 없는 원문을 추정해서 채우지 않는다.
+    /** 기존 이력의 순서에 맞춰 비교용 R 식별자를 붙이고, 입력에 없는 안내는 null로 둔 배열을 반환한다. */
     fun historicalRows(original: List<JsonElement>) = JsonArray(original.mapIndexed { index, entry ->
         val item = entry.jsonObject
+
+        // 표시된 내용만 비교에 사용하도록 기존 내용과 제공되지 않은 안내를 구분한다.
         buildJsonObject {
             put("id", "R${index + 1}")
             put("content", item.getValue("content"))

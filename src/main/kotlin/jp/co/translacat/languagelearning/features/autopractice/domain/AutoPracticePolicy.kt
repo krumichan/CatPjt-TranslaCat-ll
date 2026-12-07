@@ -30,7 +30,7 @@ internal object AutoPracticePolicy {
     fun maximumSupported(area: AutoPracticeArea): Int =
         if (area.name.startsWith("READING_")) 5 else maxAreaLimit
 
-    /** 사용자가 지정한 난이도 구성을 보존하고 허용 수량을 넘긴 플랜은 저장하지 않는다. */
+    /** 플랜 이름·시각·반복과 난이도별 수량을 검사한다. 적어도 한 영역을 선택해야 하고 유형별 및 쓰기·말하기 총량을 넘으면 검증 오류다. */
     fun validatePlan(
         input: AutoPracticePlanInput, limits: Map<AutoPracticeArea, Int>, writingLimit: Int, speakingLimit: Int = Int.MAX_VALUE,
     ) {
@@ -38,9 +38,13 @@ internal object AutoPracticePolicy {
             invalid("플랜 이름과 학습 예정 시각을 확인해 주세요.")
         }
         if (!input.schedule.isValid()) invalid("선택한 반복 방식의 요일과 날짜를 확인해 주세요.")
+
+        // 달력과 입력 형식이 유효한 플랜만 생성 수량을 확인한다. 빈 배정을 활성 플랜으로 저장하지 않게 한다.
         if (input.areas.isEmpty() || input.areas.values.none { it.total > 0 }) {
             invalid("자동 생성할 유형과 문항 수를 선택해 주세요.")
         }
+
+        // 총량이 상한 안에 있어도 음수 난이도로 다른 분량을 상쇄할 수 없도록 각각 검사한다.
         if (input.areas.values.any { it.easy < 0 || it.standard < 0 || it.hard < 0 } ||
             !withinLimits(input.areas, limits, writingLimit, speakingLimit)
         ) {
@@ -71,7 +75,7 @@ internal object AutoPracticePolicy {
         job.availableAt?.let { now >= Instant.parse(it) } != false &&
             job.rolloverAt?.let { now < Instant.parse(it) } != false
 
-    /** 전날 분량은 그대로 두고, 오늘 또는 준비 시간이 열린 내일 분량만 배정한다. */
+    /** 현지 기준 오늘과 내일의 준비 가능 날짜를 반환한다. 최초 레벨 결과, 반복 일정과 필요한 이전 풀이 기록이 있어야 해당 날짜를 선택한다. */
     fun dueDates(
         now: Instant,
         zone: ZoneId,
@@ -83,6 +87,8 @@ internal object AutoPracticePolicy {
     ): List<LocalDate> {
         val today = now.atZone(zone).toLocalDate()
         if (placementDate == null) return emptyList()
+
+        // 과거 회차를 다시 만들지 않는다. 오늘·내일 두 후보에서 반복일과 준비 시각을 먼저 확인한 다음 풀이 이력 조건을 적용한다.
         return listOf(today, today.plusDays(1)).filter { date ->
             isScheduledDate(date, placementDate, activatedDate, schedule) &&
                 !now.isBefore(preparationStartsOn(date, time, zone)) &&

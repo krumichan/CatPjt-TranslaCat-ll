@@ -9,6 +9,7 @@ import jp.co.translacat.languagelearning.features.accountdeletion.application.Ac
 import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedAccountDeletionStore
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 
+/** DB가 활성화된 환경에서 연결 풀과 마이그레이션을 초기화하고 공용 저장소를 등록한다. 스키마를 준비하지 못하면 요청을 받기 전에 기동을 중단한다. */
 suspend fun Application.configurePersistence() {
     val settings = dependencies.resolve<DatabaseSettings>()
     if (!settings.enabled) {
@@ -27,6 +28,8 @@ suspend fun Application.configurePersistence() {
 
     configureSettingsPersistence(factory, settings)
     configureKeywordPersistence()
+
+    // 설정과 키워드 저장 의존성을 등록한 뒤 같은 트랜잭션 실행기로 계정 삭제와 음성 쓰기 보호를 연결한다.
     val deletionStore = ExposedAccountDeletionStore(dependencies.resolve<JdbcTransactionRunner>())
     dependencies {
         provide<AccountDeletionStore> { deletionStore }

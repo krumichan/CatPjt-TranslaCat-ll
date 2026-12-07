@@ -12,6 +12,7 @@ import java.security.MessageDigest
 
 /** 명시한 합성 QA corpus를 읽어 실제 Kotlin 계약을 내보낸다. 실제 모델 응답이나 품질 통과를 만들지 않는다. */
 internal object CuratedWritingServerRepairQaExport {
+    /** 환경 지정이 있을 때만 기존 절대 디렉터리에 허용된 단계의 첫 합성 요청을 기록한다. 이전 파일은 그대로 둔다. */
     fun commandIfRequested(command: ModelExecutionCommand) {
         val directoryName = System.getenv("LL_QA_SERVER_REPAIR_COMMANDS") ?: return
         val directory = Path.of(directoryName)
@@ -19,6 +20,8 @@ internal object CuratedWritingServerRepairQaExport {
         val schemaName = requireNotNull(command.schemaName)
         require(schemaName in setOf("writing_observed_claims", "writing_atom_evidence_v14", "writing_server_repairs",
             "writing_server_repair_remaining", "writing_core_verification", "writing_optional_proposals", "writing_optional_verification"))
+
+        // 출력 전에 경로와 요청 유형을 검증해 지정한 QA 단계의 합성 입력만 기록한다.
         val specimen = buildJsonObject {
             put("source", "ACTUAL_SYNTHETIC_TEST_MODEL_COMMAND"); put("providerCalls", 0)
             put("schemaName", schemaName); put("strict", command.strict); put("tier", command.tier.name)
@@ -38,6 +41,7 @@ internal object CuratedWritingServerRepairQaExport {
         }
     }
 
+    /** 명시한 V14 QA 자료의 기준 지문과 공개 계약을 확인하고 새 보고서를 작성한다. 실제 관찰이 전달된 경우에만 관련 스키마를 내보낸다. */
     fun verifyIfRequested() {
         val sourceName = System.getenv("LL_QA_SERVER_REPAIR_CASES") ?: return
         val outputName = requireNotNull(System.getenv("LL_QA_SERVER_REPAIR_CASE_REPORT")) {
@@ -48,6 +52,8 @@ internal object CuratedWritingServerRepairQaExport {
         val corpus = Json.parseToJsonElement(sourceBytes.toString(Charsets.UTF_8)).jsonObject
         val cases = corpus.getValue("cases").jsonArray.map { it.jsonObject }
         require(cases.size in setOf(32, 40) && cases.map { it.string("id") }.distinct().size == cases.size)
+
+        // 추가 사례를 해석하기 전에 원래 32건의 지문과 ID별 내용을 확인한다.
         val baseline = if (cases.size == 32) source else Path.of(requireNotNull(System.getenv("LL_QA_SERVER_REPAIR_BASELINE_CASES")))
         val baselineBytes = Files.readAllBytes(baseline)
         require(sha(baselineBytes) == "9c52dc7f2b18b9b2bd068e039edc6f2c4b183a88c8cde5e405b5ded51eb84f04") {
@@ -89,6 +95,8 @@ internal object CuratedWritingServerRepairQaExport {
                 put("coreSchemaStatus", "NOT_RUN_REQUIRES_ACTUAL_VERIFIED_EVIDENCE")
             }
         }
+
+        // 모든 사례의 계약을 준비한 뒤 입력 지문과 검증 범위를 하나의 증거 파일에 묶는다.
         val result = buildJsonObject {
             put("sourceCorpusSha256", sha(sourceBytes)); put("original32Sha256", sha(baselineBytes))
             put("original32CasesUnchanged", true); put("cases", JsonArray(rows))

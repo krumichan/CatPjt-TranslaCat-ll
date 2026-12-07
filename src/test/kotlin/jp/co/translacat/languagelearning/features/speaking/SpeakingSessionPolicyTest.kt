@@ -6,6 +6,7 @@ import java.time.LocalDateTime
 import kotlin.test.*
 
 class SpeakingSessionPolicyTest {
+    /** 전사 누락과 업로드 대기에 따라 유효 발화 수·시간·전사 비율을 구분하고, 같은 입력의 대화와 따라읽기 판정 차이를 확인한다. */
     @Test
     fun `Core 완료 집계와 Python 모델 전 집계는 원래 차이를 보존한다`() {
         // 준비: 비어 있는 인식 결과와 업로드 대기 발화는 Core 시간·분모에서 다르게 취급된다.
@@ -26,6 +27,7 @@ class SpeakingSessionPolicyTest {
         assertEquals(10, readAloud.requiredUserTurns)
     }
 
+    /** 직접 주제가 유효할 때 다른 주제 출처를 함께 보내거나 키워드 주제를 사용자 시작 방식과 묶으면 400으로 거절하는지 확인한다. */
     @Test
     fun `topic 단일 공급원과 keyword AI 선행 조건을 유지한다`() {
         // 준비
@@ -50,6 +52,7 @@ class SpeakingSessionPolicyTest {
         assertEquals(400, keyword.status)
     }
 
+    /** 따라읽기의 반복·상한과 자유 대화 종료를 같은 진행 횟수에서 비교하고, 모드에 따른 대화 시작 제약을 확인한다. */
     @Test
     fun `따라읽기 기본 반복과 최대 횟수를 일반 대화 종료 조건과 구분한다`() {
         // 준비
@@ -74,6 +77,7 @@ class SpeakingSessionPolicyTest {
         }
     }
 
+    /** 재개 상한의 정확한 경계는 허용하고 1ns 초과는 거절하며, 발화와 세션의 일일 상한을 유지하는지 확인한다. */
     @Test
     fun `재개 시간의 경계와 일일 발화시간 한도의 등호를 보존한다`() {
         // 준비
@@ -85,6 +89,8 @@ class SpeakingSessionPolicyTest {
         // 실행
         val resumable = SpeakingSessionPolicy.resumable(true, boundary, now, snapshot)
         val expired = SpeakingSessionPolicy.resumable(true, boundary.minusNanos(1), now, snapshot)
+
+        // 재개 시각과 별개로, 마지막 허용 발화가 정확히 시간 한도에 닿는 조건을 확인한다.
         SpeakingSessionPolicy.requireTurnAllowed(snapshot.dailySpeakingHardLimitSeconds - 1, 1, snapshot)
 
         // 검증
