@@ -24,6 +24,10 @@ import kotlinx.coroutines.sync.Semaphore
 import java.time.Duration
 import java.time.ZonedDateTime
 
+/** 자동 계획과 직접 시작은 같은 설정을 기준으로 공용 합성을 선택한다. */
+internal fun Application.configuredListeningTtsUrl(): String? =
+    environment.config.propertyOrNull("listening.tts.url")?.getString()?.takeIf(String::isNotBlank)
+
 /** 리스닝의 작업·저장소·HTTP 경로를 준비하고 실제 선택한 음성 어댑터를 워커 수명과 함께 관리한다. */
 internal suspend fun Application.configureListening() {
     // 내부 인증과 격리 DB 설정이 준비된 경우에만 리스닝 의존성을 연결한다.
@@ -38,7 +42,7 @@ internal suspend fun Application.configureListening() {
     val aiUrl = checkNotNull(value("aiServer.url"))
     val aiKey = checkNotNull(value("aiServer.apiKey"))
     val aiSpeech = HttpSpeechExecution(aiUrl, aiKey)
-    val commonTts = value("listening.tts.url")?.takeIf(String::isNotBlank)?.let { url ->
+    val commonTts = configuredListeningTtsUrl()?.let { url ->
         HttpListeningTts(
             url, checkNotNull(value("listening.tts.token")),
             mapOf(
@@ -63,7 +67,7 @@ internal suspend fun Application.configureListening() {
         settings, dependencies.resolve<KeywordOperations>(), work,
         dependencies.resolve<KeywordLearningFacts>(),
         dependencies.resolve<AutoPracticeAccess>(),
-        defaultVoice = commonTts?.let { ListeningVoice.DEFAULT },
+        usePreparedVoice = commonTts != null,
     )
     val publication = dependencies.resolve<AutoPracticePublication>()
     val reads = ListeningReadService(work, settings, publication)

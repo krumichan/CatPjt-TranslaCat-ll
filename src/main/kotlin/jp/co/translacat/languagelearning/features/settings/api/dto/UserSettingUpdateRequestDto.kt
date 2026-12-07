@@ -14,4 +14,5 @@ internal data class UserSettingUpdateRequestDto(
     val speakingPlaybackSpeed: String? = null,
     val dailyListeningGoalCount: Int? = null,
     val defaultListeningTaskTypes: List<String?>? = null,
+    val listeningVoiceId: String? = null,
 )

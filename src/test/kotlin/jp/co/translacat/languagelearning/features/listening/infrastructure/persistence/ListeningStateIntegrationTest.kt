@@ -1,5 +1,8 @@
 package jp.co.translacat.languagelearning.features.listening.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.autopractice.domain.AutoPracticeArea
+import jp.co.translacat.languagelearning.features.autopractice.domain.AutoPracticeJob
+import jp.co.translacat.languagelearning.features.autopractice.domain.AutoPracticeQuantity
 import jp.co.translacat.languagelearning.features.keyword.application.DefaultKeywordOperations
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordLearningDate
 import jp.co.translacat.languagelearning.features.keyword.infrastructure.persistence.ExposedKeywordUnitOfWork
@@ -47,6 +50,7 @@ class ListeningStateIntegrationTest {
                 jp.co.translacat.languagelearning.features.keyword.infrastructure.persistence.ExposedKeywordLearningFacts(
                     runner,
                 ),
+                usePreparedVoice = true,
             )
             val fixture = Json.parseToJsonElement(
                 checkNotNull(javaClass.getResourceAsStream("/contracts/listening-generation-python-golden.json"))
@@ -71,18 +75,23 @@ class ListeningStateIntegrationTest {
             var synthesisCalls = 0
             val speech = SpeechExecutionPort { command ->
                 synthesisCalls++
-                assertEquals("marin", command.voice)
+                assertEquals("fish-audio-02", command.voice)
+                assertTrue(command.useListeningPreset)
                 SpeechSynthesisResult(wave(10), "audio/wav", "test-provider", "synthetic", 999.0)
             }
             val worker = ListeningGenerationWorker(work, settings, generation, speech, now)
             runBlocking {
-                UpdateUserSettings(settingsWork).execute(
+                val update = UpdateUserSettings(settingsWork)
+                val initial = update.execute(
                     801,
                     UserSettingsChange(originLanguage = "ko", learningLanguage = "ja", dailyListeningGoalCount = 1),
                 )
+                assertEquals(ListeningVoice.VOICE_1, initial.settings.listeningVoice)
+                update.execute(801, UserSettingsChange(listeningVoiceId = "fish-audio-02"))
 
                 // 실행: 실제 최초 생성과 중복 요청 후 영속 job을 순서대로 처리한다.
                 val set = context.getOrCreate(801)
+                update.execute(801, UserSettingsChange(listeningVoiceId = "fish-audio-01"))
                 assertEquals(set.id, context.getOrCreate(801).id)
                 val generationJob = work.read { recoverable(10).single() }
                 worker.process(generationJob)
@@ -110,6 +119,28 @@ class ListeningStateIntegrationTest {
                 assertEquals(
                     8.0, request.getValue("constraints").jsonObject.getValue("audioSecondsMin").jsonPrimitive.double,
                 )
+
+                // 검증: 새 자동 생성 세트는 변경된 음성을 저장하고 이미 재생 가능한 세트는 기존 음성을 유지한다.
+                val next = context.getOrCreate(
+                    801,
+                    itemCount = 1,
+                    scheduled = AutoPracticeJob(
+                        id = 900L,
+                        planId = "test-plan",
+                        planRevision = 1L,
+                        originLanguage = "ko",
+                        learningLanguage = "ja",
+                        learningDate = "2026-09-27",
+                        area = AutoPracticeArea.LISTENING_DICTATION,
+                        quantity = AutoPracticeQuantity(standard = 1),
+                        state = "QUEUED",
+                    ),
+                )
+                val scheduledVoice = next.request.getValue("referenceVoice").jsonObject
+                val previousVoice = ready.request.getValue("referenceVoice").jsonObject
+                assertEquals(ListeningVoice.VOICE_1.id, scheduledVoice.getValue("voiceKey").jsonPrimitive.content)
+                assertEquals(ListeningVoice.VERSION, scheduledVoice.getValue("version").jsonPrimitive.content)
+                assertEquals(ListeningVoice.VOICE_2.id, previousVoice.getValue("voiceKey").jsonPrimitive.content)
 
                 // 실행: 모드의 공식 Task 전체를 저장하고 평가 중인 답변을 보호한다.
                 val sessions = ListeningSessionService(work, settings)

@@ -68,7 +68,10 @@ internal suspend fun Application.configureAutoPractice(automaticSpeaking: AutoPr
             }
         }
         if (enabled("listening")) {
-            val context = ListeningContextService(settings, keywords, ExposedListeningUnitOfWork(runner), facts)
+            val context = ListeningContextService(
+                settings, keywords, ExposedListeningUnitOfWork(runner), facts,
+                usePreparedVoice = configuredListeningTtsUrl() != null,
+            )
             AutoPracticeArea.entries.filter { it.name.startsWith("LISTENING_") }.forEach { area ->
                 val mode = area.name.removePrefix("LISTENING_")
                 put(area, NativeAutoPracticePublisher(

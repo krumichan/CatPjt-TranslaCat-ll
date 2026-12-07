@@ -24,6 +24,7 @@ internal object UserSettingsTable : Table("language_learning_user_setting") {
     val dailySentenceCount = integer("daily_sentence_count")
     val dailySpeakingGoalMinutes = integer("daily_speaking_goal_minutes")
     val dailyListeningGoalCount = integer("daily_listening_goal_count")
+    val listeningVoiceId = varchar("listening_voice_id", 32)
     val defaultListeningTaskTypes = varchar("default_listening_task_types", 200)
     val speakingVoiceId = varchar("speaking_voice_id", 100)
     val speakingPlaybackSpeed = varchar("speaking_playback_speed", 20)

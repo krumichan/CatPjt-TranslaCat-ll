@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.settings.domain.model
 
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import java.time.LocalDate
 import java.time.LocalDateTime
 
@@ -29,6 +30,7 @@ internal data class UserSettings(
     val updatedAt: LocalDateTime,
     val feedbackLanguage: String? = null,
     val pendingFeedbackLanguage: String? = null,
+    val listeningVoice: ListeningVoice = ListeningVoice.DEFAULT,
 ) {
     val configured: Boolean
         get() = originLanguage != null && learningLanguage != null

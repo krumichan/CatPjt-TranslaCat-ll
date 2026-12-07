@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.settings.domain.model
 
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import java.time.LocalDateTime
 
 /** 신규 행만을 위한 입력이다. 이미 저장된 설정이나 pending 값에 적용하지 않는다. */
@@ -14,6 +15,7 @@ internal data class NewUserSettings(
     val defaultListeningTaskTypesJson: String = "[\"DICTATION\"]"
     val speakingVoiceId: String = "marin"
     val speakingPlaybackSpeed: String = "NORMAL"
+    val listeningVoice: ListeningVoice = ListeningVoice.DEFAULT
 
     init {
         require(userId > 0) { "userId는 양수여야 합니다." }
