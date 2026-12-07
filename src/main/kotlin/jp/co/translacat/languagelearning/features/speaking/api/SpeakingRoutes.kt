@@ -6,32 +6,15 @@ import io.ktor.server.auth.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
-import io.ktor.utils.io.*
 import jp.co.translacat.languagelearning.features.speaking.application.*
 import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingFailure
-import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingSttReportRecord
-import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingTopic
-import jp.co.translacat.languagelearning.features.speaking.domain.SpeakingTurnRecord
-import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
 import jp.co.translacat.languagelearning.shared.http.InternalApiError
 import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import jp.co.translacat.languagelearning.shared.security.INTERNAL_AUTH
 import jp.co.translacat.languagelearning.shared.security.InternalUserPrincipal
-import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
-import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.util.*
-
-@Serializable
-private data class CompleteRequest(val skipEvaluation: Boolean = false)
-@Serializable
-private data class ProcessEnvelope(
-    val request: SpeakingProcessRequest, val audioBase64: String,
-    val contentType: String? = null, val fileName: String? = null,
-)
-
-private val wireJson = Json { encodeDefaults = true }
 
 internal fun Route.speakingRoutes(
     context: SpeakingContextService,
@@ -269,62 +252,3 @@ private fun ApplicationCall.speakingUser() = checkNotNull(principal<InternalUser
 private fun ApplicationCall.speakingId(name: String) = LearningPublicId.decode(parameters[name])
 private fun ApplicationCall.problemIndex() = parameters["problemIndex"]?.toIntOrNull()?.takeIf { it in 1..5 }
     ?: throw SpeakingFailure("EVALUATION_FAILED")
-
-private suspend fun ApplicationCall.processEnvelope(): ProcessEnvelope {
-    // 일반 request DTO보다 큰 오디오 envelope만 별도 상한을 적용해 무제한 Base64 할당을 막는다.
-    val channel = receiveChannel()
-    val bytes = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (!channel.isClosedForRead) {
-        val read = channel.readAvailable(buffer)
-        if (read < 0) break
-        if (bytes.size() + read > 14_100_000) throw SpeakingFailure("INVALID_AUDIO")
-        bytes.write(buffer, 0, read)
-    }
-    return Json.decodeFromString(bytes.toString(Charsets.UTF_8))
-}
-
-private suspend fun ApplicationCall.speakingResponse(action: suspend () -> JsonElement) {
-    try {
-        respond(action())
-    } catch (failure: SpeakingFailure) {
-        respond(HttpStatusCode.fromValue(failure.status), InternalApiError(failure.code, "Speaking 요청 상태를 확인해 주세요."))
-    } catch (failure: ModelExecutionFailure) {
-        respond(HttpStatusCode.fromValue(failure.status), InternalApiError(failure.code, "모델 실행 경로를 확인해 주세요."))
-    }
-}
-
-private suspend fun ApplicationCall.speakingAudio(action: suspend () -> SpeakingAudioResponse) {
-    try {
-        val audio = action()
-        respondBytes(audio.bytes, ContentType.parse(audio.contentType))
-    } catch (failure: SpeakingFailure) {
-        respond(HttpStatusCode.fromValue(failure.status), InternalApiError(failure.code, "Speaking Audio를 찾을 수 없습니다."))
-    }
-}
-
-private fun grantView(sessionId: Long, turn: SpeakingTurnRecord) = buildJsonObject {
-    put("turnId", LearningPublicId.encode(turn.id)); put("turnIndex", turn.turnIndex); put(
-    "uploadToken", turn.uploadToken,
-)
-    put("uploadUrl", "/api/v1/language-learning/speaking/sessions/${LearningPublicId.encode(sessionId)}/turns")
-    put("expiresAt", turn.uploadExpiresAt.toString())
-}
-
-private fun topicView(topic: SpeakingTopic) = JsonObject(
-    wireJson.encodeToJsonElement(topic).jsonObject.filterKeys { it != "active" } +
-        ("id" to JsonPrimitive(LearningPublicId.encode(topic.id))),
-)
-
-private fun reportView(report: SpeakingSttReportRecord) = buildJsonObject {
-    put("id", LearningPublicId.encode(report.id)); put("reportReference", report.reference)
-    put("sessionId", LearningPublicId.encode(report.sessionId)); put("turnId", LearningPublicId.encode(report.turnId))
-    put("reportType", report.reportType); put("reportStatus", report.status)
-    put("expectedText", report.expectedText?.let(::JsonPrimitive) ?: JsonNull)
-    put("audioAnalysisConsent", report.audioAnalysisConsent)
-    put("audioRetentionUntil", report.audioRetentionUntil?.toString()?.let(::JsonPrimitive) ?: JsonNull)
-    put("supportRequested", report.supportRequested); put(
-    "supportReference", report.supportReference?.let(::JsonPrimitive) ?: JsonNull,
-)
-    put("resolvedAt", report.resolvedAt?.toString()?.let(::JsonPrimitive) ?: JsonNull)
-}
