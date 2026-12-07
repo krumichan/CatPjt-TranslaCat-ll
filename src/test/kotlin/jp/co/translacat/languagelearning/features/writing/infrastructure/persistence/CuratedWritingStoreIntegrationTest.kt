@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.table.GrowthProfilesTable
 import jp.co.translacat.languagelearning.features.writing.application.WritingGenerationState
@@ -43,7 +44,7 @@ class CuratedWritingStoreIntegrationTest {
                 // 준비
                 curated.importManifest()
                 seedProfile(runner, 303)
-                val request = CuratedWritingStore.Start(303, date, WritingType.TRANSLATION,
+                val request = CuratedWritingStart(303, date, WritingType.TRANSLATION,
                     "ko", "ja", false, true, 7)
                 val saved = curated.start(request)
                 val id = LearningPublicId.decode(saved.getValue("dailySetId").jsonPrimitive.content)
@@ -73,7 +74,7 @@ class CuratedWritingStoreIntegrationTest {
                 // 준비: 첫 버전으로 저장된 세트를 만든 뒤 문항 하나의 내용과 버전을 함께 바꾼다.
                 original.importManifest()
                 seedProfile(runner, 303)
-                val request = CuratedWritingStore.Start(303, date, WritingType.TRANSLATION,
+                val request = CuratedWritingStart(303, date, WritingType.TRANSLATION,
                     "ko", "ja", false, true, 7)
                 val saved = original.start(request)
                 val setId = LearningPublicId.decode(saved.getValue("dailySetId").jsonPrimitive.content)
@@ -119,7 +120,7 @@ class CuratedWritingStoreIntegrationTest {
                 curated.importManifest()
                 seedProfile(runner, 301)
                 seedProfile(runner, 302)
-                val request = CuratedWritingStore.Start(301, date, WritingType.FREE,
+                val request = CuratedWritingStart(301, date, WritingType.FREE,
                     "ko", "ja", false, true, 7)
 
                 // 실행: 큐레이션 선점 후 기존 경로가 같은 날짜·유형을 만들지 못한다.
@@ -161,7 +162,7 @@ class CuratedWritingStoreIntegrationTest {
                 // 준비: 후보만 가져오고 독립 사용자에게 기존 레벨 테스트 완료 상태를 둔다.
                 store.importManifest()
                 seedProfile(runner, 101)
-                val request = CuratedWritingStore.Start(101, date, WritingType.TRANSLATION,
+                val request = CuratedWritingStart(101, date, WritingType.TRANSLATION,
                     "ko", "ja", false, true, 7)
 
                 // 실행: 첫 시작과 재전송은 같은 완성 세트를 돌려준다.

@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.api
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
@@ -9,8 +10,7 @@ import io.ktor.server.routing.*
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.policy.UserSettingsPolicy
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
-import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.CuratedWritingStore
-import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.CuratedWritingPlanStore
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingPlanOperations
 import jp.co.translacat.languagelearning.shared.http.InternalApiError
 import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import jp.co.translacat.languagelearning.shared.security.INTERNAL_AUTH
@@ -22,15 +22,15 @@ private const val PLAN_ROOT = "/internal/v1/language-learning/writing/curated/pl
 
 /** 내부 인증이 확인한 사용자의 쓰기 계획 미리보기·수정·응답 경로를 등록한다. 준비본 교체는 QA 모드에 한해 허용한다. */
 internal fun Route.curatedWritingPlanRoutes(
-    store: CuratedWritingPlanStore,
+    store: CuratedWritingPlanOperations,
     settings: SettingsServiceOperations,
     qaOnly: Boolean,
 ) {
-    suspend fun ApplicationCall.context(type: WritingType = WritingType.TRANSLATION, rePractice: Boolean = false): CuratedWritingStore.Start {
+    suspend fun ApplicationCall.context(type: WritingType = WritingType.TRANSLATION, rePractice: Boolean = false): CuratedWritingStart {
         val owner = checkNotNull(principal<InternalUserPrincipal>()).user.userId
         val snapshot = settings.userSnapshot(owner)
         UserSettingsPolicy.requireConfigured(snapshot.result.settings)
-        return CuratedWritingStore.Start(owner, snapshot.learningDate, type,
+        return CuratedWritingStart(owner, snapshot.learningDate, type,
             checkNotNull(snapshot.result.settings.originLanguage), checkNotNull(snapshot.result.settings.learningLanguage),
             rePractice, qaOnly, settings.adminPolicy().reviewAvailableDays)
     }

@@ -1,5 +1,7 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingOperations
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingDifficulty
 import jp.co.translacat.languagelearning.features.growth.domain.policy.GrowthLanguageScope
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
@@ -24,20 +26,8 @@ internal class CuratedWritingStore(
     private val clock: Clock = Clock.systemUTC(),
     private val approvals: Map<Pair<String, Int>, CuratedWritingApproval> = emptyMap(),
     private val approvalManifestHash: String? = null,
-) {
+) : CuratedWritingOperations {
     private val catalog = manifest.items.associateBy { it.id to it.version }
-
-    data class Start(
-        val userId: Long,
-        val date: LocalDate,
-        val type: WritingType,
-        val originLanguage: String,
-        val learningLanguage: String,
-        val rePractice: Boolean,
-        val qaOnly: Boolean,
-        val reviewDays: Int,
-        val candidateIds: Set<String> = emptySet(),
-    )
 
     /** 로컬 QA 및 승인된 배포 절차에서만 호출한다. 같은 ID·버전의 내용 변경은 전체 rollback한다. */
     suspend fun importManifest() = transactions.write {
@@ -93,7 +83,7 @@ internal class CuratedWritingStore(
         }
     }
 
-    suspend fun start(request: Start): JsonObject = transactions.write {
+    override suspend fun start(request: CuratedWritingStart): JsonObject = transactions.write {
         require(request.userId > 0 && request.originLanguage.isNotBlank() && request.learningLanguage.isNotBlank())
         val now = nowUtc()
         lockOwner(request.userId, now)
@@ -168,20 +158,20 @@ internal class CuratedWritingStore(
         renderSet(checkNotNull(findSetById(request.userId, setId)), request.userId, request.date, request.reviewDays)
     }
 
-    suspend fun byId(userId: Long, setId: Long, today: LocalDate, reviewDays: Int): JsonObject? = transactions.read {
+    override suspend fun byId(userId: Long, setId: Long, today: LocalDate, reviewDays: Int): JsonObject? = transactions.read {
         findSetById(userId, setId)?.takeIf { it[CuratedSetsTable.policyVersion] == CuratedWritingSelection.policyVersion }
             ?.let { renderSet(it, userId, today, reviewDays) }
     }
 
-    suspend fun byDate(userId: Long, date: LocalDate, type: WritingType, today: LocalDate, reviewDays: Int): JsonObject? =
+    override suspend fun byDate(userId: Long, date: LocalDate, type: WritingType, today: LocalDate, reviewDays: Int): JsonObject? =
         transactions.read {
             findSet(userId, date, type)?.takeIf { it[CuratedSetsTable.policyVersion] == CuratedWritingSelection.policyVersion }
                 ?.let { renderSet(it, userId, today, reviewDays) }
         }
 
-    suspend fun submit(
+    override suspend fun submit(
         userId: Long, itemId: Long, answer: String, revision: String, today: LocalDate, reviewDays: Int,
-        expectedPolicy: String = CuratedWritingSelection.policyVersion,
+        expectedPolicy: String,
     ): JsonObject = transactions.write {
         require(answer.isNotBlank() && answer.length <= 10000) { "WRITING_ANSWER_REQUIRED" }
         require(reviewDays > 0)
@@ -227,7 +217,7 @@ internal class CuratedWritingStore(
         renderSet(saved, userId, today, reviewDays)
     }
 
-    suspend fun replace(userId: Long, setId: Long, today: LocalDate, reviewDays: Int,
+    override suspend fun replace(userId: Long, setId: Long, today: LocalDate, reviewDays: Int,
                         rePractice: Boolean, qaOnly: Boolean): JsonObject =
         transactions.write {
             val now = nowUtc()

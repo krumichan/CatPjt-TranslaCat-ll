@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.writing.domain.policy.CuratedWritingFeedbackPolicy
 import jp.co.translacat.languagelearning.features.writing.domain.policy.CuratedWritingFeedbackV3Policy
 import jp.co.translacat.languagelearning.features.writing.domain.policy.CuratedWritingFeedbackV4Policy
@@ -78,7 +79,7 @@ internal class CuratedWritingFeedbackWorker(
         val outputTokens: Int,
     )
 
-    suspend fun submitted(request: CuratedWritingStore.Start, itemId: Long) {
+    suspend fun submitted(request: CuratedWritingStart, itemId: Long) {
         // 이미 저장된 오늘의 답안을 찾아 단일 job에 연결한다. 재전송은 같은 답안 ID를 재사용한다.
         val answerId = transactions.read {
             val item = snapshots.findItem(request.userId, itemId) ?: error("WRITING_ITEM_NOT_FOUND")
@@ -94,12 +95,12 @@ internal class CuratedWritingFeedbackWorker(
         run(request, answerId, allowRetry = false)
     }
 
-    suspend fun retry(request: CuratedWritingStore.Start, answerId: Long) {
+    suspend fun retry(request: CuratedWritingStart, answerId: Long) {
         run(request, answerId, allowRetry = true)
     }
 
     /** 호출 중 DB 저장만 실패했다면 살아 있는 worker의 검증 결과를 먼저 저장한다. 재기동 후 무과금은 주장하지 않는다. */
-    private suspend fun run(request: CuratedWritingStore.Start, answerId: Long, allowRetry: Boolean) {
+    private suspend fun run(request: CuratedWritingStart, answerId: Long, allowRetry: Boolean) {
         if (pendingValidated.containsKey(answerId)) {
             saveValidated(request.userId, answerId)
             return
@@ -464,7 +465,7 @@ internal class CuratedWritingFeedbackWorker(
         return result
     }
 
-    private suspend fun claim(request: CuratedWritingStore.Start, answerId: Long, allowRetry: Boolean): Claim? =
+    private suspend fun claim(request: CuratedWritingStart, answerId: Long, allowRetry: Boolean): Claim? =
         transactions.write {
             val now = nowUtc()
             ExposedWritingSetUnitOfWork.lockCurrentOwner(request.userId, now)

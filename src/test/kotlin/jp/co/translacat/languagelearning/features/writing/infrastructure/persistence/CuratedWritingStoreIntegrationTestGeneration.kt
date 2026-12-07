@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingGenerationService
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
@@ -110,7 +111,7 @@ class CuratedWritingStoreIntegrationTestGeneration {
         assertEquals(first, restarted.get(71001, "same-key"))
         val id = first.getValue("catalogId").jsonPrimitive.content
         val plans = CuratedWritingPlanStore(runner, restartedSnapshots, manifest.releaseId, clock = clock)
-        val plan = plans.start(CuratedWritingStore.Start(71001, LocalDate.parse("2026-10-11"), WritingType.FREE,
+        val plan = plans.start(CuratedWritingStart(71001, LocalDate.parse("2026-10-11"), WritingType.FREE,
             "ko", "ja", false, true, 7, setOf(id)), 1, false)
 
         // 검증: 기존 manifest 밖의 소유 DRAFT를 실제 계획에 복사하고 공개 요구만 노출한다.

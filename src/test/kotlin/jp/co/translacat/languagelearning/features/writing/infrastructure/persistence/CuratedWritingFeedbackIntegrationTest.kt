@@ -1,5 +1,6 @@
 package jp.co.translacat.languagelearning.features.writing.infrastructure.persistence
 
+import jp.co.translacat.languagelearning.features.writing.application.CuratedWritingStart
 import jp.co.translacat.languagelearning.features.growth.domain.model.GrowthProfile
 import jp.co.translacat.languagelearning.features.growth.infrastructure.persistence.table.GrowthProfilesTable
 import jp.co.translacat.languagelearning.features.writing.domain.model.WritingType
@@ -67,7 +68,7 @@ class CuratedWritingStoreIntegrationTestFeedback {
             }
             val worker = CuratedWritingFeedbackWorker(runner, snapshots, manifest.releaseId, model, clock)
             val plans = CuratedWritingPlanStore(runner, snapshots, manifest.releaseId, clock = clock, feedback = worker)
-            val request = CuratedWritingStore.Start(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
+            val request = CuratedWritingStart(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
             val item = plans.start(request, 1, false).getValue("items").jsonArray.single().jsonObject
             val saved = plans.submit(request, LearningPublicId.decode(item.getValue("itemId").jsonPrimitive.content),
                 "友達と参加しました。", item.getValue("contentRevision").jsonPrimitive.content)
@@ -191,7 +192,7 @@ class CuratedWritingStoreIntegrationTestFeedback {
             }
             val worker = CuratedWritingFeedbackWorker(runner, snapshots, manifest.releaseId, model, clock)
             val plans = CuratedWritingPlanStore(runner, snapshots, manifest.releaseId, clock = clock, feedback = worker)
-            val request = CuratedWritingStore.Start(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
+            val request = CuratedWritingStart(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
             val started = plans.start(request, 1, false)
             val item = started.getValue("items").jsonArray.single().jsonObject
             val saved = plans.submit(request, LearningPublicId.decode(item.getValue("itemId").jsonPrimitive.content),
@@ -274,7 +275,7 @@ class CuratedWritingStoreIntegrationTestFeedback {
             }
             val worker = CuratedWritingFeedbackWorker(runner, snapshots, manifest.releaseId, model, clock)
             val plans = CuratedWritingPlanStore(runner, snapshots, manifest.releaseId, clock = clock, feedback = worker)
-            val request = CuratedWritingStore.Start(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
+            val request = CuratedWritingStart(user, date, WritingType.TRANSLATION, "ko", "ja", false, true, 7)
             val started = plans.start(request, 3, false)
             val items = started.getValue("items").jsonArray.map { it.jsonObject }
 
