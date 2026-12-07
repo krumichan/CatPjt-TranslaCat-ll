@@ -7,8 +7,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SettingsTableMappingTest {
+    /** 추가 migration의 열, null 허용 여부 및 리스닝 음성 기본값을 매핑과 대조한다. */
     @Test
-    fun `네 테이블의 컬럼과 null 허용 여부가 V001과 V037 추가 열에 일치한다`() {
+    fun `네 테이블의 컬럼과 null 허용 여부가 V001 V037 V045에 일치한다`() {
         // 준비: 적용된 과거 migration은 그대로 두고 추가 migration의 열까지 비교한다.
         val sql =
             checkNotNull(
@@ -18,9 +19,19 @@ class SettingsTableMappingTest {
         val feedbackMigration = checkNotNull(
             javaClass.getResourceAsStream("/db/migration/V037__add_user_feedback_language.sql"),
         ).bufferedReader().use { it.readText() }
-        val additionalColumns = Regex("ADD COLUMN (\\w+) VARCHAR\\(20\\) NULL")
+        val feedbackColumns = Regex("ADD COLUMN (\\w+) VARCHAR\\(20\\) NULL")
             .findAll(feedbackMigration).associate { it.groupValues[1] to true }
-        assertEquals(setOf("feedback_language", "pending_feedback_language"), additionalColumns.keys)
+        assertEquals(setOf("feedback_language", "pending_feedback_language"), feedbackColumns.keys)
+
+        val listeningVoiceMigration = checkNotNull(
+            javaClass.getResourceAsStream("/db/migration/V045__add_listening_voice_preference.sql"),
+        ).bufferedReader().use { it.readText() }
+        val voiceColumn = checkNotNull(
+            Regex("ADD COLUMN (\\w+) VARCHAR\\(32\\) NOT NULL DEFAULT '([^']+)'").find(listeningVoiceMigration),
+        )
+        assertEquals("listening_voice_id", voiceColumn.groupValues[1])
+        assertEquals("fish-audio-01", voiceColumn.groupValues[2])
+        val additionalColumns = feedbackColumns + (voiceColumn.groupValues[1] to false)
         val tables: List<Table> = listOf(LearnersTable, UserSettingsTable, AdminSettingsTable, ListeningPoliciesTable)
 
         // 실행 및 검증: 다른 테이블에 추가 열이 섞이거나 기존 열이 사라지면 실패한다.
