@@ -17,7 +17,10 @@ internal class WritingReviewExecution(
 ) {
     internal data class Result(val review: WritingReview, val contentHash: String)
 
-    /** 후보의 검증 계약을 고정하고, 번역 근거는 서버가 부여한 ID별 선택만 해석한다. */
+    /**
+     * 후보의 검증 근거를 결속해 모델에 요청하고 검증 응답과 원래 내용의 해시를 반환한다.
+     * 보정과 원문 복구는 동시에 요청할 수 없다. 검증 또는 모델 오류는 제한된 시도가 끝나면 전파한다.
+     */
     suspend fun assess(
         request: JsonObject,
         draft: WritingCandidateDraft,
@@ -34,12 +37,17 @@ internal class WritingReviewExecution(
         if (repairPlan != null) require(repairPlan.changeReason(request, draft) == null) {
             "DIFFICULTY_REPAIR_CHANGED_OUTSIDE_SCOPE"
         }
+
+        // 요청 범위의 검사가 끝난 뒤 내용과 보정 해시를 고정해 다른 후보에 대한 검증 결과가 섞이지 않게 한다.
         val contentHash = WritingCandidatePolicy.contentHash(request, draft)
         val revisionHash = repairPlan?.revisionHash(request, draft)
         val recoveryHash = sourceRecovery?.bindingHash(request, draft)
         val evidence = WritingDraftEvidence(
-            draft.originText, draft.providedFacts, draft.requiredIntents,
-            draft.responseConstraints, draft.focusReason,
+            draft.originText,
+            draft.providedFacts,
+            draft.requiredIntents,
+            draft.responseConstraints,
+            draft.focusReason,
         )
         val fixedEvidence = writingType == WritingType.TRANSLATION
         val schema = WritingReviewSchema.build(evidence, candidateId, contentHash, revisionHash, recoveryHash, writingType)
@@ -53,7 +61,12 @@ internal class WritingReviewExecution(
                 ModelMessage(
                     "user",
                     WritingReviewPrompt.build(
-                        request, draft, candidateId, contentHash, repairPlan, sourceRecovery,
+                        request,
+                        draft,
+                        candidateId,
+                        contentHash,
+                        repairPlan,
+                        sourceRecovery,
                     ),
                 ),
             ),
@@ -66,6 +79,8 @@ internal class WritingReviewExecution(
             taskName = if (adjudicator) "LANGUAGE_LEARNING_WRITING_DIFFICULTY_VERIFICATION"
             else "LANGUAGE_LEARNING_WRITING_TASK_VERIFICATION",
         )
+
+        // 재판정과 보정 검증은 한 번으로 제한한다. 일반 검증의 재호출은 같은 요청과 후보를 유지한다.
         val attemptLimit = if (adjudicator || repairPlan != null) 1 else 2
         var activeCommand = command
         for (attempt in 1..attemptLimit) {
@@ -83,8 +98,12 @@ internal class WritingReviewExecution(
                     writingType = writingType,
                 )
                 WritingReviewBinding.failure(
-                    review, evidence, candidateId, contentHash,
-                    revisionHash, recoveryHash,
+                    review,
+                    evidence,
+                    candidateId,
+                    contentHash,
+                    revisionHash,
+                    recoveryHash,
                 )?.let { throw WritingReviewProtocolException(it) }
                 return Result(review, contentHash)
             } catch (failure: WritingReviewProtocolException) {
@@ -103,6 +122,8 @@ internal class WritingReviewExecution(
                     continue
                 }
 
+
+                // 마감 복구 규칙과 별개로 일시적 모델 오류는 대기 뒤 다시 호출할 시간이 있을 때만 재시도한다.
                 val remaining = Duration.between(now, activeCommand.deadlineUtc).toMillis()
                 if (!failure.retryable || remaining <= 300) throw failure
                 delay(250)

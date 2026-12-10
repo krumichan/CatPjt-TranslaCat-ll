@@ -9,6 +9,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class WritingGenerationSchemaGoldenTest {
+    /** 키워드가 없는 경로, 자유·우선 선택 범위, 번역 경로의 모델 응답 스키마가 Python 기준과 같은지 확인한다. */
     @Test
     fun `후보 Schema는 무키워드 키워드 범위 번역 script에서 Python과 같다`() {
         val golden = Json.parseToJsonElement(

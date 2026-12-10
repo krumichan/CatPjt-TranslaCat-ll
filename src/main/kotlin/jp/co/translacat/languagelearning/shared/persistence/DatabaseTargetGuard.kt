@@ -17,6 +17,7 @@ internal object DatabaseTargetGuard {
         }
     }
 
+    /** 단일 MySQL 호스트의 JDBC URL이 허용된 LL 카탈로그와 일치하는지 검증한다. 내장 인증과 카탈로그를 우회할 수 있는 연결 옵션은 오류로 처리한다. */
     fun requireMatchingUrl(jdbcUrl: String, expectedCatalog: String) {
         requireAllowedCatalog(expectedCatalog)
         require(jdbcUrl.startsWith("jdbc:mysql://")) {
@@ -28,6 +29,8 @@ internal object DatabaseTargetGuard {
             // Never include the URL: it may contain credentials in query parameters.
             throw IllegalArgumentException("database.jdbcUrl is not a valid MySQL JDBC URL.")
         }
+
+        // 구문을 읽은 뒤 실제 연결 대상과 DB 경로를 검사한다. 오류 응답에 연결 문자열이나 자격 증명은 넣지 않는다.
         require(!uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null) {
             "database.jdbcUrl must specify one host without embedded credentials or fragments."
         }

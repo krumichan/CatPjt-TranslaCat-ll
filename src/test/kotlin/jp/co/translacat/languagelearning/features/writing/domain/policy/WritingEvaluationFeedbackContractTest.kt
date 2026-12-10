@@ -178,6 +178,7 @@ class WritingEvaluationFeedbackContractTest {
         else -> value
     }
 
+    /** 모델 실행 요청을 관찰할 때 반환할 고정 응답을 만든다. 두 언어의 설명과 예시를 포함하고, 교정·프로필 신호는 비워 둔다. */
     private fun payload() = buildJsonObject {
         put("scores", buildJsonObject {
             listOf("meaning", "grammar", "vocabulary", "naturalness", "expression").forEach { put(it, 80) }

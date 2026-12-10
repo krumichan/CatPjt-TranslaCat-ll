@@ -19,13 +19,17 @@ internal class PydanticSchema(
         return result as? JsonObject ?: throw PydanticSchemaFailure(listOf(PydanticSchemaIssue("", "model_type")))
     }
 
+    /** 스키마의 한 위치를 재귀적으로 해석한다. 변환 실패는 경로와 코드를 같은 오류 수집기에 남기며, 분기 검사는 각 후보를 격리해 성공한 결과만 채택한다. */
     private fun parse(
         value: JsonElement, schema: JsonObject, root: JsonObject, path: String,
         issues: MutableList<PydanticSchemaIssue>,
     ): JsonElement {
         fun reject(code: String): JsonElement {
-            issues += PydanticSchemaIssue(path, code); return value
+            issues += PydanticSchemaIssue(path, code);
+            return value
         }
+
+        // 기본 값 검사를 하기 전에 참조 정의와 여러 형태를 풀어 실제 스키마가 요구하는 분기부터 시도한다.
         schema["\$ref"]?.jsonPrimitive?.content?.let { reference ->
             return parse(
                 value, root.getValue("\$defs").jsonObject.getValue(reference.substringAfterLast('/')).jsonObject, root,
@@ -44,6 +48,8 @@ internal class PydanticSchema(
             issues += failures.first()
             return value
         }
+
+        // 형태 분기를 먼저 처리하고 제한된 값과 자료형을 검사해 원래 오류 경로를 유지한다.
         schema["enum"]?.jsonArray?.let { if (value !in it) return reject("enum") }
         schema["const"]?.let { if (value != it) return reject("literal_error") }
 

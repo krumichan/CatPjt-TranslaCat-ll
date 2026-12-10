@@ -14,6 +14,7 @@ class WritingNoteGoldenTest {
         ).readText(),
     ).jsonObject
 
+    /** 초안과 현지화 후 후보의 해시·스키마를 먼저 확인하고, 설명 현지화와 설명 검토 프롬프트의 입력을 이전 형식과 비교한다. */
     @Test
     fun `Python 현재 note-only prompt와 provider Schema를 재현한다`() {
         val request = golden.getValue("request").jsonObject
@@ -27,6 +28,7 @@ class WritingNoteGoldenTest {
         assertEquals(localizedHash, WritingCandidatePolicy.contentHash(request, localized))
         assertEquals(golden.getValue("noteSchema"), WritingNotePolicy.localizationSchema)
         assertEquals(golden.getValue("reviewSchema"), WritingNotePolicy.reviewSchema(localized))
+        // 같은 후보와 일관된 지문으로 두 프롬프트를 구성한다. 생성과 검토에서 참조하는 내용이 다르므로 각각 비교한다.
         val expectedNote = golden.getValue("notePrompt").jsonPrimitive.content
         val actualNote = WritingNotePolicy.localizationPrompt(request, draft, candidateId, originalHash)
         assertEquals(payload(expectedNote, "writing-note-data"), payload(actualNote, "writing-note-data"))
@@ -36,6 +38,7 @@ class WritingNoteGoldenTest {
         assertEquals(frame(expectedReview, "writing-review-data"), frame(actualReview, "writing-review-data"))
     }
 
+    /** 노트 제안과 검토의 식별자·콘텐츠 해시 및 결과 상태가 서로 맞을 때만 승인 결합이 가능한지 확인한다. */
     @Test
     fun `note proposal과 별도 review의 결합 및 교차 필드를 검사한다`() {
         val localized = WritingCandidatePolicy.parse(golden.getValue("localized").jsonObject)

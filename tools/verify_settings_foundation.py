@@ -11,6 +11,8 @@ MIGRATION_HASHES = {
     "V002__seed_default_settings.sql": "05c501277730ca56c562ae429fb6cd947eaa491c505f2756eafc51c7b032c5fd",
 }
 
+# LL 초기 설정 스키마·업무 호출 순서와 통합 테스트 분리를 정적으로 검사한다. 기준 BE가 있으면 초기값도 비교한다.
+# 차이를 발견하면 assertion으로 실패하며 DB에 연결하지 않는다.
 def verify(root: Path, be_root: Path | None) -> None:
     main = root / "src/main/kotlin/jp/co/translacat/languagelearning"
     resources = root / "src/main/resources/db/migration"
@@ -19,6 +21,8 @@ def verify(root: Path, be_root: Path | None) -> None:
         actual = hashlib.sha256((resources / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         assert actual == expected, f"적용된 migration이 달라졌습니다: {name}"
     print("PASS: V001/V002 content hashes preserved (LF-normalized; files not modified)")
+
+    # 적용 이력 V001/V002의 지문이 맞은 뒤 V001 선언을 초기 Exposed 매핑의 기준으로 읽는다.
     sql = (resources / "V001__create_learner_and_settings.sql").read_text(encoding="utf-8")
     classes = {
         "language_learning_learner": main / "features/learner/infrastructure/persistence/table/LearnersTable.kt",
@@ -54,6 +58,8 @@ def verify(root: Path, be_root: Path | None) -> None:
         total += len(actual)
         print(f"PASS: {table}: {len(actual)} columns, types, nullability, VARCHAR lengths")
     print(f"MAPPED_COLUMNS={total}")
+
+    # 열 형식을 대조한 뒤 참조와 잠금 순서의 선언을 확인해 처음 조회가 사용자 단위로 격리되는지 점검한다.
     user_table = classes["language_learning_user_setting"].read_text(encoding="utf-8")
     assert '.uniqueIndex("uk_language_learning_user_setting_user")' in user_table
     assert 'fkName = "fk_ll_user_setting_learner"' in user_table
@@ -71,6 +77,8 @@ def verify(root: Path, be_root: Path | None) -> None:
         text = path.read_text(encoding="utf-8")
         assert "SchemaUtils" not in text and "R2dbcDatabase" not in text
         assert "routing {" not in text, "인증 없는 새 HTTP route를 추가하면 안 됩니다."
+
+    # MySQL 검사가 기본 단위 시험에서 시작되지 않도록 제외와 전용 작업 포함을 함께 확인한다.
     build = (root / "build.gradle.kts").read_text(encoding="utf-8")
     pattern = '"**/SettingsPersistenceIntegrationTest*"'
     assert pattern in re.search(r"tasks.test \{(.*?)\n\}", build, re.S).group(1)

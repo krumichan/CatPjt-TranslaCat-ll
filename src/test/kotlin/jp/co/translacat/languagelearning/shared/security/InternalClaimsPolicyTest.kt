@@ -53,10 +53,12 @@ class InternalClaimsPolicyTest {
         }
     }
 
+    /** 유효 토큰의 발급·만료 시각을 하나씩 빼고 과거 만료도 재현한다. 어느 경우에도 사용자 principal을 만들면 안 된다. */
     @Test
     fun `만료 또는 필수 시간 누락은 거부한다`() {
         assertNull(InternalClaimsPolicy.validate(valid.copy(issuedAt = null), settings, now))
         assertNull(InternalClaimsPolicy.validate(valid.copy(expiresAt = null), settings, now))
+
         assertNull(
             InternalClaimsPolicy.validate(
                 valid.copy(
@@ -74,6 +76,7 @@ class InternalClaimsPolicyTest {
         assertNull(InternalClaimsPolicy.validate(valid.copy(expiresAt = now), settings, now))
     }
 
+    /** 고정 시각에서 발급이 5초 앞서거나 만료가 4초 지난 토큰이 내부 인증의 허용 범위에 들어가는지 확인한다. */
     @Test
     fun `시계 오차는 설정 범위까지만 허용한다`() {
         assertNotNull(InternalClaimsPolicy.validate(valid.copy(issuedAt = now.plusSeconds(5)), settings, now))
@@ -87,6 +90,7 @@ class InternalClaimsPolicyTest {
         )
     }
 
+    /** 비활성 API 설정은 키 생략을 허용한다. 활성화할 때 잘못된 인코딩·짧은 키·허용 상한 초과 수명은 생성 단계에서 거부해야 한다. */
     @Test
     fun `비활성 설정은 키 없이 가능하지만 활성 설정은 충분한 키를 요구한다`() {
         InternalApiSettings()

@@ -22,6 +22,7 @@ class SettingsPersistenceIntegrationTest {
     private val clock = Clock.fixed(Instant.parse("2026-09-24T03:30:00.123456789Z"), ZoneOffset.UTC)
     private val expectedTime = LocalDateTime.of(2026, 9, 24, 3, 30, 0, 123456000)
 
+    /** 첫 양수 사용자 요청의 DB 초기값·빈 예약·감사 주체와 마이크로초 정밀도, 실제 행 수 및 마이그레이션 상태를 확인한다. */
     @Test
     fun `처음 생성한 설정의 모든 컬럼과 감사 시각을 재조회할 수 있다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -45,11 +46,15 @@ class SettingsPersistenceIntegrationTest {
             assertNull(result.pendingDailyListeningGoalCount)
             assertNull(result.pendingEffectiveDate)
             assertFalse(result.configured)
+
+            // 고정 시계의 나노초 입력을 사용해 DB와 일치하는 마이크로초 및 최초 감사 주체를 비교한다.
             assertEquals(expectedTime, result.createdAt)
             assertEquals(expectedTime, result.updatedAt)
             assertEquals("123", result.createdBy)
             assertEquals("123", result.updatedBy)
         }
+
+        // 반환값을 확인한 뒤 별도 SQL에서 learner와 설정 행, 스키마 상태를 읽어 저장을 확인한다.
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner"))
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
         assertEquals(
@@ -62,11 +67,14 @@ class SettingsPersistenceIntegrationTest {
         )
     }
 
+    /** 이미 저장된 설정을 더 늦은 시각에 재조회해 사용자 설정과 learner 버전·감사 시각이 보존되는지 확인한다. */
     @Test
     fun `재조회는 개인 설정과 learner의 identityVersion 및 시각을 덮어쓰지 않는다`() = withDatabase { db, factory, work ->
         runBlocking {
             val first = GetOrCreateUserSettings(work).execute(123)
             execute(db, "UPDATE language_learning_learner SET identity_version=17 WHERE user_id=123")
+
+            // identity_version만 먼저 수정하고 후속 요청 시계를 옮겨 재초기화 여부를 드러낸다.
             val later = ExposedSettingsUnitOfWork(
                 JdbcTransactionRunner(factory.database, 4),
                 Clock.fixed(Instant.parse("2027-01-01T00:00:00Z"), ZoneOffset.UTC),
@@ -81,6 +89,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
     }
 
+    /** 원시 설정 조회는 저장된 현행 값·지난 예약·감사 정보를 범위 보정이나 승격 없이 그대로 읽는지 확인한다. */
     @Test
     fun `저장된 사용자 값과 pending은 초기화 조회에서 변경하지 않는다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -99,6 +108,8 @@ class SettingsPersistenceIntegrationTest {
                 WHERE user_id=123
             """.trimIndent(),
             )
+
+            // 이미 지난 예약과 정책 범위를 벗어난 목표까지 넣었으므로 일반 GET이 대신 호출되면 값이 달라진다.
             val value = GetOrCreateUserSettings(work).execute(123)
             assertTrue(value.configured)
             assertEquals("ko", value.originLanguage)
@@ -111,6 +122,8 @@ class SettingsPersistenceIntegrationTest {
             assertEquals("[\"SUMMARY\"]", value.defaultListeningTaskTypesJson)
             assertEquals("cedar", value.speakingVoiceId)
             assertEquals("SLOW", value.speakingPlaybackSpeed)
+
+            // 활성 설정을 확인한 뒤 예약, 감사 필드와 반복 조회의 동등성을 비교한다.
             assertEquals("ja", value.pendingOriginLanguage)
             assertEquals("en", value.pendingLearningLanguage)
             assertEquals("fr", value.pendingFeedbackLanguage)
@@ -125,6 +138,7 @@ class SettingsPersistenceIntegrationTest {
         }
     }
 
+    /** 쓰기·말하기·듣기 기본값을 변경하면 최초 생성에만 새 정책이 쓰이는지 이전 사용자와 새 사용자 사이에서 확인한다. */
     @Test
     fun `관리자 기본값 변경은 새로운 사용자에게만 적용한다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -135,6 +149,8 @@ class SettingsPersistenceIntegrationTest {
                 "UPDATE language_learning_admin_setting SET default_daily_sentence_count=7, default_daily_speaking_goal_minutes=8 WHERE id='DEFAULT'",
             )
             execute(db, "UPDATE language_learning_listening_policy_setting SET default_item_count=9 WHERE id='DEFAULT'")
+
+            // 같은 저장소를 쓰는 두 요청을 변경 전 생성 사용자와 변경 후 최초 사용자로 나눠 비교한다.
             assertEquals(before, service.execute(1))
             val after = service.execute(2)
             assertEquals(7, after.dailySentenceCount)
@@ -143,15 +159,20 @@ class SettingsPersistenceIntegrationTest {
         }
     }
 
+    /** 기본 관리자 정책 삭제 후 기존 설정은 읽히고 처음 요청의 생성 시도만 롤백되는지 확인한다. */
     @Test
     fun `관리자 정책이 없으면 새 learner까지 rollback하고 기존 설정은 유지한다`() = withDatabase { db, _, work ->
         runBlocking {
             val service = GetOrCreateUserSettings(work)
             val first = service.execute(1)
             execute(db, "DELETE FROM language_learning_admin_setting WHERE id='DEFAULT'")
+
+            // 기존 설정은 정책을 다시 요구하지 않는다. 이어 새 ID에서만 초기 정책 조회가 실패해야 한다.
             assertEquals(first, service.execute(1))
             assertFailsWith<SettingsPolicyNotInitializedException> { service.execute(2) }
         }
+
+        // 신규 learner와 설정이 동시에 비어 있고 정책을 임의 값으로 다시 만들지 않았는지 확인한다.
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner WHERE user_id=2"))
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting WHERE user_id=2"))
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_admin_setting"))
@@ -178,6 +199,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(99L, scalar(db, "SELECT default_daily_sentence_count FROM language_learning_admin_setting"))
     }
 
+    /** 정지·삭제 예정·삭제·미인식 상태에서 최초 설정 요청이 거절되고 기존 learner가 유지되는지 확인한다. */
     @Test
     fun `비활성 또는 알 수 없는 learner를 재활성화하지 않는다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -191,6 +213,8 @@ class SettingsPersistenceIntegrationTest {
                     VALUES ($id, '$status', 23, '2020-01-01', '2020-01-01')
                 """.trimIndent(),
                 )
+
+                // 비활성 상태가 처음 설정 요청으로 바뀌면 안 되므로 저장 후 상태와 버전을 다시 읽는다.
                 assertFailsWith<LearnerUnavailableException> { GetOrCreateUserSettings(work).execute(id) }
                 assertEquals(
                     23L, scalar(db, "SELECT identity_version FROM language_learning_learner WHERE user_id=$id"),
@@ -201,6 +225,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
     }
 
+    /** 같은 ID의 최초 요청을 두 독립 풀로 동시에 보내 동일 응답과 실제 한 행만 생성되는지 확인한다. */
     @Test
     fun `동일 사용자의 동시 최초 요청은 독립 pool 두 개에서도 한 행만 생성한다`() = withDatabase { db, _, work ->
         DatabaseFactory(db.settings()).use { otherFactory ->
@@ -212,6 +237,8 @@ class SettingsPersistenceIntegrationTest {
                     val calls = (0 until 32).map { index ->
                         async { start.await(); services[index % 2].execute(123) }
                     }
+
+                    // 준비한 호출들을 한꺼번에 풀어 실제 최초 요청 경합을 만든 뒤 반환값의 ID와 전체 값을 비교한다.
                     start.complete(Unit)
                     val values = calls.awaitAll()
                     assertEquals(1, values.map { it.id }.distinct().size)
@@ -234,6 +261,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(16L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
     }
 
+    /** 다른 사용자 둘이 비어 있는 인덱스 구간에서 동시에 INSERT해도 첫 시도에서 각자의 설정을 하나씩 만드는지 확인한다. */
     @Test
     fun newOwnersCreateWithoutMissingRowGapDeadlock() = withDatabase { db, factory, _ ->
         // 준비: 서로 다른 owner의 빈 설정 조회가 모두 끝난 뒤 동시에 INSERT한다.
@@ -266,6 +294,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(2L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
     }
 
+    /** 같은 사용자의 두 읽기·증가·저장이 행 잠금으로 직렬화되고 최종 증가분과 사용자 소유권이 보존되는지 확인한다. */
     @Test
     fun sameOwnerUpdatesRemainSerializedWithoutLostChanges() = withDatabase { db, _, work ->
         // 준비: 같은 owner의 기존 설정을 두 요청이 갱신한다.
@@ -295,6 +324,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(7L, scalar(db, "SELECT daily_sentence_count FROM language_learning_user_setting WHERE user_id=123"))
     }
 
+    /** 같은 쓰기 트랜잭션에서 learner와 설정의 INSERT 직후 실패해도 둘 다 되돌아가고 재요청이 성공하는지 확인한다. */
     @Test
     fun `설정 INSERT 뒤 실패해도 learner와 설정을 함께 rollback한다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -302,15 +332,20 @@ class SettingsPersistenceIntegrationTest {
                 work.execute {
                     learners.ensureAndLock(123, nowUtc)
                     userSettings.create(NewUserSettings.fromPolicy(123, policies.loadInitialPolicy(), nowUtc))
+
+                    // 두 INSERT가 실행된 이후에만 오류를 일으켜 부분 저장이 가능한 지점을 검증한다.
                     error("rollback 검증")
                 }
             }
+
+            // 실패 직후 두 테이블이 비었음을 확인한 뒤 같은 ID로 정상 재시도를 실행한다.
             assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner"))
             assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
             assertNotNull(GetOrCreateUserSettings(work).execute(123))
         }
     }
 
+    /** 두 Exposed DB를 순서대로 등록한 후 같은 ID가 명시적으로 연결한 DB의 정책만 읽고 각 카탈로그에 하나씩 저장되는지 확인한다. */
     @Test
     fun `다른 DB가 나중에 등록되어도 지정한 DB만 사용한다`() = withDatabase { first, _, firstWork ->
         LocalScratchMysql.use { second ->
@@ -320,6 +355,8 @@ class SettingsPersistenceIntegrationTest {
                     "UPDATE language_learning_admin_setting SET default_daily_sentence_count=9 WHERE id='DEFAULT'",
                 )
                 val secondWork = ExposedSettingsUnitOfWork(JdbcTransactionRunner(secondFactory.database, 4), clock)
+
+                // 두 카탈로그를 다른 기본 목표로 맞춘 뒤 첫 실행기도 이후 등록된 두 번째 DB로 옮겨가지 않는지 확인한다.
                 runBlocking {
                     assertEquals(5, GetOrCreateUserSettings(firstWork).execute(123).dailySentenceCount)
                     assertEquals(9, GetOrCreateUserSettings(secondWork).execute(123).dailySentenceCount)
@@ -340,6 +377,7 @@ class SettingsPersistenceIntegrationTest {
         }
     }
 
+    /** 기존 쓰기 범위 안에서 별도의 쓰기 호출을 시작하면 중첩을 거부하고 바깥의 learner 추가도 되돌리는지 확인한다. */
     @Test
     fun `중첩 UnitOfWork를 거부하고 바깥 변경도 rollback한다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -351,9 +389,12 @@ class SettingsPersistenceIntegrationTest {
                 }
             }
         }
+
+        // 안쪽 요청만 실패하는 것이 아니라 앞서 실행한 바깥 INSERT도 되돌아가야 한다.
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner"))
     }
 
+    /** 분류 대상 잠금 예외를 첫 쓰기에 주입해 새 트랜잭션에서 재시도하고 최종 한 행만 커밋되는지 확인한다. */
     @Test
     fun `분류된 잠금 실패만 새 트랜잭션에서 제한적으로 재시도한다`() = withDatabase { db, factory, _ ->
         val work = ExposedSettingsUnitOfWork(JdbcTransactionRunner(factory.database, 4), clock)
@@ -366,14 +407,18 @@ class SettingsPersistenceIntegrationTest {
                 if (attempts == 1) throw SQLException("검증용 데드락", "40001", 1213)
             }
         }
+
+        // 두 호출 시도와 하나의 learner 행을 비교해 첫 시도 저장값이 따로 남지 않았는지 확인한다.
         assertEquals(2, attempts)
         assertEquals(1L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner"))
     }
 
+    /** 재시도 가능한 잠금 오류의 최대 시도 횟수와 통신 예외의 즉시 실패를 비교해 부분 행이 남지 않는지 확인한다. */
     @Test
     fun `잠금 재시도 상한은 세 번이고 통신 실패는 재시도하지 않는다`() = withDatabase { db, factory, _ ->
         val work = ExposedSettingsUnitOfWork(JdbcTransactionRunner(factory.database, 4), clock)
         runBlocking {
+            // 재시도 대상 잠금 오류를 매번 발생시켜 최대 실행 횟수를 직접 센다.
             var lockAttempts = 0
             assertFailsWith<SQLException> {
                 work.execute {
@@ -383,6 +428,8 @@ class SettingsPersistenceIntegrationTest {
                 }
             }
             assertEquals(3, lockAttempts)
+
+            // 통신 오류는 잠금 오류와 달리 첫 시도에서 전파되어야 한다.
             var networkAttempts = 0
             assertFailsWith<SQLException> {
                 work.execute {
@@ -396,6 +443,7 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_learner"))
     }
 
+    /** 두 INSERT 성공 뒤 커밋 전 코루틴을 취소하면 호출이 취소되고 두 테이블이 계속 비는지 확인한다. */
     @Test
     fun `commit 전에 감지한 취소는 신규 데이터를 남기지 않는다`() = withDatabase { db, _, work ->
         runBlocking {
@@ -404,9 +452,13 @@ class SettingsPersistenceIntegrationTest {
                 work.execute {
                     learners.ensureAndLock(123, nowUtc)
                     userSettings.create(NewUserSettings.fromPolicy(123, policies.loadInitialPolicy(), nowUtc))
+
+                    // 실제 신규 행이 만들어진 뒤 취소를 보내 커밋 직전의 취소 확인을 통과해야만 검증이 성공하게 한다.
                     job.cancel()
                 }
             }
+
+            // 지연 코루틴을 시작하고 취소 완료를 기다린 뒤 아래에서 두 테이블을 확인한다.
             task.start()
             assertFailsWith<CancellationException> { task.await() }
         }
@@ -414,11 +466,14 @@ class SettingsPersistenceIntegrationTest {
         assertEquals(0L, scalar(db, "SELECT COUNT(*) FROM language_learning_user_setting"))
     }
 
+    /** 다수 코루틴에서 동기 JDBC 블록을 요청할 때 풀의 실행 상한과 종료 뒤 카운터 회수가 유지되는지 확인한다. */
     @Test
     fun `동기 JDBC 블록의 최대 동시 실행 수를 제한한다`() = withDatabase { _, factory, _ ->
         val runner = JdbcTransactionRunner(factory.database, 2)
         val active = AtomicInteger(0)
         val peak = AtomicInteger(0)
+
+        // 서로 겹치는 블록을 만들고 활성 수를 진입·종료에서 기록해 가장 높았던 동시 실행 수를 계산한다.
         runBlocking {
             withTimeout(30_000) {
                 (1..16).map {
@@ -436,6 +491,8 @@ class SettingsPersistenceIntegrationTest {
                 }.awaitAll()
             }
         }
+
+        // 모든 작업을 기다린 뒤 관측한 상한과 실제 종료 시 활성 수를 각각 비교한다.
         assertTrue(peak.get() in 1..2)
         assertEquals(0, active.get())
     }

@@ -7,6 +7,7 @@ import kotlin.test.*
 class CuratedWritingMeaningContractTest {
     private data class Task(val context: CuratedWritingFeedbackPolicy.Context, val requirements: List<Pair<String, String>>)
 
+    /** 친구 참여와 완성 화분 귀가를 별개 사건으로 해석하고 각 사건의 원문 단위와 사실·조건 연결을 확인한다. */
     @Test
     fun `친구 참석과 완성 화분 귀가는 고정된 별개 사건으로 모든 원문을 보존한다`() {
         // 준비: 같은 과제의 어떤 답안에도 사용할 수 있는 공개 지시만 준비한다.
@@ -23,12 +24,14 @@ class CuratedWritingMeaningContractTest {
         assertEquals(listOf("FRIEND_PARTICIPATION", "TAKE_COMPLETED_POT_HOME"), atoms.map { it.role })
         assertTrue(atoms.first().criterion.contains("participated"))
         assertTrue(atoms.last().criterion.contains("took the completed plant pot home"))
+        // 사건의 원문 단위를 먼저 대조하고 두 사건이 원래 권한을 함께 참조하는지 확인한다.
         atoms.forEach {
             assertEquals(listOf("T4"), it.taskFactIds)
             assertEquals(listOf("P2"), it.taskConditionIds)
         }
     }
 
+    /** 워크숍 소감·의향과 서비스 시간의 이유·조건이 각각 하나로 충족되며 별도의 필수 단위로 갈라지지 않는지 확인한다. */
     @Test
     fun `소감 또는 의향과 시간에 연결된 이유 또는 조건은 양쪽을 요구하지 않는다`() {
         // 준비: 공개 과제의 OR는 독립적인 두 필수 의무가 아니다.
@@ -47,6 +50,7 @@ class CuratedWritingMeaningContractTest {
         assertTrue(service.facts.isEmpty())
     }
 
+    /** 공개 과제 여섯 건을 해석한 뒤 모든 요구의 원문 순서와 과제 권한 참조가 보존되는지 확인한다. */
     @Test
     fun `저작된 여섯 과제는 원문과 과제 권한을 빠짐없이 고정한다`() {
         // 준비: 실제 catalog 세 과제와 저장된 QA 공개 과제 세 가지를 사용한다.
@@ -63,6 +67,7 @@ class CuratedWritingMeaningContractTest {
                 val units = CuratedWritingRequirementUnits.compile(requirement.id, requirement.source)
                 assertEquals(units.map { it.id }, requirement.atoms.flatMap { it.sourceUnitIds })
             }
+            // 원문 일치와 별개로 사실과 조건의 연결도 빠짐없이 유지되는지 비교한다.
             assertEquals(CuratedWritingFeedbackPolicy.taskFacts(task.context).map { it.first }.toSet(),
                 contract.atoms.flatMap { it.taskFactIds }.toSet())
             assertEquals(CuratedWritingFeedbackPolicy.taskConditions(task.context).map { it.first }.toSet(),
@@ -70,6 +75,7 @@ class CuratedWritingMeaningContractTest {
         }
     }
 
+    /** 같은 권한의 변경 요청과 기존 예약 시각을 서로 다른 사건에 귀속하고, 조건은 기존 시각을 참조하는지 확인한다. */
     @Test
     fun `변경 문의의 오후와 원래 오전 예약은 같은 원문 권한 안에서도 혼동하지 않는다`() {
         // 준비: 원문이 단일 T1 권한이어도 사건별 시간 slot은 서로 다르다.
@@ -88,6 +94,7 @@ class CuratedWritingMeaningContractTest {
         assertEquals(listOf("original_time"), contract.dependencies.single().sharedFactKeys)
     }
 
+    /** 제출 마감과 조건문이 같은 시간·요일 값을 공유하고, 표기가 다른 시각은 같은 값으로 정규화되는지 확인한다. */
     @Test
     fun `제출 마감과 조건절은 동일한 시간과 요일 권한을 공유한다`() {
         // 준비: 공개 원문의 마감 조건을 가진 실제 catalog 과제다.
@@ -108,6 +115,7 @@ class CuratedWritingMeaningContractTest {
         assertTrue(contract.atom("C2.A1").factKeys.containsAll(dependency.sharedFactKeys))
     }
 
+    /** 시간대가 명시된 시각은 정규화하고 오전·오후를 가리기 어려운 시각에 임의 시간대를 부여하지 않는지 확인한다. */
     @Test
     fun `명시된 아침 낮 저녁 밤은 일반 정규화하되 단순 시각을 오후로 추정하지 않는다`() {
         // 준비: 어떤 답안에도 공통으로 적용하는 시각 사전을 읽는다.
@@ -125,6 +133,7 @@ class CuratedWritingMeaningContractTest {
         assertEquals("20:00", values.getValue("夜8時"))
         assertEquals("23:00", values.getValue("夜の11時"))
         assertEquals("05:00", values.getValue("05時"))
+        // 명시적 표현을 먼저 확인하고 모호한 표현은 시간대 사전에 없는지 비교한다.
         assertFalse("5時" in values)
         assertFalse("12時" in values)
         assertFalse("夕方1時" in values)
@@ -132,6 +141,7 @@ class CuratedWritingMeaningContractTest {
         assertFalse("昼5時" in values)
     }
 
+    /** 서비스 요청의 누락이 같은 대상의 필요 시간과 이유를 설명하는 독립 요구까지 전파되지 않는지 확인한다. */
     @Test
     fun `FREE 시간과 이유의 관계는 요청 누락을 다른 요구에서 전파하지 않는다`() {
         // 준비: 공개 C2는 필요한 시간과 이유 또는 조건을 묻는다.
@@ -149,6 +159,7 @@ class CuratedWritingMeaningContractTest {
         assertTrue(dependency.sharedFactKeys.isEmpty())
     }
 
+    /** 직원과 서비스 상대에 대한 실행 요청의 역할과 권한을 확인해 평가자 지시나 임의 조건으로 해석하지 않게 한다. */
     @Test
     fun `도서관 직원과 서비스 상대에게 하는 요청은 평가자 지시와 별도 역할을 갖는다`() {
         // 준비: 정상 실용 요청을 요구하는 GUIDED와 FREE 과제다.
@@ -168,6 +179,7 @@ class CuratedWritingMeaningContractTest {
         assertTrue(service.atoms.all { it.taskConditionIds.isEmpty() })
     }
 
+    /** 공개 필드나 요구 내용을 하나씩 바꾼 과제는 이전 저작 계약으로 추정하지 않고 조회 결과를 비우는지 확인한다. */
     @Test
     fun `과제 문구 요구 제공사실 의도 제약 중 하나라도 달라지면 추측해 매칭하지 않는다`() {
         // 준비: 정상 계약의 공개 필드를 각각 한 곳씩 바꾼다.
@@ -185,10 +197,12 @@ class CuratedWritingMeaningContractTest {
         mutations.forEach { changed ->
             assertNull(CuratedWritingMeaningContract.resolve(task.context.copy(public = changed), task.requirements))
         }
+        // 공개 객체가 그대로여도 호출자가 별도로 넘긴 요구가 바뀌면 기존 계약과 일치하지 않는다.
         assertNull(CuratedWritingMeaningContract.resolve(task.context,
             task.requirements.mapIndexed { index, row -> if (index == 3) row.first to "친구와 참가할 것" else row }))
     }
 
+    /** QA 식별자·난이도·답안·기대 상태가 달라도 과제의 공개 권한이 같으면 프롬프트와 지문이 동일한지 확인한다. */
     @Test
     fun `답안 참고 답안 expected namespace ID와 난이도는 과제 계약 identity를 바꾸지 않는다`() {
         // 준비: 의미 권한이 아닌 QA metadata와 서로 반대인 가짜 답안 필드를 덧붙인다.
@@ -212,6 +226,7 @@ class CuratedWritingMeaningContractTest {
         assertFalse(contracts.first().promptJson().toString().contains("qa-owner"))
     }
 
+    /** 원문 단위의 중복·누락·역순과 외부 사실 참조를 넣은 저작 계약을 모델 없이 서버 검증에서 거절하는지 확인한다. */
     @Test
     fun `저작 계약의 중복 누락 역순 경계와 외부 권한은 모델 없이 거절한다`() {
         // 준비: 모델 응답이 아닌 서버 저작 metadata 자체의 결함을 만든다.
@@ -237,6 +252,7 @@ class CuratedWritingMeaningContractTest {
         }
     }
 
+    /** 고정값 삭제, 단위와 사실의 부분 연결, 없는 단위를 참조하는 조건을 각각 서버에서 거절하는지 확인한다. */
     @Test
     fun `사실의 양방향 atom 연결과 조건 의존성을 잃은 계약은 거절한다`() {
         // 준비: 고정값을 삭제하거나 미지 atom으로 의존성을 옮긴다.

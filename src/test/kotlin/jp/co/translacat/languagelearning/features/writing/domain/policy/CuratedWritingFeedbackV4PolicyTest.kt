@@ -13,6 +13,7 @@ class CuratedWritingFeedbackV4PolicyTest {
             .readText(Charsets.UTF_8)).jsonArray.map { it.jsonObject }
     }
 
+    /** 보존된 공급자 응답 여섯 건을 v3 검사에 넣어 구조 통과 5건과 거절 1건을 확인한다. 과거 의미 판정은 별도 값으로 유지된다. */
     @Test
     fun `원본 여섯 실제 응답은 v3 구조 통과 다섯과 언어 거절 하나로 재현된다`() {
         // 준비: 실제 Provider 입력과 output_text를 보존한 fixture이며 새 모델 호출은 없다.
@@ -39,15 +40,21 @@ class CuratedWritingFeedbackV4PolicyTest {
             }
             assertEquals("FAIL", case.string("semanticAcceptance"))
         }
+
+        // 개별 분기뿐 아니라 전체 fixture 수와 기대 판정의 분포도 함께 고정한다.
         assertEquals(5, accepted)
         assertEquals(1, rejected)
     }
 
+    /** 실제 공급자가 낸 선택 대안이 새 사실을 만들면 응답을 거절한다. 관찰 필드만 옛 형식으로 바꿔 수량 오류의 원인을 분리한다. */
     @Test
     fun `첫 v4 실모델의 근거 없는 선택 수량은 원본 그대로 거절한다`() {
         // 준비: 실제 output_text의 선택 대안을 삭제하거나 고치지 않은 무과금 replay다.
-        val fixture = Json.parseToJsonElement(requireNotNull(javaClass.getResource(
-            "/contracts/curated-writing-feedback-v4-optional-facts-failure.json")).readText(Charsets.UTF_8)).jsonObject
+        val fixture = Json.parseToJsonElement(
+            requireNotNull(javaClass.getResource(
+                "/contracts/curated-writing-feedback-v4-optional-facts-failure.json"
+            )).readText(Charsets.UTF_8)
+        ).jsonObject
         val input = fixture.getValue("input").jsonObject
         val task = input.getValue("task").jsonObject
         val required = task.getValue("requirements").jsonArray.map { it.jsonObject.string("id") to it.jsonObject.string("text") }
@@ -77,6 +84,7 @@ class CuratedWritingFeedbackV4PolicyTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV3Policy.validate(legacyShape, required, parts) }
     }
 
+    /** C1·C5의 실제 답안을 검수하고 저장된 인용이 선택한 구간과 일치하는지 확인한다. 예전 설명을 새 스키마에 넣으면 거절해야 한다. */
     @Test
     fun `원본 인과 설명과 사물 구체화는 모델 재서술 대신 원문과 요구를 정확히 보존한다`() {
         // 준비: C1과 C5의 원문은 그대로 사용한다. 모델 관계 판단을 숨기지 않고 별도로 저장한다.
@@ -91,7 +99,12 @@ class CuratedWritingFeedbackV4PolicyTest {
             val sourceSegment = if (id == "C1") parts.first() else parts[2]
 
             // 실행: 관찰의 자유 설명 자체는 새 모델 schema에 없고 서버가 저장된 요구·원문을 붙인다.
-            val saved = CuratedWritingFeedbackV4Policy.validate(result(observation(segment = sourceSegment.id)), free, requirements, parts)
+            val saved = CuratedWritingFeedbackV4Policy.validate(
+                result(observation(segment = sourceSegment.id)),
+                free,
+                requirements,
+                parts
+            )
             val row = saved.getValue("observations").jsonArray.single().jsonObject
 
             // 검증: 실제 구간은 정확하지만 잘못된 과거 인과/구체화 설명은 새 결과에 복사되지 않는다.
@@ -103,6 +116,7 @@ class CuratedWritingFeedbackV4PolicyTest {
         }
     }
 
+    /** 보존 응답에서 자유 서술만 구조화한 뒤 C2의 누락·빈 인용·상태 배열을 비교한다. 안내는 원어와 학습어에 맞춰 조립한다. */
     @Test
     fun `실제 B4 누락 판단은 보존하면서 일본어 자유 관찰 설명 없이 한국어 안내를 조립한다`() {
         // 준비: C2 원본의 과제·답안·상태·구간을 그대로 사용하며 언어 실패 자유문장은 Provider 계약에서 제외한다.
@@ -111,6 +125,8 @@ class CuratedWritingFeedbackV4PolicyTest {
         val task = input.getValue("task").jsonObject
         val required = task.getValue("requirements").jsonArray.map { it.jsonObject.string("id") to it.jsonObject.string("text") }
         val old = original.getValue("output").jsonObject
+
+        // 예전 설명 필드만 관계 값으로 옮겨, 이후 비교에서 원래 상태와 판정 대상이 동일하도록 한다.
         val observations = old.getValue("observations").jsonArray.map { raw ->
             val row = raw.jsonObject
             val relations = observation(missing = row.string("evidenceKind") == "MISSING_REQUIREMENT").getValue("relationChecks")
@@ -137,6 +153,7 @@ class CuratedWritingFeedbackV4PolicyTest {
             saved.getValue("observations").jsonArray.map { it.jsonObject.string("status") })
     }
 
+    /** 답안에 실제로 있는 사물과 용도는 제한 단어에 걸러지지 않고 저장 결과에 원문 그대로 인용된다. */
     @Test
     fun `실제로 작성한 노트북 출장과 인과 원문은 금지하지 않고 정확히 인용한다`() {
         // 준비
@@ -150,6 +167,7 @@ class CuratedWritingFeedbackV4PolicyTest {
             .getValue("answerQuotes").jsonArray.single().jsonPrimitive.content)
     }
 
+    /** 같은 구간에 판정만 바꿔 넣어 일정 관계 충돌과 불확실을 검증한다. 충족 표기는 관계 값과 양립해야 한다. */
     @Test
     fun `관계 충돌을 MET로 숨길 수 없고 원래 일정과 현재 안내의 불일치를 보존한다`() {
         // 준비: C3 실제 현재 안내 구간을 그대로 재사용한다.
@@ -171,10 +189,16 @@ class CuratedWritingFeedbackV4PolicyTest {
         assertFailsWith<IllegalArgumentException> {
             validate(result(observation(status = "MET", relation = "chronology" to "UNCERTAIN")), source)
         }
-        assertEquals("UNCERTAIN", validate(result(observation(status = "UNCERTAIN", relation = "chronology" to "UNCERTAIN")), source)
-            .getValue("observations").jsonArray.single().jsonObject.string("status"))
+        assertEquals(
+            "UNCERTAIN",
+            validate(
+                result(observation(status = "UNCERTAIN", relation = "chronology" to "UNCERTAIN")),
+                source
+            ).getValue("observations").jsonArray.single().jsonObject.string("status")
+        )
     }
 
+    /** 같은 원문과 대체 문구를 필수 교정과 선택 대안에 각각 넣어 표기 차이가 적용될 위치를 검증한다. */
     @Test
     fun `선택 쉼표와 공백 표기만의 차이는 필수 오류가 아니며 선택 개선은 유지한다`() {
         // 준비: C4 원본과 실제 모델의 쉼표 replacement를 그대로 사용한다.
@@ -194,6 +218,7 @@ class CuratedWritingFeedbackV4PolicyTest {
         }
     }
 
+    /** 활용 오류가 있는 원문에는 최소 교정을 허용하고 이미 올바른 문장에 같은 교정을 다시 적용하면 거절한다. */
     @Test
     fun `MET 내용의 실제 오타와 활용 오류는 유용한 최소 교정을 유지한다`() {
         // 준비: 원본 정상형과 실제 오타를 대조한다.
@@ -212,6 +237,7 @@ class CuratedWritingFeedbackV4PolicyTest {
         assertFailsWith<IllegalArgumentException> { validate(result(observation(), corrections = listOf(corrected)), answer) }
     }
 
+    /** 자유 의견 요구에서 제공 사실 ID가 생기지 않는지 확인한다. 같은 답안의 의견 강제 교정은 거절하고 누락 안내는 유지한다. */
     @Test
     fun `FREE 개인 의견 요구는 명시 사실 교정 권한이 아니며 실제 선택 보충을 안내한다`() {
         // 준비: C6 편리함을 신뢰한다는 의견으로 바꾸는 원본 교정을 권한 검사에 넣는다.
@@ -231,11 +257,14 @@ class CuratedWritingFeedbackV4PolicyTest {
         val saved = CuratedWritingFeedbackV4Policy.validate(result(unmet), free, requiredChoice, CuratedWritingFeedbackV4Policy.segments(original))
         assertTrue(saved.getValue("necessaryCorrections").jsonArray.isEmpty())
         assertTrue(saved.getValue("observations").jsonArray.single().jsonObject.string("originText").contains(requiredChoice.single().second))
+
+        // 실제 의견이 빠진 경우에는 빈 인용과 작성자에게 돌려주는 안내도 확인한다.
         val missing = validate(result(observation(status = "UNMET", missing = true)), original)
         assertTrue(missing.getValue("observations").jsonArray.single().jsonObject.getValue("answerQuotes").jsonArray.isEmpty())
         assertTrue(missing.toString().contains("자신의 실제 내용"))
     }
 
+    /** 번역·유도·자유 과제에 실제로 공개된 사실을 넣어 교정이 그 사실 ID에 근거하는지 비교한다. */
     @Test
     fun `번역 안내의 명시 사실 충돌과 FREE에 실제 제공한 사실은 고칠 수 있다`() {
         // 준비: 요구 문구가 아닌 공개 제공 사실의 권한을 사용한다.
@@ -248,12 +277,20 @@ class CuratedWritingFeedbackV4PolicyTest {
         // 실행 / 검증: FREE 선택권 보호가 실제 과제 사실 교정까지 없애지 않는다.
         contexts.forEach { ctx ->
             val correction = correction(replacement, issue = "TASK_FACT_CONFLICT", fact = "T1", form = "NONE")
-            val saved = CuratedWritingFeedbackV4Policy.validate(result(observation(status = "UNMET", relation = "stance" to "CONFLICT"),
-                corrections = listOf(correction)), ctx, requirements, CuratedWritingFeedbackV4Policy.segments(original))
+            val saved = CuratedWritingFeedbackV4Policy.validate(
+                result(
+                    observation(status = "UNMET", relation = "stance" to "CONFLICT"),
+                    corrections = listOf(correction)
+                ),
+                ctx,
+                requirements,
+                CuratedWritingFeedbackV4Policy.segments(original)
+            )
             assertEquals("T1", saved.getValue("necessaryCorrections").jsonArray.single().jsonObject.string("sourceFactId"))
         }
     }
 
+    /** 동일한 빈 인용의 누락 판정을 과제별로 실행해 안내의 출처와 교정 없음 조건을 비교한다. */
     @Test
     fun `누락 보충 안내는 번역 원문 제공 사실과 개인 선택을 구별한다`() {
         // 준비: 같은 누락 상태라도 채워야 할 내용의 출처는 과제 유형마다 다르다.
@@ -276,6 +313,7 @@ class CuratedWritingFeedbackV4PolicyTest {
         }
     }
 
+    /** 같은 교정에서 설명의 언어만 바꿔 원어 설명 속 학습어 인용과 언어 혼용 오류의 경계를 확인한다. */
     @Test
     fun `한국어 주설명과 일본어 인용을 분리하고 한글 한 글자 및 일본어 문장 침범은 거절한다`() {
         // 준비: 의미와 교정은 같고 설명 언어만 다른 대조군이다.
@@ -291,14 +329,19 @@ class CuratedWritingFeedbackV4PolicyTest {
             val row = JsonObject(baseline + ("originText" to JsonPrimitive(explanation)))
             assertEquals(1, validate(result(observation(), corrections = listOf(row)), original).getValue("necessaryCorrections").jsonArray.size)
         }
+
+        // 교정 내용은 그대로 두고 주설명만 바꿔, 거절이 언어 범위 때문에 발생하는지 확인한다.
         bad.forEach { explanation ->
             val row = JsonObject(baseline + ("originText" to JsonPrimitive(explanation)))
             assertFailsWith<IllegalArgumentException> { validate(result(observation(), corrections = listOf(row)), original) }
         }
+
+        // 학습어 설명에도 반대 방향의 언어 혼용을 같은 기준으로 거절해야 한다.
         val mixed = JsonObject(baseline + ("learningText" to JsonPrimitive("活用を 바꿉니다。")))
         assertFailsWith<IllegalArgumentException> { validate(result(observation(), corrections = listOf(mixed)), original) }
     }
 
+    /** 프롬프트의 저장 언어쌍과 응답 스키마의 관찰 필드를 확인한다. 반대 언어쌍과 제공자 패턴 제한은 허용 범위 밖이다. */
     @Test
     fun `저장된 언어쌍과 source ID를 입력에 명시하고 미지원 언어와 schema 기능을 추가하지 않는다`() {
         // 준비
@@ -306,7 +349,9 @@ class CuratedWritingFeedbackV4PolicyTest {
         val parts = CuratedWritingFeedbackV4Policy.segments(answer)
 
         // 실행
-        val prompt = Json.parseToJsonElement(CuratedWritingFeedbackV4Policy.prompt(free, reference, answer, requirements, parts)).jsonObject
+        val prompt = Json.parseToJsonElement(
+            CuratedWritingFeedbackV4Policy.prompt(free, reference, answer, requirements, parts)
+        ).jsonObject
         val schema = CuratedWritingFeedbackV4Policy.schema(free, requirements, parts)
         val fields = schema.getValue("properties").jsonObject.getValue("observations").jsonObject
             .getValue("items").jsonObject.getValue("properties").jsonObject

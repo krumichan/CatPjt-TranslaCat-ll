@@ -46,7 +46,7 @@ internal class AutoPracticeService(
 ) {
     private val logger = LoggerFactory.getLogger(AutoPracticeService::class.java)
 
-    /** 현재 언어의 최근 준비 분량을 기존 학습 상태에서 조회한다. 이월분의 배정일은 변경하지 않는다. */
+    /** 현재 언어의 자동 연습 플랜과 공개 회차, 재준비 가능 여부를 반환한다. 조회 과정에서 배정일을 갱신하지 않는다. */
     suspend fun workspace(owner: Long): AutoPracticeWorkspace {
         val user = settings.userSnapshot(owner).result.settings
         val admin = settings.adminPolicy()
@@ -55,6 +55,7 @@ internal class AutoPracticeService(
         val now = clock.instant()
         val zone = ZoneId.of(user.timezone)
         val today = now.atZone(zone).toLocalDate()
+        // 언어·학습일·관리자 한도를 같은 조회 기준으로 모아 현재 사용 가능한 예약을 판단한다.
         val view = store.read {
             val limits = effectiveLimits(limits(), listeningCap)
             val activePlan = active(owner)?.plan?.takeIf {
@@ -78,6 +79,8 @@ internal class AutoPracticeService(
                 assignments, manual, speakingCap,
             )
         }
+
+        // 외부 준비 상태를 함께 읽은 뒤에도 공개 시각에 도달하지 않은 회차에는 리소스와 재시도 경로를 숨긴다.
         val jobs = view.jobs.map { job ->
             val publisher = publishers[job.area]
             val state = if (job.resourceId == null || publisher == null) job.state else publisher.state(owner, job)
@@ -95,7 +98,7 @@ internal class AutoPracticeService(
         return view.copy(jobs = jobs, manual = manual)
     }
 
-    /** 현재 학습일의 실패한 예약 한 건을 같은 owner 잠금에서 다시 대기 상태로 돌린다. */
+    /** 현재 학습일의 준비 실패 예약을 다시 대기로 돌린다. 이미 준비 중이거나 결과가 연결된 경우는 그대로 둔다. */
     suspend fun retryReservation(owner: Long, id: Long) {
         val user = settings.userSnapshot(owner).result.settings
         val admin = settings.adminPolicy()
@@ -104,6 +107,8 @@ internal class AutoPracticeService(
         val now = clock.instant()
         val today = now.atZone(ZoneId.of(user.timezone)).toLocalDate()
 
+
+        // 예약을 다시 만들기 전에 현재 활성 플랜·언어를 확인해 맥락이 바뀐 회차가 열리지 않게 한다.
         store.writeOwner(owner, utc(now)) {
             val current = active(owner)?.plan ?: invalid("활성 플랜의 회차를 다시 준비할 수 있습니다.")
             val job = job(owner, id)?.takeIf {
@@ -128,7 +133,7 @@ internal class AutoPracticeService(
             ConfiguredLanguagePair(job.originLanguage, job.learningLanguage).matches(user.originLanguage, user.learningLanguage) &&
             AutoPracticePolicy.isVisible(job, now) && !changesLanguages(user, today)
 
-    /** 현재 계정·언어·공개일에 속한 말하기 회차만 사용할 수 있다. */
+    /** 현재 계정·언어에 속한 유효 공개 말하기 회차를 시작하고 세션 ID를 반환한다. 공개일과 복습 기간 밖의 회차는 거절한다. */
     suspend fun startPreparedSpeaking(owner: Long, id: Long): Long {
         val user = settings.userSnapshot(owner).result.settings
         val now = clock.instant()
@@ -140,6 +145,8 @@ internal class AutoPracticeService(
                 ConfiguredLanguagePair(it.originLanguage, it.learningLanguage).matches(user.originLanguage, user.learningLanguage) &&
                 date in today.minusDays((reviewDays - 1).toLong())..today && AutoPracticePolicy.isVisible(it, now)
         } ?: invalid("공개된 말하기 문제를 찾을 수 없습니다.")
+
+        // 예약의 소유권·공개 범위를 확인한 뒤 해당 영역이 실제 시작을 제공하는지 대조한다.
         val publisher = publishers[prepared.area] ?: invalid("현재 말하기 문제를 열 수 없습니다.")
         return try {
             publisher.start(owner, prepared)
@@ -148,7 +155,7 @@ internal class AutoPracticeService(
         }
     }
 
-    /** 手動と自動の両方が同じ日次予約と owner ロックを使う。 */
+    /** 현재 언어에 맞는 당일 수동 연습을 예약하고 갱신된 화면 상태를 반환한다. 자동 준비와 같은 사용자·일자 잠금을 쓴다. */
     suspend fun prepareManually(owner: Long): AutoPracticeWorkspace {
         val user = settings.userSnapshot(owner).result.settings
         val zone = ZoneId.of(user.timezone)
@@ -159,6 +166,8 @@ internal class AutoPracticeService(
         val now = clock.instant()
         val today = now.atZone(zone).toLocalDate()
         val utcNow = utc(now)
+
+        // 언어와 키워드 요구를 만족한 뒤에만 플랜 및 오늘의 수동 예약 상태를 확인한다.
         if (!user.configured) invalid("기본 학습 설정을 먼저 저장해 주세요.")
         if (!keywordsReady(owner, today)) missingKeywords()
         store.writeOwner(owner, utcNow) {
@@ -184,6 +193,8 @@ internal class AutoPracticeService(
             }
             val offerTomorrow = cutoff != null && now >= cutoff && !changesLanguages(user, tomorrow) &&
                 eligible(owner, plan, tomorrow, first, activated, zone, now)
+
+            // 수동 요청을 먼저 한 건으로 저장한 뒤 다음날 공개 조건에 맞으면 같은 예약을 이월한다.
             reserve(owner, plan, today, utcNow, manual = true, rolloverAt = cutoff?.takeIf { it > now || offerTomorrow }?.let(::utc))
             if (offerTomorrow) settleManual(owner, plan, today, utc(tomorrow.atStartOfDay(zone).toInstant()))
             defer(owner, plan.id, utcNow)
@@ -191,7 +202,7 @@ internal class AutoPracticeService(
         return workspace(owner)
     }
 
-    /** 활성화는 사용자 잠금 안에서 기존 활성 플랜과 교체한다. */
+    /** 현재 언어의 플랜을 생성하거나 수정한다. 일치하는 revision을 요구하고 활성 플랜 교체와 준비 상태는 사용자 잠금에서 다룬다. */
     suspend fun save(owner: Long, id: String?, input: AutoPracticePlanInput): AutoPracticePlan {
         val snapshot = settings.userSnapshot(owner)
         val user = snapshot.result.settings
@@ -209,6 +220,7 @@ internal class AutoPracticeService(
                 invalid("이 환경에서 자동 생성할 수 없는 유형이 포함되어 있습니다.")
             }
 
+            // 수정 ID와 저장된 revision을 확인해 다른 화면에서 갱신된 플랜에 오래된 입력을 덮지 못하게 한다.
             val previous = id?.let { plan(owner, it) ?: invalid("학습 플랜을 찾을 수 없습니다.") }
             if (previous != null && input.revision != previous.plan.revision) {
                 invalid("학습 플랜이 변경되었습니다. 새로고침 후 다시 시도해 주세요.")
@@ -259,7 +271,7 @@ internal class AutoPracticeService(
         return store.write { saveLimits(values); limits() }
     }
 
-    /** 제한된 수의 사용자와 작업만 처리하고 한 소유자의 실패로 다른 사용자 실행을 막지 않는다. */
+    /** due 플랜을 예약하고 대기 작업을 실행한다. 개별 실패는 호출자의 처리기에 알리며 코루틴 취소는 그대로 전달한다. */
     suspend fun tick(
         launchSpeaking: ((Long, suspend () -> Unit) -> Unit)? = null,
         onFailure: (Exception) -> Unit,
@@ -282,6 +294,8 @@ internal class AutoPracticeService(
                 store.write { defer(plan.userId, plan.plan.id, utcNow.plusMinutes(5)) }
             }
         }
+
+        // due 플랜의 예약이 끝난 뒤 대기 목록을 읽어 이번 호출에서 확보된 예약도 작업으로 넘긴다.
         for (job in store.read { pending(utcNow) }) {
             val execute: suspend () -> Unit = {
                 try {
@@ -297,7 +311,7 @@ internal class AutoPracticeService(
         }
     }
 
-    /** 사용자 시각으로 배정일을 판단하고 자정 전에는 아직 오지 않은 답안을 추정하지 않는다. */
+    /** 선택한 플랜과 revision이 현재도 유효하면 사용자 달력 기준으로 자동 회차를 예약한다. 이월·휴식·활동과 다음 확인 시각을 함께 반영한다. */
     private suspend fun schedule(
         selected: AutoPracticeSavedPlan, now: Instant, writingCap: Int, listeningCap: Int, speakingCap: Int,
     ) {
@@ -312,6 +326,7 @@ internal class AutoPracticeService(
             val current = active(owner)?.takeIf {
                 it.plan.id == selected.plan.id && it.plan.revision == selected.plan.revision
             } ?: return@writeOwner
+            // 조회한 예약과 같은 플랜을 확인한 다음 현재 언어를 대조한다. 변경 시 기존 회차를 보존하고 자동 플랜을 정지한다.
             val plan = current.plan
             if (!pair(plan).matches(user.originLanguage, user.learningLanguage)) {
                 keepManualRounds(owner)
@@ -359,6 +374,7 @@ internal class AutoPracticeService(
                     }
             }
 
+            // 이월과 신규 예약을 마친 뒤 공개 창과 자정을 기준으로 다음 확인 시간을 정한다.
             val midnight = today.plusDays(1).atStartOfDay(zone).toInstant()
             val todayWindow = AutoPracticePolicy.preparationStartsOn(today, time, zone)
             val tomorrowWindow = AutoPracticePolicy.preparationStartsOn(today.plusDays(1), time, zone)
@@ -373,7 +389,7 @@ internal class AutoPracticeService(
         }
     }
 
-    /** 작업 예약 뒤 플랜·날짜·관리자 한도를 다시 확인하고, 모델 호출이 있는 영역 작업과 잠금을 분리한다. */
+    /** 대기 작업의 플랜·공개일·관리 한도를 다시 확인해 확보한다. 외부 준비는 잠금 밖에서 실행하며 임대가 일치하는 결과만 저장한다. */
     private suspend fun dispatch(queued: AutoPracticeQueuedJob, writingCap: Int, listeningCap: Int, speakingCap: Int) {
         val owner = queued.userId
         val now = utc(clock.instant())
@@ -402,6 +418,7 @@ internal class AutoPracticeService(
                 waitForKeywords(queued, now)
                 return@writeOwner null
             }
+            // 준비할 작업뿐 아니라 막힌 작업의 최종 상태도 임대 확보 뒤에만 기록한다.
             if (!claim(queued, now, lease)) return@writeOwner null
             if (reason == null) fresh else {
                 finish(queued, lease, "BLOCKED", now, null, reason)
@@ -417,6 +434,8 @@ internal class AutoPracticeService(
                 val owned = store.write { renew(queued, utc(clock.instant()), lease) }
                 check(owned) { "Automatic practice lease expired." }
             }
+
+            // 외부 준비가 끝난 뒤 현재 회차의 이월 조건을 다시 보고 같은 예약의 최종 상태를 확정한다.
             store.writeOwner(owner, utc(clock.instant())) {
                 val readyBeforeCutoff = resource.ready && this.job(owner, job.id)?.rolloverAt
                     ?.let { clock.instant() < Instant.parse(it) } == true

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 
 /** 현재 Python Pydantic 계약을 LL 리소스와 문항별 근거 ID로 구성한다. */
 internal object WritingReviewSchema {
+    /** 후보 식별·해시, 문항의 근거 범위와 유형별 관측을 현재 검증 응답 스키마에 결속한다. 두 복구 해시는 함께 받을 수 없다. */
     fun build(
         draft: WritingDraftEvidence,
         candidateId: String,
@@ -27,6 +28,8 @@ internal object WritingReviewSchema {
         }
         val base = checkNotNull(javaClass.getResourceAsStream(resource))
             .bufferedReader().use { Json.parseToJsonElement(it.readText()) }
+
+        // 평가 노트도 점검에는 쓸 수 있다. 과제 난이도 근거는 실제 본문과 안내 ID로 제한한다.
         val taskIds = draft.orderedSegmentIds.filterNot { it == "N1" }
         var schema = base
         schema = schema.putAt(listOf("properties", "candidateId", "enum"), enum(candidateId))
@@ -148,6 +151,8 @@ internal object WritingReviewSchema {
                 JsonArray(listOf(JsonPrimitive(observation.first)) + schema.jsonObject.getValue("required").jsonArray),
             )
         }
+
+        // 요청 종류의 관측과 근거 정의가 모두 연결된 스키마를 실제 모델 계약으로 사용한다.
         return schema.jsonObject
     }
 

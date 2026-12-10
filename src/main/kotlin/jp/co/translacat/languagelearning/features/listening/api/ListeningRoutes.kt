@@ -21,12 +21,16 @@ import kotlinx.serialization.json.*
 import java.time.LocalDate
 import java.util.*
 
+/** 내부 인증을 통과한 사용자에게 듣기 조회·생성·세션·평가 경로를 등록한다.
+ * 사용자 소유 범위에서 서비스 작업을 수행하고 저장된 조회 응답을 반환한다. 잘못된 입력이나 만료는 기존 오류 계약에 맡긴다.
+ */
 internal fun Route.listeningRoutes(
     context: ListeningContextService, reads: ListeningReadService,
     sessions: ListeningSessionService, generation: ListeningGenerationService,
 ) {
     authenticate(INTERNAL_AUTH) {
         route("/internal/v1/language-learning/listening") {
+            // 요약과 이력은 인증 주체의 범위로 읽는다. 조회가 끝나기 전에는 다른 사용자의 리소스를 응답하지 않는다.
             get("/dashboard") {
                 call.respond(reads.dashboard(call.user(), call.date("from"), call.date("to"), call.queryTask()))
             }
@@ -50,6 +54,8 @@ internal fun Route.listeningRoutes(
                 reads.dismiss(call.user(), call.id("recommendationId"))
                 call.respond(JsonNull)
             }
+
+            // 상태 조회와 세트 생성을 구분한다. 오늘의 세트가 필요한 경로만 생성 또는 기존 세트 재사용을 요청한다.
             get("/today/status") { call.respond(reads.todayStatuses(call.user())) }
             get("/today") {
                 val user = call.user()
@@ -76,6 +82,8 @@ internal fun Route.listeningRoutes(
             }
             get("/items/{itemId}/audio") { call.audio(reads.referenceAudio(call.user(), call.id("itemId"))) }
             get("/policy") { call.respond(reads.policy()) }
+
+            // 고정 세트로 세션을 만든 뒤 저장된 상태를 조회한다. 재개는 만료 여부를 먼저 확인한다.
             post("/sessions") {
                 val body = call.body()
                 val session = sessions.create(
@@ -105,6 +113,8 @@ internal fun Route.listeningRoutes(
                     reads.item(call.user(), call.id("sessionId"), call.id("itemId")),
                 )
             }
+
+            // 시도 ID는 인증 주체의 세션 안에서 먼저 해석한 뒤 답변·도움 기록을 갱신한다.
             post("/attempts/{attemptId}/responses/{taskType}") {
                 val body = call.body()
                 val attempt = call.id("attemptId")
@@ -150,6 +160,8 @@ internal fun Route.listeningRoutes(
                 )
                 call.respond(reads.uploadView(call.user(), attempt))
             }
+
+            // 제출과 재평가는 기존 시도 상태를 먼저 변경하고 그 결과를 읽어 돌려준다.
             post("/attempts/{attemptId}/submit") {
                 val body = call.body()
                 val attempt = call.id("attemptId")
@@ -197,6 +209,8 @@ internal fun Route.listeningRoutes(
                 sessions.skip(call.user(), reads.sessionForAttempt(call.user(), attempt), attempt)
                 call.respond(reads.attempt(call.user(), attempt))
             }
+
+            // 응답 음성과 신고는 저장된 응답 소유 범위를 사용한다. 오디오 보관 동의가 없으면 false를 전달한다.
             get("/responses/{responseId}/audio") { call.audio(reads.responseAudio(call.user(), call.id("responseId"))) }
             post("/responses/{responseId}/reports") {
                 val body = call.body()
@@ -218,6 +232,8 @@ internal fun Route.listeningRoutes(
                 )
                 call.respond(JsonNull)
             }
+
+            // 완료 후 만료된 세션으로 판명되면 결과 조회에 앞서 만료 오류를 응답한다.
             post("/sessions/{sessionId}/complete") {
                 val value = sessions.complete(call.user(), call.id("sessionId"))
                 if (value.status == "ABANDONED") throw LearningBusinessException(

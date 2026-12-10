@@ -14,6 +14,7 @@ internal class WritingGenerationPromptGoldenTest {
         ).readText(),
     ).jsonObject
 
+    /** 선택 정책과 재시도별 기존 생성 프롬프트를 비교하고, 승인된 이전 과제 비교 항목이 들어가는 범위까지 확인한다. */
     @Test
     fun `generation preserves Python baseline with explicit approved retained task comparison additions`() {
         for (case in listOf("baseline", "unconstrainedWindow", "keywordFocused", "translation", "secondAttempt")) {

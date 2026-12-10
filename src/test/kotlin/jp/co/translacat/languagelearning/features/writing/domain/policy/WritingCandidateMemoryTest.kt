@@ -15,6 +15,7 @@ class WritingCandidateMemoryTest {
         ).readText(),
     ).jsonObject
 
+    /** 후보에 확정 문항 품질 오류를 기록한 뒤 설명 문구만 바꿔 다시 검사해도 같은 거절을 반환하는지 확인한다. */
     @Test
     fun `확정 거부 문항은 노트만 바꾸어도 다시 검증하지 않는다`() {
         // 준비: 같은 학습 문항에 서로 다른 노트와 분류를 부여한다.
@@ -32,6 +33,7 @@ class WritingCandidateMemoryTest {
         assertEquals("REPEATED_REJECTED_TASK", result)
     }
 
+    /** 설명에만 문제가 있으면 수정된 설명과 새로운 원문 복구 근거를 받아들이되, 같은 후보를 그대로 검증하는 재시도는 막는지 확인한다. */
     @Test
     fun `노트 거부는 확정 거부가 아니며 원문 복구 증거는 별도 후보를 구별한다`() {
         // 준비: 동일 후보의 노트 수정과 서로 다른 원문 복구 결합을 만든다.

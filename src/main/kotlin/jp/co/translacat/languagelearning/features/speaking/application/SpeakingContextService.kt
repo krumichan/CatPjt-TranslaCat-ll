@@ -31,13 +31,17 @@ internal class SpeakingContextService(
         return createSession(userId, request)
     }
 
-    /** 녹음이나 진행 중 세션을 만들지 않고 예약에 필요한 첫 문제를 준비 대상으로 고정한다. */
+    /** 예약의 말하기 유형과 일련번호로 준비 세션을 저장하거나 재사용한다.
+     * 지원하지 않는 학습 유형은 거절한다. 실제 녹음과 일일 학습 시작 기록은 사용자 시작 단계에서 만든다.
+     */
     suspend fun createPrepared(userId: Long, job: AutoPracticeJob, ordinal: Int, difficulty: String): SpeakingSessionRecord {
         val mode = when (job.area) {
             AutoPracticeArea.SPEAKING_READ_ALOUD -> SpeakingPracticeMode.READ_ALOUD
             AutoPracticeArea.SPEAKING_GUIDED -> SpeakingPracticeMode.GUIDED
             else -> throw SpeakingFailure("LANGUAGE_LEARNING_SETTING_INVALID")
         }
+
+        // 예약의 유형을 먼저 확인한 뒤 계정과 관리자 정책에 맞는 길이로 준비 입력을 만든다.
         val user = settings.userSnapshot(userId).result.settings
         val admin = settings.adminPolicy()
         val request = SpeakingCreateRequest(
@@ -51,7 +55,9 @@ internal class SpeakingContextService(
         return createSession(userId, request, job, difficulty)
     }
 
-    /** 사용자가 공개된 회차를 시작하는 시점에만 활성 세션과 학습 기록을 확정한다. */
+    /** 현재 사용자가 시작할 수 있는 예약 말하기 세션을 활성화하고 그날의 키워드 이력을 기록한다.
+     * 언어가 바뀌거나 다른 세션과 충돌하거나 시작할 문항이 없으면 오류를 전달한다.
+     */
     suspend fun startPrepared(userId: Long, job: AutoPracticeJob): SpeakingSessionRecord {
         val current = settings.userSnapshot(userId)
         val user = current.result.settings
@@ -59,6 +65,8 @@ internal class SpeakingContextService(
         if (!admin.speakingEnabled) throw SpeakingFailure("SPEAKING_DISABLED")
         val pair = ConfiguredLanguagePair(job.originLanguage, job.learningLanguage)
         if (!pair.matches(user.originLanguage, user.learningLanguage)) throw SpeakingFailure("SPEAKING_LANGUAGE_CHANGED", 409)
+
+        // 현재 언어와 권한이 맞는 경우에만 사용자 잠금 안에서 기존 활성 세션을 조회한다.
         val key = automaticSpeakingKey(job.id)
         val date = current.learningDate
         return work.write(userId) {
@@ -68,11 +76,15 @@ internal class SpeakingContextService(
                 if (active.active && active.createIdempotencyKey.startsWith(key)) return@write active
                 if (active.active || active.openingLeaseAlive(nowUtc)) throw SpeakingFailure("SESSION_NOT_ACTIVE")
             }
+
+            // 활성 세션 재사용 여부를 먼저 결정한 다음 일일 한도와 실제 준비된 문항을 확인한다.
             SpeakingSessionPolicy.requireRemainingLimit(records.sessions(userId, date, date).map { it.totalDurationSeconds }, admin)
             val selected = records.plannedSessions(userId, key).firstOrNull {
                 it.status == SpeakingSessionStatus.PREPARED && it.openingReady &&
                     pair.matches(it.snapshot.originLanguage, it.snapshot.learningLanguage)
             } ?: throw SpeakingFailure("SESSION_NOT_FOUND", 404)
+
+            // 선택된 문항의 진행 상태와 학습 기준일을 키워드 선택 이력과 함께 확정한다.
             val keywords = selected.snapshot.selectedKeywords.map { it.getValue("canonicalKey").jsonPrimitive.content }
             if (keywords.isNotEmpty()) {
                 GrowthProjector(growth.scoped(pair.originLanguage, pair.learningLanguage))
@@ -206,6 +218,7 @@ internal class SpeakingContextService(
         }
     }
 
+    /** 해당 언어 쌍의 저장 프로필과 연습 목표를 모델용 요약으로 만든다. 프로필이 없으면 null이다. */
     private fun profileSummary(sourceGrowth: GrowthRepository, userId: Long, speakingFocus: List<String>): JsonObject? {
         val profile = sourceGrowth.profile(userId) ?: return null
         fun keys(type: String) = sourceGrowth.signals(userId, type, 10).map { it.key }
@@ -215,6 +228,8 @@ internal class SpeakingContextService(
             profile.meaningScore, profile.grammarScore, profile.vocabularyScore, profile.naturalnessScore,
             profile.expressionScore,
         )
+
+        // 읽어온 실력값을 고정한 뒤 강점·약점·최근 숙달 근거를 같은 프로필에 묶는다.
         return buildJsonObject {
             put("profileVersion", profile.profileVersion)
             put("baseLevelScore", number(profile.baseLevelScore))

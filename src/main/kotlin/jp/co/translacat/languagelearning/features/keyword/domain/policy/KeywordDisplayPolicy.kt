@@ -16,9 +16,15 @@ internal object KeywordDisplayPolicy {
             .mapValues { it.value.jsonPrimitive.content }
     }
 
+    /**
+     * 지역화 행과 선택적 카탈로그로 키워드 ID별 이름을 만든다. learning 모드에서는 학습·원문 언어 순서로 찾는다.
+     * 대체 후보도 없는 ID는 반환값에 포함하지 않는다.
+     */
     fun resolve(
-        rows: List<SystemKeywordLocale>, uiLocale: String?,
-        originLanguage: String? = null, learningLanguage: String? = null,
+        rows: List<SystemKeywordLocale>,
+        uiLocale: String?,
+        originLanguage: String? = null,
+        learningLanguage: String? = null,
         catalog: List<SystemKeyword> = emptyList(),
     ): Map<Long, KeywordDisplayName> {
         // 설정 전 호출의 기존 한일 표시를 보존하며 영어 학습에서는 영어 표시명을 우선한다.
@@ -32,6 +38,8 @@ internal object KeywordDisplayPolicy {
             englishLabels[keyword.canonicalKey?.uppercase(Locale.ROOT)]?.let { keyword.id to it }
         }.toMap()
         val grouped = rows.groupBy { it.systemKeywordId }
+
+        // 저장된 영어 이름이 우선이다. 기본 이름이 없을 때만 대체 후보를 올려 중복 표시를 피한다.
         return (grouped.keys + english.keys).mapNotNull { id ->
             val names = grouped[id].orEmpty().associate { it.locale to it.displayName }.toMutableMap()
             english[id]?.let { names.putIfAbsent("en-US", it) }

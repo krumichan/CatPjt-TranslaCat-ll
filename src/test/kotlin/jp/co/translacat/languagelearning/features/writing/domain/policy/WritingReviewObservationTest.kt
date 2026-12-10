@@ -15,6 +15,7 @@ class WritingReviewObservationTest {
     private val repair = resource("writing-repair-python-golden.json")
     private val evidence = WritingDraftEvidence("Choose a plan", listOf("A fact"), listOf("An intent"), emptyList(), "Note")
 
+    /** FREE·GUIDED 관측 필드만 제거하면 일반·보정·복구 스키마가 각각 같은 TRANSLATION 기준으로 돌아오는지 검증한다. */
     @Test
     fun `유형별 관측만 추가하고 일반 보정 복구의 기존 Schema를 보존한다`() {
         // 준비: 기존 TRANSLATION Schema를 각 검증 종류의 기준으로 둔다.
@@ -47,6 +48,7 @@ class WritingReviewObservationTest {
         }
     }
 
+    /** 내용을 선택하는 FREE 과제와 표현만 허용하거나 선택이 불명확한 사례를 기존 승인·거부·재판정 결과에 연결하는지 검증한다. */
     @Test
     fun `FREE 내용 선택은 기존 PASS 및 TASK_TYPE 거부와 명시적 불확실성으로 판정한다`() {
         // 준비: 합성 원문에서 선택할 내용이 있는 경우와 고정된 메시지인 경우를 구분한다.
@@ -65,6 +67,7 @@ class WritingReviewObservationTest {
         assertEquals(WritingAcceptance("ADJUDICATE", "EXPLICIT_UNCERTAINTY"), decision(uncertain))
     }
 
+    /** 실제 선택이 없거나 불명확한 관측을 과제 유효성에서 PASS 또는 무관한 실패라고 표시하면 프로토콜 오류를 반환하는지 검증한다. */
     @Test
     fun `FREE 관측 상태와 TASK_VALIDITY가 모순되면 성공으로 바꾸지 않는다`() {
         // 준비: 실제 내용 선택이 없거나 불명인데 TASK_VALIDITY PASS를 주장한 응답이다.
@@ -84,6 +87,7 @@ class WritingReviewObservationTest {
         }.code)
     }
 
+    /** 현재 GUIDED 과제의 ID와 해시에 최소 의미·필요 관계를 결합하면서 기존 난이도와 승인 판정을 유지하는지 검증한다. */
     @Test
     fun `GUIDED 의미 설명은 band를 자동 변경하지 않고 현재 과제 ID에만 결합한다`() {
         // 준비: 내용 관측의 문구로 난이도를 산출하지 않는 계약이다.
@@ -100,6 +104,7 @@ class WritingReviewObservationTest {
         assertEquals("ACCEPT", WritingReviewAcceptance.decide(parsed, 5, WritingType.GUIDED).action)
     }
 
+    /** FREE와 GUIDED의 필수 관측에서 누락·공백·추가 필드·빈 근거를 각각 거부하고, 유형 인자 없이 같은 응답을 받지 않는지 검증한다. */
     @Test
     fun `관측 누락 빈 설명 추가 필드 잘못된 타입은 닫힌 계약을 통과하지 못한다`() {
         // 준비: FREE와 GUIDED에 요구된 관측의 경계를 각각 손상시킨다.
@@ -123,6 +128,7 @@ class WritingReviewObservationTest {
         }
     }
 
+    /** 숨겨진 원문·이전 이력·노트·없는 식별자는 현재 과제 결합에서, 중복 ID는 파싱에서 각각 거절하는지 검증한다. */
     @Test
     fun `관측의 note 이력 숨겨진 원문 없는 ID와 중복 ID를 거부한다`() {
         // 준비: 현재 task에는 O1 F1 I1만 있고 N1은 note다.
@@ -139,6 +145,8 @@ class WritingReviewObservationTest {
                     parsed, evidence, "synthetic-candidate", "a".repeat(64),
                 ))
             }
+
+            // 문서에 존재하는 ID를 반복해 존재 여부와 별개로 파서의 중복 검사를 확인한다.
             val duplicate = JsonObject(raw + (key to JsonObject(observed + ("evidenceSegmentIds" to strings(listOf("O1", "O1"))))))
             assertEquals("EVIDENCE_DUPLICATE", assertFailsWith<WritingReviewProtocolException> {
                 WritingReviewParser.parse(duplicate, writingType = type)
@@ -146,6 +154,7 @@ class WritingReviewObservationTest {
         }
     }
 
+    /** 일반·보정·복구·재판정에 공통으로 유형별 엄격 스키마를 전달하고, 한 번의 응답에서 해당 관측을 돌려주는지 검증한다. */
     @Test
     fun `실행기는 일반 보정 복구와 재판정 모두 요청 유형의 strict 관측을 요구한다`() = runBlocking {
         // 준비: 제품 실행 경로를 호출하되 모델은 명시적인 합성 계약 응답만 반환한다.
@@ -160,6 +169,8 @@ class WritingReviewObservationTest {
                     listOf(WritingRepairObservation("SCOPE_TOO_ROUTINE", listOf("O1"))),
                 ) else null
                 val source = if (variant == "recovered") WritingSourceRecovery.Evidence(original.originText, "d".repeat(64)) else null
+
+                // 요청한 유형의 필드를 먼저 검사한 뒤 현재 스키마가 요구한 결합값으로 합성 응답을 만든다.
                 var calls = 0
                 val execution = WritingReviewExecution(ModelExecutionPort { command ->
                     calls++
@@ -193,6 +204,7 @@ class WritingReviewObservationTest {
         }
     }
 
+    /** 필수 관측이 계속 누락되면 일반 요청은 두 번, 재판정은 한 번만 시도한 뒤 같은 프로토콜 오류를 돌려주는지 검증한다. */
     @Test
     fun `누락 관측은 실행기의 기존 재시도 한도 뒤 실패한다`() = runBlocking {
         // 준비: 이전 FREE 출력처럼 관측 필드만 없는 합성 응답이다.
@@ -217,6 +229,7 @@ class WritingReviewObservationTest {
         cases.first { it.jsonObject.getValue("name").jsonPrimitive.content == name })
         .jsonObject.getValue("review").jsonObject
 
+    /** 판정 본문을 유지한 채 유형별 관측과 유형 식별자만 합성해 반환한다. */
     private fun withObservation(raw: JsonObject, type: WritingType, status: String = "SUBSTANTIVE_CHOICE"): JsonObject {
         val observation = buildJsonObject {
             if (type == WritingType.FREE) {
@@ -232,6 +245,8 @@ class WritingReviewObservationTest {
             }
             put("evidenceSegmentIds", strings(listOf("O1")))
         }
+
+        // 유형에 해당하는 필드와 표시를 함께 덧붙여 호출자가 파서의 유형 결합을 확인하게 한다.
         return JsonObject(raw + mapOf("observedWritingType" to JsonPrimitive(type.name), observationKey(type) to observation))
     }
 

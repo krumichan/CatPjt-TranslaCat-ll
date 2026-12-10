@@ -30,9 +30,12 @@ internal data class CustomKeyword(
     val desiredParentSystemKeywordId: Long?
         get() = if (pendingParentChanged) pendingParentSystemKeywordId else parentSystemKeywordId
 
+    /** 적용일이 된 예약을 활성값에 복사한다. 최초 학습 전 등 호출자가 즉시 적용을 지정하면 날짜 검사를 건너뛴다. */
     fun promote(date: LocalDate, immediately: Boolean = false): CustomKeyword {
         val effective = pendingEffectiveDate ?: return this
         if (!immediately && effective.isAfter(date)) return this
+
+        // 부모 연결을 명시적으로 지운 예약까지 반영한 뒤 예약 플래그를 비워 다음 조회에서 재적용되지 않게 한다.
         return copy(
             text = desiredText,
             normalizedText = desiredNormalizedText,

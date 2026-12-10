@@ -17,6 +17,9 @@ internal class ListeningExplanationWorker(
     private val model: ModelExecutionPort, private val clock: Clock = Clock.systemUTC(),
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(clock),
 ) {
+    /** 선점한 작업에서 이미 확정된 추천의 설명과 CTA를 채운다.
+     * 비활성 추천이나 만료된 임대에는 쓰지 않으며 기술 실패와 취소는 작업 상태 정책에 따라 처리한다.
+     */
     suspend fun process(pending: ListeningJob) {
         require(pending.type == "EXPLANATION")
         val claim = work.write(pending.userId) {
@@ -25,6 +28,7 @@ internal class ListeningExplanationWorker(
         val policy = settings.listeningPolicy()
         val lease = ListeningLease.start(work, claim)
         try {
+            // 작업의 언어와 추천 ID로 대상을 찾고, 모델에는 설명에 필요한 요약 근거만 보낸다.
             val language = claim.payload.getValue("learningLanguage").jsonPrimitive.content
             val target = work.read { recommendations(claim.userId, language).single { it.id == claim.aggregateId } }
             val originLanguage = settings.userSnapshot(claim.userId).result.settings.originLanguage

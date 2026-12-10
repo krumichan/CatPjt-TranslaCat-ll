@@ -1,11 +1,12 @@
 package jp.co.translacat.languagelearning.features.accountdeletion.infrastructure
 
-/** learner 잠금을 소유한 삭제 트랜잭션 안에서만 호출한다. 테이블/열은 소스에 고정하고 user는 bind한다. */
+/** 학습자 잠금을 소유한 삭제 트랜잭션에서 개인 레코드를 정리하고 공용 감사 기록의 사용자 참조를 익명화한다. SQL이 실패하면 호출자의 트랜잭션에서 함께 롤백한다. */
 internal fun purgeAccountLearningData(user: Long) {
     val sql = AccountDeletionSql
 
     // 개인 생성 catalog는 자식 FK가 다른 사용자에게도 연결될 수 있다. 타인의 고정 문항 본문은 보존한다.
     val generated = sql.query("SELECT catalog_id FROM language_learning_curated_writing_generation WHERE user_id=?", user) { it.getString(1) }
+    // 자식 참조가 남을 수 있으므로 삭제보다 먼저 개인 생성 내용과 승인 정보를 비운다.
     for (catalog in generated) {
         if (!catalog.startsWith("gen-")) error("ACCOUNT_DELETION_CATALOG_INVALID")
         sql.update("UPDATE language_learning_curated_writing_catalog SET review_status='RETIRED',content_json='{}',content_hash=SHA2('{}',256)," +
@@ -53,6 +54,8 @@ internal fun purgeAccountLearningData(user: Long) {
         "language_learning_auto_practice_job", "language_learning_auto_practice_plan",
     )
     owned.forEach { table -> sql.update("DELETE FROM $table WHERE user_id=?", user) }
+
+    // 개인 문항을 참조하던 소유 행을 정리한 뒤 남아 있는 참조가 없는 생성 항목만 제거한다.
     for (catalog in generated) {
         sql.update("DELETE FROM language_learning_curated_writing_catalog WHERE id=? AND NOT EXISTS " +
             "(SELECT 1 FROM language_learning_curated_writing_item WHERE catalog_id=?)", catalog, catalog)

@@ -37,6 +37,7 @@ class GrowthRoutesTest {
             .withExpiresAt(Date.from(now.plusSeconds(60))).sign(Algorithm.HMAC256(key))
     }
 
+    /** 실제 Ktor 인증과 조회 라우트에서 익명·구 서비스 토큰을 거절하고 과거 쓰기 API가 연결되지 않는지 확인한다. */
     @Test
     fun `현재 사용자 인증만 허용하고 옛 수신 endpoint를 등록하지 않는다`() = testApplication {
         // 준비
@@ -57,6 +58,8 @@ class GrowthRoutesTest {
                 }.status,
             )
         }
+
+        // 읽기 토큰을 거절하는 것과 별도로 과거 수신 URL 자체가 등록되지 않았는지 확인한다.
         for (path in listOf(
             "/internal/v1/service/language-learning/growth/commands", "/internal/v1/service/language-learning/results",
         )) {
@@ -65,6 +68,7 @@ class GrowthRoutesTest {
         assertTrue(db.state.profiles.isEmpty())
     }
 
+    /** 사용자별 커밋된 숙련도만 반환하고 자료가 없는 다른 사용자에 대해 프로필이나 행을 새로 만들지 않는지 확인한다. */
     @Test
     fun `현재 조회는 사용자별 커밋 자료만 반환하며 빈 계정을 생성하지 않는다`() = testApplication {
         // 준비
@@ -76,6 +80,8 @@ class GrowthRoutesTest {
             configureSerialization(); configureStatusPages(); configureInternalAuthentication(settings)
             routing { growthRoutes(db) }
         }
+
+        // 같은 본문에 사용자 토큰만 바꿔 결과가 인증별로 나뉘는지 검사한다.
         suspend fun readFor(user: Long) = client.post(read) {
             bearerAuth(token(user)); contentType(ContentType.Application.Json); setBody("{\"masteryKeys\":null}")
         }
@@ -94,6 +100,7 @@ class GrowthRoutesTest {
         assertTrue(db.state.profiles.isEmpty())
     }
 
+    /** 손상 JSON·폐기 필드·잘못된 항목과 바이트 초과를 각각 입력 오류로 처리하고 비활성 계정은 403인지 확인한다. */
     @Test
     fun `수신 필드 잘못된 JSON 비활성 계정 및 크기 초과를 안전하게 거부한다`() = testApplication {
         // 준비
@@ -115,11 +122,14 @@ class GrowthRoutesTest {
             assertEquals(HttpStatusCode.BadRequest, send(body).status)
         }
         assertEquals(HttpStatusCode.PayloadTooLarge, send(" ".repeat(GROWTH_MAX_BODY_BYTES + 1)).status)
+
+        // 형식·용량 오류를 확인한 뒤 정상 JSON에 비활성 인증 주체를 사용해 권한 오류를 독립 검증한다.
         db.state.inactive.add(123)
         assertEquals(HttpStatusCode.Forbidden, send("{}").status)
         assertTrue(db.state.masteries.isEmpty())
     }
 
+    /** 현재 활동 응답 키와 날짜 범위·출처·커서 조건을 확인하고 과거 옵션과 부정값을 거절하는지 검증한다. */
     @Test
     fun `활동 조회는 현재 cursor 계약만 받으며 날짜와 소스를 검증한다`() = testApplication {
         // 준비
@@ -138,6 +148,8 @@ class GrowthRoutesTest {
             setOf("userId", "activities", "nextAfterId", "projectionRevision"),
             Json.parseToJsonElement(response.bodyAsText()).jsonObject.keys,
         )
+
+        // 정상 응답으로 기본 페이지 형태를 고정한 다음 지원하지 않는 쿼리를 하나씩 추가한다.
         for (extra in listOf("&minimumSequence=1", "&sourceInstanceId=old", "&afterId=-1", "&source=INVALID")) {
             assertEquals(HttpStatusCode.BadRequest, client.get(path + extra) { bearerAuth(token()) }.status)
         }

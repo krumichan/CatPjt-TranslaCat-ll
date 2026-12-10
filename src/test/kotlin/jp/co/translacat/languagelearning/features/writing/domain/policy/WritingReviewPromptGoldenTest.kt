@@ -13,6 +13,7 @@ class WritingReviewPromptGoldenTest {
         ).readText(),
     ).jsonArray
 
+    /** Python 기준의 일반·재판정 지침과 입력을 대조하고, 승인된 비교 항목과 보정 안내만 프롬프트에 추가됐는지 검증한다. */
     @Test
     fun `ordinary reviewer preserves baseline with approved semantic comparison and calibration additions`() {
         for (entry in cases) {
@@ -20,6 +21,8 @@ class WritingReviewPromptGoldenTest {
             val request = row.getValue("request").jsonObject
             val draft = WritingCandidatePolicy.parse(row.getValue("draft").jsonObject)
             val name = row.getValue("name").jsonPrimitive.content
+
+            // 같은 후보에서 변경을 비교할 수 있도록 프롬프트 생성 전 입력 해시를 먼저 확인한다.
             val expectedHash = row.getValue("contentHash").jsonPrimitive.content
             assertEquals(expectedHash, WritingCandidatePolicy.contentHash(request, draft), name)
             assertEquals(WritingDiversityPromptContract.calibratedInstructions(
@@ -45,6 +48,8 @@ class WritingReviewPromptGoldenTest {
             val expectedFrame = if (retained.isEmpty()) frame(expected) else frame(expected).replace(
                 "<writing-review-data>", WritingDiversityPromptContract.review + "\n<writing-review-data>",
             )
+
+            // JSON 본문과 나머지 안내 문구를 분리해 형식의 차이와 업무 계약의 차이를 가려낸다.
             assertEquals(expectedPayload, payload(actual), name)
             assertEquals(expectedFrame, frame(actual), name)
         }

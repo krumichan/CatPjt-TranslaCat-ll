@@ -10,12 +10,15 @@ internal object LevelSelfSelectionPolicy {
 
     /** B1~B3만 허용하며 정수 구간의 중앙값을 HALF_UP으로 반올림한다. */
     fun selection(value: String?): Selection {
+        // 허용된 문자열을 구간 번호로 확정한다. 잘못된 입력으로 점수 계산을 진행하지 않는다.
         val band = when (value) {
             "B1" -> 1
             "B2" -> 2
             "B3" -> 3
             else -> throw LevelTestException("INVALID_REQUEST", 400, "직접 선택은 B1, B2, B3 중에서만 가능합니다.")
         }
+
+        // 구간별 정수 경계에서 최초 점수를 구해 자동 평가 점수와 같은 범위를 사용한다.
         val range = when (band) {
             1 -> 0..39
             2 -> 40..54

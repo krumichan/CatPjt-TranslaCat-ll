@@ -2,7 +2,7 @@ package jp.co.translacat.languagelearning.features.writing.api
 
 import jp.co.translacat.languagelearning.shared.http.InternalApiError
 
-/** 기존 BE BusinessException의 외부 코드와 안내를 유지한다. */
+/** 알려진 쓰기 상태 오류를 BE와 호환되는 공개 코드·안내로 변환한다. 매핑할 계약이 없으면 null이다. */
 internal fun writingStateError(code: String): InternalApiError? {
     val contract = when (code) {
         "WRITING_ITEM_NOT_FOUND" -> "DAILY_ITEM_NOT_FOUND" to "Daily Item을 찾을 수 없습니다."
@@ -21,5 +21,7 @@ internal fun writingStateError(code: String): InternalApiError? {
         "WRITING_REVIEW_EXPIRED" -> "REVIEW_EXPIRED" to "재학습 가능 기간이 지났습니다."
         else -> return null
     }
+
+    // 매핑에 성공했을 때만 외부 오류 접두어를 붙여 내부 예외 전체가 응답에 섞이지 않게 한다.
     return InternalApiError("LANGUAGE_LEARNING_${contract.first}", contract.second)
 }

@@ -20,14 +20,20 @@ internal class ListeningEvaluationWorker(
     private val repeat: ListeningRepeatExecution,
     private val clock: Clock = Clock.systemUTC(),
 ) {
+    /** 평가 작업의 임대를 얻어 과제에 결과나 실패를 기록한다.
+     * 다른 작업자가 선점했거나 답변이 바뀌면 결과를 쓰지 않는다. 취소는 호출자에게 전파한다.
+     */
     suspend fun process(pending: ListeningJob) {
         require(pending.type == "EVALUATE")
         val claim = work.write(pending.userId) {
             claim(pending.userId, pending.id, UUID.randomUUID().toString(), nowUtc.plusMinutes(5))
         } ?: return
+
+        // 선점에 성공한 작업에만 임대 갱신을 붙이고, 해당 작업의 재시도 정책을 읽는다.
         val policy = settings.listeningPolicy()
         val lease = ListeningLease.start(work, claim)
         try {
+            // 모델 실행 전에 작업이 가리키는 답변과 음성을 함께 읽어 평가 기준을 고정한다.
             val snapshot = work.read {
                 val session = checkNotNull(session(claim.userId, claim.aggregateId))
                 val attempt = session.attempts.single { it.id == claim.payload.number("attemptId") }
@@ -46,13 +52,17 @@ internal class ListeningEvaluationWorker(
 
             // 외부 실행은 잠금 밖에서 수행하며 source/답변 revision을 함께 고정한다.
             val result = evaluate(claim, snapshot, policy, clock.instant().plusSeconds(300))
+
+            // 잠금을 다시 얻은 뒤 임대와 답변을 재검증해야 늦은 결과가 변경된 시도를 덮어쓰지 않는다.
             work.write(claim.userId) {
                 if (!finish(claim)) return@write
                 val session = checkNotNull(session(claim.userId, claim.aggregateId))
                 val attempt = session.attempts.single { it.id == snapshot.attempt.id }
                 val response = attempt.tasks.single { it.id == snapshot.response.id }
-                if (response.status != "EVALUATING" || response.revision != snapshot.response.revision ||
-                    response.manualRetries != snapshot.response.manualRetries || response.answerText != snapshot.response.answerText ||
+                if (response.status != "EVALUATING" ||
+                    response.revision != snapshot.response.revision ||
+                    response.manualRetries != snapshot.response.manualRetries ||
+                    response.answerText != snapshot.response.answerText ||
                     response.audioId != snapshot.response.audioId
                 ) return@write
                 val changed = response.copy(
@@ -86,6 +96,7 @@ internal class ListeningEvaluationWorker(
         }
     }
 
+    /** 저장 시점의 과제·답변으로 평가기를 선택한다. 외부 모델을 쓰는 과제에는 같은 절대 마감 시간을 전달한다. */
     private suspend fun evaluate(
         claim: ListeningJob, snapshot: Snapshot, policy: ListeningPolicy, deadline: Instant,
     ): ListeningTaskResult {
@@ -121,6 +132,7 @@ internal class ListeningEvaluationWorker(
                 deadline, context,
             )
 
+            // 외부 평가 요청에는 고정된 답변과 재시도 번호를 함께 보내 같은 제출을 추적한다.
             ListeningTaskType.INTERPRETATION, ListeningTaskType.SUMMARY -> {
                 val request = buildJsonObject {
                     put("requestId", "ll-listening-evaluation-${claim.id}")
@@ -158,12 +170,15 @@ internal class ListeningEvaluationWorker(
         }
     }
 
+    /** 살아 있는 작업에만 실패 기록을 반영한다. 재시도 여유가 사라진 시도는 같은 트랜잭션에서 확정한다. */
     private suspend fun failure(
         claim: ListeningJob, policy: ListeningPolicy, code: String, retryable: Boolean, retryAfter: Duration,
     ) {
         work.write(claim.userId) {
             val decision = fail(claim, code, retryable, policy.automaticRetryLimit, retryAfter)
             if (decision == ListeningJobFailure.STALE) return@write
+
+            // 과제는 실패한 작업의 응답 리비전과 아직 일치할 때만 실패 코드나 상태를 바꾼다.
             val session = checkNotNull(session(claim.userId, claim.aggregateId))
             val attemptId = claim.payload.number("attemptId")
             val responseId = claim.payload.number("responseId")

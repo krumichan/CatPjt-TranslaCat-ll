@@ -13,6 +13,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class WritingGuidedLanguageContractTest {
+    /** 공급자 요청을 기록해 쓰기 안내·제공 사실·요구 의도와 학습자가 답할 언어가 세 언어 쌍에서 올바르게 구분되는지 확인한다. */
     @Test
     fun `Guided 생성 경계는 모든 안내 배열의 원어와 학습자 답변 언어를 구분한다`() = runBlocking {
         // 준비: 실제 Provider 대신 실행 경계에서 요청을 포착한다.

@@ -64,8 +64,10 @@ class SettingsRoutesTest {
         assertTrue(ops.calls.isEmpty())
     }
 
+    /** 내부 JWT의 서명이 유효해도 필수 클레임이 없거나 허용 형식에 맞지 않으면 업무 호출 전에 거절하는지 확인한다. */
     @Test
     fun `iat exp sub 역할은 필수이며 타입도 검증한다`() = app { ops ->
+        // 다른 조건을 고정한 토큰에서 iat·exp·주체·역할 중 하나씩 바꾸면 실패 원인을 격리할 수 있다.
         for (t in listOf(
             token(includeIssued = false),
             token(includeExpires = false),
@@ -76,6 +78,8 @@ class SettingsRoutesTest {
         )) {
             assertEquals(HttpStatusCode.Unauthorized, client.get(userPath) { bearerAuth(t) }.status)
         }
+
+        // 인증 오류가 컨트롤러보다 먼저 발생해 업무 포트에는 아무 호출도 남기지 않아야 한다.
         assertTrue(ops.calls.isEmpty())
     }
 
@@ -89,12 +93,13 @@ class SettingsRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status); assertEquals(listOf("get:123"), ops.calls)
     }
 
+    /** 미설정 사용자의 조회 응답이 두 설명 언어 필드와 명시적 null을 포함한 기존 HTTP 계약을 유지하는지 확인한다. */
     @Test
     fun `조회 body는 기존 23개 필드와 설명 언어 두 필드 및 null을 유지한다`() = app { _ ->
-        // 실행
+        // 실제 Ktor JSON 직렬화를 거쳐 nullable 기본 필드가 전송되는지 본다.
         val response = client.get(userPath) { bearerAuth(token()) }
 
-        // 검증
+        // 성공 응답을 확인한 뒤 필드 수와 null을 읽고 사용자 식별자·외부 래퍼의 누출도 검사한다.
         assertEquals(HttpStatusCode.OK, response.status)
         val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
         assertEquals(25, body.size); assertEquals(JsonNull, body["pendingEffectiveDate"])
@@ -129,8 +134,10 @@ class SettingsRoutesTest {
         assertEquals(HttpStatusCode.OK, response.status); assertEquals(UserSettingsChange(), ops.lastChange)
     }
 
+    /** 정상 인증 아래에서도 역직렬화 불가 요청이 HTTP 400으로 끝나고 서비스에 전달되지 않는지 검사한다. */
     @Test
     fun `알 수 없는 필드와 잘못된 숫자 또는 JSON은 400이다`() = app { ops ->
+        // 사용자가 직접 보낸 ID, 숫자 범위·타입, 깨진 JSON과 배열 루트를 각각 시험한다.
         for (body in listOf(
             """{"userId":999}""",
             """{"dailySentenceCount":"bad"}""",
@@ -138,36 +145,52 @@ class SettingsRoutesTest {
             "{",
             "[]",
         )) {
-            val response =
-                client.patch(userPath) { bearerAuth(token()); contentType(ContentType.Application.Json); setBody(body) }
+            val response = client.patch(userPath) {
+                bearerAuth(token());
+                contentType(ContentType.Application.Json);
+                setBody(body)
+            }
             assertEquals(HttpStatusCode.BadRequest, response.status, body)
         }
         assertTrue(ops.calls.isEmpty())
     }
 
+    /** 요청 계층이 지원하지 않는 과제를 거부하고 null은 정책 유효성 검증에 넘기는지 비교한다. */
     @Test
     fun `Task null 원소는 정책으로 전달하고 알 수 없는 enum은 400이다`() = app { ops ->
+        // 알 수 없는 과제 이름은 업무 포트가 호출되기 전에 거부되어야 한다.
         val bad =
             client.patch(userPath) {
-                bearerAuth(token()); contentType(ContentType.Application.Json); setBody(
-                """{"defaultListeningTaskTypes":["UNKNOWN"]}""",
-            )
+                bearerAuth(token());
+                contentType(ContentType.Application.Json);
+                setBody(
+                    """{"defaultListeningTaskTypes":["UNKNOWN"]}""",
+                )
             }
         assertEquals(HttpStatusCode.BadRequest, bad.status); assertTrue(ops.calls.isEmpty())
+
+        // null은 호출자가 제공한 목록 항목으로 보존하고 다음 계층이 해석할 수 있게 한다.
         val input =
             client.patch(userPath) {
-                bearerAuth(token()); contentType(ContentType.Application.Json); setBody(
-                """{"defaultListeningTaskTypes":[null]}""",
-            )
+                bearerAuth(token());
+                contentType(ContentType.Application.Json);
+                setBody(
+                    """{"defaultListeningTaskTypes":[null]}""",
+                )
             }
-        assertEquals(HttpStatusCode.OK, input.status); assertEquals(
-        listOf(null), ops.lastChange?.defaultListeningTaskTypes,
-    )
+        assertEquals(HttpStatusCode.OK, input.status);
+        assertEquals(
+            listOf(null),
+            ops.lastChange?.defaultListeningTaskTypes,
+        )
     }
 
+    /** 관리자 설정 조회와 수정이 일반 사용자에게 403을 반환하고 서비스에 도달하지 않는지 확인한다. */
     @Test
     fun `일반 사용자에게 관리자 API를 노출하지 않는다`() = app { ops ->
         assertEquals(HttpStatusCode.Forbidden, client.get(adminPath) { bearerAuth(token()) }.status)
+
+        // 일부러 잘못된 본문을 보내 권한 검사가 역직렬화 오류보다 먼저 발생하는지도 확인한다.
         assertEquals(
             HttpStatusCode.Forbidden,
             client.patch(adminPath) {
@@ -231,6 +254,7 @@ class SettingsRoutesTest {
         assertEquals(HttpStatusCode.NotFound, client.get(userPath) { bearerAuth(token()) }.status)
     }
 
+    /** 테스트별로 클레임·유효기간·서명을 변경한 JWT를 만든다. 시간 오프셋과 ttl은 초 단위다. */
     private fun token(
         subject: String = "123",
         roles: List<String> = listOf("USER"),
@@ -252,21 +276,29 @@ class SettingsRoutesTest {
             .withArrayClaim("roles", roles.toTypedArray())
             .withClaim("service", service)
             .withClaim("tokenUse", use)
+
+        // 필수 클레임 검사를 위해 정상 서명을 유지한 채 iat 또는 exp만 빼는 경우를 허용한다.
         if (includeIssued) builder.withIssuedAt(Date.from(now))
         if (includeExpires) builder.withExpiresAt(Date.from(now.plusSeconds(ttl)))
         return builder.sign(Algorithm.HMAC256(key))
     }
 
+    /** 실제 인증·직렬화·오류 처리 플러그인과 기록용 설정 포트를 묶어 HTTP 콜백에 제공한다. DB는 필요 없다. */
     private fun app(block: suspend ApplicationTestBuilder.(FakeOperations) -> Unit) = testApplication {
         environment { config = MapApplicationConfig() }
         val ops = FakeOperations()
         application {
-            configureSerialization(); configureStatusPages(); configureInternalAuthentication(settings); routing {
-            settingsRoutes(
-                ops,
-            )
+            configureSerialization();
+            configureStatusPages();
+            configureInternalAuthentication(settings);
+            routing {
+                settingsRoutes(
+                    ops,
+                )
+            }
         }
-        }
+
+        // 플러그인과 경로를 등록한 뒤 검증에 같은 대역을 제공해 인증 실패 시 포트 미호출을 검사한다.
         block(ops)
     }
 

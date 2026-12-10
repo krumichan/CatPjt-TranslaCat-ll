@@ -15,6 +15,7 @@ SPEC.loader.exec_module(v)
 
 
 class FakeDocker:
+    # 호출 순서와 가짜 자원, 테스트별 실패 응답을 확인할 수 있게 매니페스트와 초기 관측 상태를 보관한다.
     def __init__(self, manifest):
         self.manifest = manifest
         self.commands = []
@@ -41,9 +42,12 @@ class FakeDocker:
                             "RepoDigests": [target] if "@" in target else []}
         return self.resources[target]
 
+    # Docker 호출을 기록하고 해당 작업의 가짜 응답을 만든다. 상태와 기록은 호출 순서 검증에 사용한다.
     def run(self, args, *, data=None, timeout=120, check=True):
         self.commands.append((list(args), data))
         output, error, code = "", "", 0
+
+        # 자원 생성 응답에 ID와 라벨을 기록해 후속 검사와 정리가 동일 자원을 볼 수 있게 한다.
         if args[:2] == ["network", "create"]:
             identifier = "e" * 64
             labels = self.labels(args)
@@ -89,10 +93,13 @@ class FakeDocker:
                         output = "modified\n"
         elif args[:2] == ["rm", "--force"] and self.fail_remove:
             code = 1
+
+        # 해당 명령이 결정한 종료 코드에 호출자가 지정한 검사 정책을 마지막에 적용한다.
         if check and code:
             raise v.RecoveryError("FAKE_COMMAND_FAILED")
         return subprocess.CompletedProcess(args, code, output, error)
 
+    # 가짜 Docker에 전달된 --label 값을 추출해 생성과 정리 단계의 소유권을 같은 값으로 확인한다.
     @staticmethod
     def labels(args):
         result = {}
@@ -104,6 +111,7 @@ class FakeDocker:
 
 
 class RecoveryTests(unittest.TestCase):
+    # 테스트마다 별도 합성 소스와 설정 pin을 만든다. 종료 시 원래 pin과 임시 디렉터리를 복원한다.
     def setUp(self):
         # 준비: 모든 테스트 자료는 호출자가 지정한 임시 artifact 디렉터리 안에 둔다.
         self.tmp = tempfile.TemporaryDirectory()
@@ -121,6 +129,8 @@ class RecoveryTests(unittest.TestCase):
         self.config_patch = patch.object(v, "CONFIG_HASHES", synthetic_pins)
         self.config_patch.start()
         self.addCleanup(self.config_patch.stop)
+
+        # 합성 설정 파일의 지문을 고정한 다음 매니페스트와 실제 파일을 연결한다.
         recovery_revision = "c" * 40
         source = {"baseRevision": v.BASE_REVISION, "revision": recovery_revision,
                   "sourceRoot": str(context), "exactPatchPaths": ["source.txt"],
@@ -149,12 +159,14 @@ class RecoveryTests(unittest.TestCase):
     def save(self):
         self.manifest.write_text(json.dumps(self.doc), encoding="utf-8")
 
+    # 통과할 수 있는 매니페스트의 한 조건을 변경해 저장하고 입장 단계에서 거절하는지 확인한다.
     def rejected(self, change):
         change(self.doc)
         self.save()
         with self.assertRaises(v.RecoveryError):
             v.admission(self.manifest, self.root)
 
+    # 기본 명령의 성공이 입장 확인만 뜻하고 실제 실행과 배포 준비 상태를 올리지 않는지 검사한다.
     def test_admission_passes_without_running_docker(self):
         # 실행·검증: 기본 명령은 Docker 객체도 만들지 않고 미실행 receipt만 기록한다.
         output = self.root / "receipt.json"
@@ -192,12 +204,14 @@ class RecoveryTests(unittest.TestCase):
     def test_zero_is_not_boolean_false(self):
         self.rejected(lambda doc: doc["candidate"]["runtimeOperatingMode"].update(feedbackEnabled=0))
 
+    # 소스 매니페스트 해시가 일치해도 필수 비활성 조건을 바꾸면 입장을 거절하는지 검사한다.
     def test_source_operating_condition_mismatch_rejected(self):
         source_path = Path(self.doc["sourceManifestPath"])
         source = json.loads(source_path.read_text())
         source["operatingConditions"]["feedbackEnabled"] = True
         source_path.write_text(json.dumps(source))
         self.rejected(lambda doc: doc.update(sourceManifestSha256=v.file_sha(source_path)))
+
     def test_qa_only_or_variable_n_cannot_be_enabled(self):
         for key in ("qaOnly", "variableNEnabled"):
             with self.subTest(key=key):
@@ -212,6 +226,7 @@ class RecoveryTests(unittest.TestCase):
             "config/application-prod.yaml": "08b645ae807d31edb797e32c27e72fe2f7653f14735927c21ea2cab748ce97fe",
         })
 
+    # 공개 설정 pin은 LF로 대조하되 원본 파일 매니페스트에는 CRLF 바이트의 지문을 유지하는지 검증한다.
     def test_crlf_config_uses_lf_canonical_pin_but_keeps_raw_file_hash(self):
         # 준비: 동일 공개 설정의 LF pin과 CRLF 원본 SHA를 서로 다르게 고정한다.
         source_path = Path(self.doc["sourceManifestPath"])
@@ -235,6 +250,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotEqual(v.sha(raw), v.sha(lf))
         self.assertEqual(proof["source"]["canonicalConfigSha256"], v.CONFIG_HASHES)
         self.assertEqual(source["files"][0]["sha256"], v.file_sha(self.root / "recovery-context" / source["files"][0]["path"]))
+    # 설정 내용이 바뀐 경우 원본 파일 지문과 매니페스트 해시를 갱신해도 고정 설정 pin으로 거절되는지 확인한다.
     def test_changed_config_cannot_be_reauthorized_by_manifest_hash(self):
         source_path = Path(self.doc["sourceManifestPath"])
         source = json.loads(source_path.read_text())
@@ -246,6 +262,7 @@ class RecoveryTests(unittest.TestCase):
                 row["sha256"] = v.file_sha(path)
         source_path.write_text(json.dumps(source))
         self.rejected(lambda doc: doc.update(sourceManifestSha256=v.file_sha(source_path)))
+
     def test_source_manifest_tamper_rejected(self):
         self.rejected(lambda doc: doc.update(sourceManifestSha256="0" * 64))
 
@@ -259,6 +276,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(v.RecoveryError):
             v.admission(self.manifest, self.root)
 
+    # 일치하는 파일 지문과 별개로 CA 파일의 공개 자료 계약을 검사한다.
     def test_private_key_in_ca_rejected(self):
         ca = Path(self.doc["testCa"]["path"])
         ca.write_text(ca.read_text() + "\nPRIVATE KEY")
@@ -268,14 +286,18 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(v.RecoveryError):
             v.confined(self.root.parent / "not-owned", self.root)
 
+    # DB 검증 기능을 제공하지 않는 이미지는 자원 생성 호출 전에 거절해야 한다.
     def test_capability_checked_before_any_resource_create(self):
         docker = FakeDocker(self.doc)
         docker.bad_capability = True
         engine = v.IsolatedProof(docker, self.doc, self.root)
         with self.assertRaises(v.RecoveryError):
             engine.execute()
+
+        # 실패와 함께 실제 생성·실행 호출이 한 번도 없었는지 기록으로 확인한다.
         self.assertEqual(docker.commands, [])
 
+    # 이미지 참조의 로컬 검사 결과가 매니페스트의 고정 ID와 다르면 검사에 쓰지 않는지 확인한다.
     def test_image_id_mismatch_rejected(self):
         docker = FakeDocker(self.doc)
         wrong = copy.deepcopy(self.doc["recovery"])
@@ -295,6 +317,7 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(v.RecoveryError):
             v.parse_validation("LL_DATABASE_VALIDATION_COMPLETE\n" * 2 + "LL_DATABASE_SCHEMA_VERSION: 41\nLL_DATABASE_MIGRATIONS_EXECUTED: 0\n")
 
+    # 가짜 Docker에서 스키마 검사의 보존과 정리를 확인하고 결과는 스키마 검증 범위로 제한한다.
     def test_fake_isolated_schema_proof_preserves_rows_and_never_claims_reader(self):
         # 실행: Docker는 전부 fake이며 실제 daemon·DB·Provider 연결은 없다.
         docker = FakeDocker(self.doc)
@@ -318,17 +341,21 @@ class RecoveryTests(unittest.TestCase):
         cp = [row for row, _ in docker.commands if row[0] == "cp"]
         self.assertEqual(len(cp), 2)
 
+    # 읽기 전용 검증 중 이력이 변하면 실패하고 정리 뒤에도 전후 증빙이 남는지 확인한다.
     def test_mutated_history_fails_and_is_preserved_before_cleanup(self):
         docker = FakeDocker(self.doc)
         docker.mutate = True
         engine = v.IsolatedProof(docker, self.doc, self.root)
         with self.assertRaisesRegex(v.RecoveryError, "VALIDATION_MUTATED"):
             engine.execute()
+
+        # 엔진 종료 후 전후 증빙과 journal을 읽어 정리가 실패 원인을 지우지 않았는지 확인한다.
         self.assertNotEqual(engine.evidence["before"], engine.evidence["after"])
         journal = self.root / (engine.name + "-journal.jsonl")
         self.assertIn("AFTER_RECOVERY_VALIDATE", journal.read_text())
         self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
 
+    # 제약 확인 쿼리가 실패해도 예상 제약 위반 코드가 아니면 CHECK 검증을 통과시키지 않는지 확인한다.
     def test_wrong_negative_error_cannot_prove_check(self):
         docker = FakeDocker(self.doc)
         docker.wrong_check_error = True
@@ -337,6 +364,7 @@ class RecoveryTests(unittest.TestCase):
             engine.execute()
         self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
 
+    # ID가 작업 목록에 있어도 소유 라벨이 없는 자원을 정리하지 않는지 확인한다.
     def test_cleanup_refuses_foreign_resource(self):
         docker = FakeDocker(self.doc)
         engine = v.IsolatedProof(docker, self.doc, self.root)
@@ -347,6 +375,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertFalse(engine.cleanup_receipt[0]["removed"])
         self.assertFalse(any(row[0] == "rm" for row, _ in docker.commands))
 
+    # 복구 명령 실패 뒤 사전 스키마 증빙을 보존하고 이 시험이 만든 자원을 정리하는지 검사한다.
     def test_validation_failure_keeps_original_evidence_and_cleans_only_owned(self):
         docker = FakeDocker(self.doc)
         docker.fail_validate = True
@@ -356,17 +385,21 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(engine.evidence["before"]["schemaVersion"], 41)
         self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
 
+    # 스키마 전후가 같아도 자원 정리에 실패하면 영수증과 종료 코드에 실패를 기록하는지 검사한다.
     def test_receipt_reports_cleanup_failure_without_false_pass(self):
         docker = FakeDocker(self.doc)
         docker.fail_remove = True
         output = self.root / "cleanup-failure.json"
         with patch.object(v, "ARTIFACT_ROOT", self.root), patch.object(v, "Docker", return_value=docker):
             code = v.main(["--manifest", str(self.manifest), "--output", str(output), "--execute-isolated"])
+
+        # 스키마 증빙은 일치한 채 남아 있어야 정리 실패만으로 종료가 실패했는지 분리할 수 있다.
         receipt = json.loads(output.read_text())
         self.assertEqual(code, 1)
         self.assertEqual(receipt["status"], "FAILED_CLEANUP_INCOMPLETE")
         self.assertEqual(receipt["before"], receipt["after"])
 
+    # 첫 TCP 접속이 거부되면 잠시 대기한 뒤 같은 인증 경계를 확인하고 성공한 경우에만 진행하는지 검증한다.
     def test_tcp_readiness_waits_before_candidate_when_bootstrap_socket_is_ready(self):
         # 준비: bootstrap socket ping은 성공해도 첫 TCP 연결은 거부되는 시점이다.
         docker = FakeDocker(self.doc)
@@ -389,6 +422,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result["status"], "SCHEMA_VALIDATED_READER_NOT_RUN")
         self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
 
+    # 연결 거부와 예상 응답 불일치는 모두 시작 금지 조건이다. 실패한 시험이 만든 DB만 회수하는지 검증한다.
     def test_tcp_readiness_failure_or_unexpected_result_never_starts_candidate(self):
         # 준비: TCP 거부와 exit0이지만 잘못된 결과를 모두 준비 실패로 취급한다.
         for readiness in [(1, ""), (0, "unexpected\n")]:
@@ -406,11 +440,13 @@ class RecoveryTests(unittest.TestCase):
                 self.assertEqual(docker.n, 1)
                 self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
 
+    # Windows에서 텍스트 개행이 바뀌는 상황을 모의해 환경 파일의 원본 바이트가 LF로 유지되는지 확인한다.
     def test_environment_files_force_lf_even_under_windows_translation_mock(self):
         # 준비: newline 미지정 write_text에 Windows와 같은 변환을 적용한다.
         original_write = Path.write_text
         observed = []
 
+        # 개행 인수를 생략한 쓰기에만 CRLF 변환을 넣어 검사 대상이 LF를 명시하는지 기록한다.
         def windows_write(path, data, *args, **kwargs):
             if path.name in {"runtime.env", "mysql.env"}:
                 observed.append((path.name, kwargs.get("newline")))
@@ -429,6 +465,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(len(docker.copied_env_bytes), 3)
         self.assertTrue(all(b"\r" not in data and data.endswith(b"\n") for data in docker.copied_env_bytes))
 
+    # 비ASCII stdin과 CRLF stdout을 경계에서 바꾸지 않고 원본 그대로 해싱하는지 검사한다.
     def test_docker_binary_stdin_and_raw_output_hashes_preserve_exact_bytes(self):
         # 준비: UTF-8 본문과 CRLF 출력 모두 text 모드 변환 없이 보존해야 한다.
         payload = "一行\n二行\n"
@@ -444,16 +481,20 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(result.stdout, "one\r\ntwo\r\n")
         self.assertEqual(v.output_hashes(result), {"stdoutSha256": v.sha(stdout), "stderrSha256": v.sha(stderr)})
 
+    # Docker 실패 증빙에서 원본 stdout·stderr 대신 종료 코드와 바이트 지문을 보존하는지 확인한다.
     def test_docker_failure_keeps_only_byte_digests_and_fixed_code(self):
         raw = subprocess.CompletedProcess(["docker", "start"], 1, b"private synthetic stdout", b"private synthetic stderr")
         with patch.object(v.subprocess, "run", return_value=raw):
             with self.assertRaises(v.RecoveryError) as caught:
                 v.Docker().run(["start", "--attach", "synthetic"])
+
+        # 원본 바이트로 계산한 지문과 실제 오류 증빙을 대조한다.
         self.assertEqual(str(caught.exception), "DOCKER_COMMAND_FAILED:start:1")
         self.assertEqual(caught.exception.evidence["stdoutSha256"], v.sha(raw.stdout))
         self.assertEqual(caught.exception.evidence["stderrSha256"], v.sha(raw.stderr))
         self.assertNotIn("private synthetic", json.dumps(caught.exception.evidence))
 
+    # 디코딩할 수 없는 스냅샷은 거절하고 문제를 확인할 원본 바이트 지문은 남겨야 한다.
     def test_non_utf8_snapshot_output_fails_closed_with_original_byte_hash(self):
         raw = subprocess.CompletedProcess(["docker", "exec"], 0, b"\xff\r\n", b"")
         with patch.object(v.subprocess, "run", return_value=raw):
@@ -461,6 +502,7 @@ class RecoveryTests(unittest.TestCase):
                 v.Docker().run(["exec", "-i", "synthetic", "sh"])
         self.assertEqual(caught.exception.evidence["stdoutSha256"], v.sha(b"\xff\r\n"))
 
+    # 디코딩 실패로 DB 명령이 조기 중단돼도 안전한 진단과 원래 종료 코드를 최종 영수증에서 확인한다.
     def test_non_utf8_failure_preserves_exit_and_safe_stderr_in_final_receipt(self):
         # 준비: stdout은 비 UTF-8이고 stderr에는 Main 진단과 임의 원문이 섞여 있다.
         raw = subprocess.CompletedProcess(
@@ -489,6 +531,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(proof["stdoutSha256"], v.sha(raw.stdout))
         self.assertEqual(proof["stderrSha256"], v.sha(raw.stderr))
         self.assertNotIn("private fixture", output.read_text())
+
+    # 진단 파서가 허용된 종류와 SQL 메타데이터만 반환하고 임의 원문은 저장하지 않는지 검사한다.
     def test_database_diagnostics_accept_only_finite_types_and_safe_sql_metadata(self):
         stderr = (
             "LL_MIGRATION_FAILED: IllegalStateException\n"
@@ -505,12 +549,15 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("Sensitive", json.dumps(proof))
         self.assertNotIn("password", json.dumps(proof))
 
+    # 후보 이미지의 DB 시작 실패를 정리 전에 기록하고 정리 후에도 시작 오류의 증빙을 복원할 수 있는지 확인한다.
     def test_failed_database_start_is_checkpointed_before_cleanup(self):
         docker = FakeDocker(self.doc)
         docker.fail_candidate = True
         engine = v.IsolatedProof(docker, self.doc, self.root)
         with self.assertRaisesRegex(v.RecoveryError, "DOCKER_COMMAND_FAILED:start:1") as caught:
             engine.execute()
+
+        # 정리가 끝난 뒤에도 예외와 체크포인트에서 같은 시작 실패를 대조할 수 있어야 한다.
         job = caught.exception.evidence
         self.assertEqual(job["role"], "candidate")
         self.assertEqual(job["imageId"], self.doc["candidate"]["expectedImageId"])
@@ -521,6 +568,7 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("sensitive fixture", json.dumps(job))
         self.assertIn("DATABASE_JOB_FINISHED_CANDIDATE", (self.root / (engine.name + "-journal.jsonl")).read_text())
         self.assertTrue(all(row["removed"] for row in engine.cleanup_receipt))
+    # 이미 영수증이 존재하는 경로로 실행하면 해당 파일을 보존하고 시도를 거절하는지 확인한다.
     def test_existing_receipt_not_overwritten(self):
         output = self.root / "existing.json"
         output.write_text("preserved")

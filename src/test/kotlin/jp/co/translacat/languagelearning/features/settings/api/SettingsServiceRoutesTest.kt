@@ -97,27 +97,29 @@ class SettingsServiceRoutesTest {
         assertEquals(0, service.calls)
     }
 
+    /** 서명된 전용 토큰도 scope 또는 유효기간을 만족하지 않으면 듣기 정책 호출 전에 거부하는지 확인한다. */
     @Test
     fun `read scope만 수락하고 write 누락 중복 scope와 만료 토큰을 거부한다`() = app { service ->
-        // 준비
+        // 쓰기·누락·중복 scope 및 만료 토큰을 같은 발급자의 서명으로 준비한다.
         val rejected = listOf(
             token(scopes = listOf("settings:write")), token(scopes = emptyList()),
             token(scopes = listOf("settings:read", "settings:read")), token(expired = true),
         )
 
-        // 실행 및 검증
+        // 각 토큰의 HTTP 거부를 확인한 뒤 어느 요청도 서비스에 도달하지 않았는지 검사한다.
         for (value in rejected) {
             assertEquals(HttpStatusCode.Unauthorized, client.get("$path/listening-policy") { bearerAuth(value) }.status)
         }
         assertEquals(0, service.calls)
     }
 
+    /** 정상 서비스 토큰에 사용자 ID 헤더가 붙어도 응답과 호출 경계가 공용 듣기 정책에 머무는지 검증한다. */
     @Test
     fun `전용 서비스 토큰은 Listening 정책만 읽고 사용자 헤더를 사용하지 않는다`() = app { service ->
-        // 실행
+        // 공용 정책을 요청하면서 사용자 식별자가 별도 조회로 이어지지 않는지 헤더를 제공한다.
         val response = client.get("$path/listening-policy") { bearerAuth(token()); header("X-User-Id", "999") }
 
-        // 검증
+        // 정책 필드와 호출 횟수를 함께 확인해 사용자 정보·내부 리비전이 응답에 섞이지 않게 한다.
         assertEquals(HttpStatusCode.OK, response.status)
         val body = Json.parseToJsonElement(response.bodyAsText()).jsonObject
         assertEquals(5, body.getValue("defaultItemCount").jsonPrimitive.int)
@@ -128,13 +130,14 @@ class SettingsServiceRoutesTest {
         assertTrue("userId" !in body && "revision" !in body)
     }
 
+    /** 이전 서비스 주소를 올바른 서비스 토큰으로 호출해도 404이며 기존 작업 경로에 도달하지 않는지 확인한다. */
     @Test
     fun `퇴역한 사용자 날짜 관리자 언어쌍 전달 경로는 모두 없다`() = app { service ->
-        // 준비
+        // 예전 날짜·언어쌍·관리자 주소를 나열하고 과거 사용자 주소의 비정상 ID도 포함한다.
         val retired =
             listOf("admin", "users/123", "users/123/learning-date", "users/0", "users/abc", "language-pairs", "resolve")
 
-        // 실행 및 검증
+        // 유효 토큰을 사용해 404가 인증 문제 때문이 아닌 경로 제거로 발생했는지 확인한다.
         for (suffix in retired) {
             assertEquals(HttpStatusCode.NotFound, client.get("$path/$suffix") { bearerAuth(token()) }.status)
         }

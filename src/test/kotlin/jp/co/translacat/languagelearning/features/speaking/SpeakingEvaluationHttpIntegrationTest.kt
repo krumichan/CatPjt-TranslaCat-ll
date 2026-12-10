@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class SpeakingEvaluationHttpIntegrationTest {
+    /** 실제 Python 범용 HTTP로 67개 고정 평가·코칭 응답을 재생해 기존 결과·오류와 중복 성공의 호출 수를 확인한다. */
     @Test
     fun `실제 Python 범용 모델 HTTP로 원본 평가 코칭67개 흐름을 검증한다`() = runBlocking {
         // 준비: 업무 경로는 Kotlin에 두며 모델 출력·SDK 예외만 Python 테스트 Provider로 고정한다.

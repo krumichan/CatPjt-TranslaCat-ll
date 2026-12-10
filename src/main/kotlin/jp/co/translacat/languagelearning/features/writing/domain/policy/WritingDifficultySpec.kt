@@ -40,25 +40,36 @@ internal object WritingDifficultyPolicy {
         return (base + offset).coerceIn(1, 5)
     }
 
+    /** 언어·쓰기 유형·밴드에 맞는 원문의 길이, 안내 개수와 분량 상한을 계산한다. 밴드는 1~5다. */
     fun spec(originLanguage: String, writingType: WritingType, targetBand: Int): WritingDifficultySpec {
         require(targetBand in 1..5)
+
+        // 지역을 제외한 원문 언어를 기준으로 한·중·일의 글자 배수를 결정한 뒤 유형마다 해당하는 제한만 적용한다.
         val language = originLanguage.replace('_', '-').substringBefore('-').lowercase(Locale.ROOT)
         val factor = if (language in setOf("ko", "ja", "zh")) 1 else 2
         val translation = writingType == WritingType.TRANSLATION
         val guided = writingType == WritingType.GUIDED
         return WritingDifficultySpec(
-            targetBand, writingType,
+            targetBand,
+            writingType,
             if (translation) cjkOriginMax[targetBand - 1] * factor else 600 * factor,
             if (translation) surfaceUnitMax[targetBand - 1] else 5,
             if (guided) 1 else 0,
             if (guided) guidanceEntryMax[targetBand - 1] else 0,
-            240 * factor, 1800 * factor, 400 * factor, rubric[targetBand - 1],
+            240 * factor,
+            1800 * factor,
+            400 * factor,
+            rubric[targetBand - 1],
         )
     }
 
+    /** 새 후보의 원문·안내·설명 길이 및 개수를 검사하고 첫 위반 코드 또는 null을 반환한다. */
     fun reason(
-        originText: String, focusReason: String,
-        providedFacts: List<String>, requiredIntents: List<String>, responseConstraints: List<String>,
+        originText: String,
+        focusReason: String,
+        providedFacts: List<String>,
+        requiredIntents: List<String>,
+        responseConstraints: List<String>,
         spec: WritingDifficultySpec,
     ): String? {
         val originLength = visibleLength(originText)
@@ -67,6 +78,8 @@ internal object WritingDifficultyPolicy {
         if (originLength < 1 || surfaceUnits < 1) return "SPEC_ORIGIN_EMPTY"
         if (originLength > spec.originMaxCharacters) return "SPEC_ORIGIN_LENGTH"
         if (surfaceUnits > spec.originMaxSurfaceUnits) return "SPEC_ORIGIN_SURFACE_UNITS"
+
+        // 원문의 빈 값과 길이를 먼저 확인하고, 안내는 그룹별 개수와 항목별 제한을 통과한 뒤 전체 분량으로 검사한다.
         val groups = listOf(providedFacts, requiredIntents, responseConstraints)
         for (group in groups) {
             if (group.size !in spec.guidanceMinEntries..spec.guidanceMaxEntries) return "SPEC_GUIDANCE_COUNT"
@@ -76,6 +89,8 @@ internal object WritingDifficultyPolicy {
         if (groups.flatten()
                 .sumOf(::visibleLength) > spec.guidanceMaxTotalCharacters
         ) return "SPEC_GUIDANCE_TOTAL_LENGTH"
+
+        // 과제 본문과 별도로 읽히는 설명 문구는 마지막에 별도 분량을 사용한다.
         if (visibleLength(focusReason) !in 1..spec.noteMaxCharacters) return "SPEC_NOTE_LENGTH"
         return null
     }

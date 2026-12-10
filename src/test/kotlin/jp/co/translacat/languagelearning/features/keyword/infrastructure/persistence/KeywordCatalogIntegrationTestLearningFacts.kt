@@ -9,6 +9,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class KeywordCatalogIntegrationTestLearningFacts {
+    /** 실제 MySQL에서 Speaking 공개 상태와 Writing 시작 행이 각각 소유자별 키워드 학습 시작 판정에 반영되는지 확인한다. */
     @Test
     fun `LL 사용자별 Writing 시작과 공개 Speaking만 키워드 예약의 기준이 된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->

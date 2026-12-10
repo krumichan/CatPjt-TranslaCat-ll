@@ -49,8 +49,10 @@ internal object WritingEvaluationAssets {
         "meaningPatterns" to "MEANING",
     )
 
+    /** 중첩 응답 스키마에 설명 언어·답안 조각·성장 태그의 사용 목적을 덧붙인다. 기존 필드의 값과 타입은 보존한다. */
     private fun withFeedbackFieldDescriptions(value: JsonElement): JsonElement = when (value) {
         is JsonObject -> JsonObject(value.mapValues { (key, child) ->
+            // 하위 필드에도 같은 계약을 설명한 뒤 현재 필드 역할에 맞는 문구만 추가한다.
             val described = withFeedbackFieldDescriptions(child)
             if (key in setOf("originText", "learningText") && described is JsonObject) {
                 val language = if (key == "originText") "originLanguage" else "learningLanguage"
@@ -84,10 +86,13 @@ internal object WritingEvaluationAssets {
         else -> value
     }
 
+    /** 지원 평가 유형의 JSON 입력에 출력 언어 지시를 붙인다. 일일·레벨 테스트 이외 유형, 빈 언어, 객체가 아닌 입력은 거부한다. */
     fun prompt(context: String, originLanguage: String, learningLanguage: String, compactRequestJson: String): String {
         require(context in setOf("DAILY", "LEVEL_TEST"))
         require(originLanguage.isNotBlank() && learningLanguage.isNotBlank())
         Json.parseToJsonElement(compactRequestJson).jsonObject
+
+        // 입력이 JSON 객체임을 확인한 뒤 언어 구분과 학습자 자료를 각 위치에 둔 고정 템플릿을 반환한다.
         return """
             # Current task
             Evaluate this $context writing answer.

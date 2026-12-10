@@ -20,9 +20,12 @@ internal class WebAiMemoryStore : WebAiStore {
         val userId: Long, val resultId: String, val itemId: String, val verified: WebAiVerifiedItem,
     )
 
+    /** 사용자 범위의 변경을 한 번에 실행한다. 예외 시 내부 상태와 성장 적용 기록을 복원하고 원래 오류는 호출자에게 전달한다. */
     override suspend fun <T> write(userId: Long, block: WebAiTransaction.() -> T): T = mutex.withLock {
         require(userId > 0)
         writes += userId
+
+        // 먼저 기록된 요청 자체는 추적에 남기고, 이후에 생기는 상태와 성장 변경만 롤백 대상으로 기록한다.
         val before = state.copyForRollback()
         val growthCount = growthApplications.size
 

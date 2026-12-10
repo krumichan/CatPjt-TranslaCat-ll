@@ -26,6 +26,8 @@ def fields(path: Path) -> list[tuple[str, str]]:
     return re.findall(r"\bval\s+(\w+)\s*:\s*([\w<>?]+)", path.read_text(encoding="utf-8"))
 
 
+# 최초 Settings 이관 시점의 LL DTO 필드 수, migration 집합, 인증 경로를 검사한다.
+# 기준 BE가 제공되면 DTO 필드 순서까지 대조하며 차이를 발견하면 즉시 실패한다.
 def verify(be_root: Path | None) -> None:
     for name, count in DTO_COUNTS.items():
         found = fields(MAIN / f"features/settings/api/dto/{name}.kt")
@@ -38,6 +40,8 @@ def verify(be_root: Path | None) -> None:
             be_names = re.findall(r"\b(?:String|Integer|int|Long|long|Double|double|Boolean|boolean|LocalDate|List<[^>]+>)\s+(\w+)", record)
             require([name for name, _ in found] == be_names, f"{name}: 원본 DTO 필드 순서/이름 불일치")
         print(f"PASS: {name}: {count} fields")
+
+    # 직렬화 필드를 읽은 뒤 당시 승인된 migration 집합과 감사·배달 이력의 추가 범위만 확인한다.
     migration = ROOT / "src/main/resources/db/migration"
     names = sorted(p.name for p in migration.glob("*.sql"))
     require(names == ["V001__create_learner_and_settings.sql", "V002__seed_default_settings.sql", "V003__create_admin_settings_audit.sql", "V004__create_settings_selection_delivery.sql", "V005__create_keyword_catalog.sql", "V006__create_learning_result_journal.sql", "V007__create_level_test.sql"], "migration 목록 불일치")
@@ -56,6 +60,8 @@ def verify(be_root: Path | None) -> None:
     require('tokenUse", "ll-settings-service"' in (MAIN / "bootstrap/InternalAuthentication.kt").read_text(encoding="utf-8"), "서비스 토큰 목적 검증 누락")
     require((ROOT / "build.gradle.kts").read_text(encoding="utf-8").count('"**/SettingsCutoverIntegrationTest*"') == 2, "통합 테스트 분리 누락")
     print("PASS: V004 additive receiver, five service-only reads and opt-in integration tests")
+
+    # 서비스 전용 경계를 확인하고 사용자·관리자 경로가 별도 인증을 강제하는지 검사한다.
     routes = (MAIN / "features/settings/api/SettingsRoutes.kt").read_text(encoding="utf-8")
     require("authenticate(INTERNAL_AUTH)" in routes, "내부 인증 누락")
     require(routes.count('get("/internal/v1/') == 2 and routes.count('patch("/internal/v1/') == 2, "내부 경로 계약 불일치")

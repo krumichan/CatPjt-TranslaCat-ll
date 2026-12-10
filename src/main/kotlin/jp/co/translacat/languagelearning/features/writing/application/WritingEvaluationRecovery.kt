@@ -14,6 +14,7 @@ internal class WritingEvaluationRecovery(
     private val worker: WritingEvaluationWorker,
     private val contextForUser: suspend (Long) -> WritingEvaluationLanguageContext,
 ) {
+    /** 아직 평가를 기다리는 회수 후보를 한도만큼 실행해 처리 여부를 순서대로 반환한다. 조회나 실행 중 발생한 예외는 전파한다. */
     suspend fun runOnce(limit: Int = 20): List<Boolean> {
         // 만료되거나 비어 있는 평가 lease만 읽는다. 이미 완료된 답변은 다시 평가하지 않는다.
         val jobs = state.recoverable(limit)
@@ -23,10 +24,14 @@ internal class WritingEvaluationRecovery(
         for (job in jobs) {
             val context = contextForUser(job.userId)
             results += worker.process(
-                job.userId, job.answerId, context.originLanguage,
-                context.learningLanguage, context.learningDate,
+                job.userId,
+                job.answerId,
+                context.originLanguage,
+                context.learningLanguage,
+                context.learningDate,
             )
         }
+
         return results
     }
 }

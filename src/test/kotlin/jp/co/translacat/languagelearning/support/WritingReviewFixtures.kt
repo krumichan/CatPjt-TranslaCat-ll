@@ -13,7 +13,7 @@ internal fun ModelExecutionPort.withWritingReviewFixtures(): ModelExecutionPort 
     else response.copy(output = encodeReviewEvidence(response.output, ids))
 }
 
-/** 과거 정상·부정 fixture의 의미를 교체된 전송 형식에 반영한다. */
+/** 이전 fixture의 근거 배열을 상위 필드별 허용 ID의 불리언 맵으로 변환한다. 유효하지 않은 배열은 원본 형태를 유지해 거부 시험에서 검증할 수 있게 한다. */
 private fun encodeReviewEvidence(value: JsonElement, ids: List<String>, parent: String? = null): JsonElement =
     when (value) {
         is JsonArray -> JsonArray(value.map { encodeReviewEvidence(it, ids, parent) })
@@ -27,6 +27,8 @@ private fun encodeReviewEvidence(value: JsonElement, ids: List<String>, parent: 
                 parent == "sourcePreservation" -> listOf("S0", "O1")
                 else -> null
             }
+
+            // 현재 맥락의 근거 배열만 치환한다. 다른 필드는 재귀적으로 찾아 올바른 부모 분류를 전달한다.
             if (allowed == null) encodeReviewEvidence(field, ids, key)
             else if (field is JsonArray && field.all { it is JsonPrimitive && it.isString } &&
                 field.distinct().size == field.size && field.all { it.jsonPrimitive.content in allowed }

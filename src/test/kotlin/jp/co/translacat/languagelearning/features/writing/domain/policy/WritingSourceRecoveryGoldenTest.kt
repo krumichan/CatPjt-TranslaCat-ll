@@ -15,6 +15,7 @@ class WritingSourceRecoveryGoldenTest {
         ).readText(),
     ).jsonObject
 
+    /** 같은 과제와 원문으로 복구 요청을 만들면 Python 기준과 항목·묶음 해시, 스키마와 프롬프트, 복구된 원문이 일치하는지 검증한다. */
     @Test
     fun `Python source 제안 계약의 hash와 schema와 prompt를 재현한다`() {
         // 준비: Python이 내보낸 합성 원본과 source 언어 복구본을 읽는다.
@@ -36,6 +37,8 @@ class WritingSourceRecoveryGoldenTest {
         )
         assertEquals(golden.getValue("sourceSchema"), schema)
         assertEquals(golden.getValue("sourcePrompt").jsonPrimitive.content, prompt)
+
+        // 요청 계약을 대조한 뒤 같은 결합값으로 응답을 읽어 해당 복구본이 선택되는지 확인한다.
         val proposals = WritingSourceRecovery.proposals(
             golden.getValue("sourceOutput"), batchId,
             WritingSourceRecovery.batchHash(listOf(input)), listOf(input),
@@ -46,6 +49,7 @@ class WritingSourceRecoveryGoldenTest {
         )
     }
 
+    /** 원문과 복구본을 함께 사용하는 독립 검증의 결합값·입력·의미 보존 판정을 기준과 비교하고 모순된 PASS는 거절하는지 검증한다. */
     @Test
     fun `복구본 검증은 원문과 수정본의 의미 근거를 모두 요구한다`() {
         // 준비: Python의 source 복구 검증 응답과 의미 보존 결합값을 읽는다.
@@ -93,6 +97,8 @@ class WritingSourceRecoveryGoldenTest {
                     localized.originText, WritingCandidatePolicy.metadata(localized.metadata), emptyList(),
                 ).accepted,
         )
+
+        // 정상 PASS를 확인한 뒤 같은 응답에 의미 변경 오류만 넣어 상태와 사유의 일관성을 검증한다.
         val malformed = JsonObject(
             golden.getValue("reviewOutput").jsonObject +
                 ("sourcePreservation" to buildJsonObject {

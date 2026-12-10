@@ -33,6 +33,7 @@ import kotlin.test.*
 
 /** 실제 Settings·세션·출제·평가·성장을 MySQL과 Python 범용 HTTP에 연결한다. 모델 출력만 합성이다. */
 class LevelTestHttpDatabaseIntegrationTest {
+    /** 설정·출제·평가·음성 저장을 격리 MySQL과 루프백 Python HTTP에 연결해 20개 문항, 중복 방지, 재시작 후 최종 성장 기록을 확인한다. */
     @Test
     fun `20문항 생성 답변 평가와 중복 보호 재시작 최종 성장을 실제 DB HTTP로 검증한다`() = LocalScratchMysql.use { db ->
         // 준비: 별도 scratch DB와 실제 파일 저장소를 사용한다. 기존 로컬 데이터에는 접근하지 않는다.
@@ -72,6 +73,7 @@ class LevelTestHttpDatabaseIntegrationTest {
                     var answers = LevelAnswerService(work, context, ai, audio)
 
                     // 실행: 응답 종류별 실제 업무 경로로 제출하며 동일 요청과 다른 답변의 충돌을 함께 확인한다.
+                    // 고정된 합성 모델 응답을 실제 문항 순서와 답안 형식에 맞춰 끝까지 제출한다.
                     for (number in 1..20) {
                         val item = questions.current(123, session.id)
                         assertEquals(number, item.questionNumber)

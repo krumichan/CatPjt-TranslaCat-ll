@@ -25,16 +25,22 @@ internal class MemoryKeywordUnitOfWork : KeywordUnitOfWork {
     var writes = 0
     private var next = 1L
 
+    /** 활성 학습자 범위 또는 공용 카탈로그 콜백을 실행한다. 본문 실패 시 행과 쓰기 횟수를 복원하고 실패를 전파한다. */
     override suspend fun <T> execute(learnerId: Long?, block: KeywordTransaction.() -> T): T {
+        // 학습자 생성과 여러 저장소의 수정을 한 요청에서 수행하므로 호출 전에 테스트 상태를 보존한다.
         val oldSystem = systemRows.toMap()
         val oldCustom = customRows.toMap()
         val oldSelections = selectionRows.toMap()
         val oldLearners = learnerIds.toSet()
         val oldWrites = writes
+
+        // 소유자 지정이 있는 호출은 기존 상태가 비활성인지 검사한 뒤 가짜 학습자 집합을 갱신한다.
         if (learnerId != null) {
             check(learnerId !in inactiveUsers) { "비활성 사용자" }
             learnerIds += learnerId
         }
+
+        // 같은 범위에 카탈로그·사용자 키워드·선택·표시 이름 저장소를 모아 실제 정책의 조합을 실행한다.
         val tx = object : KeywordTransaction {
             override val nowUtc get() = now
             override val system = object : SystemKeywordRepository {
@@ -77,13 +83,19 @@ internal class MemoryKeywordUnitOfWork : KeywordUnitOfWork {
                 override fun findAll() = localeRows.toList()
             }
         }
+
+        // 콜백 실패를 관측할 때 이미 선행 승격과 행 추가가 복원되어 있도록 실패를 전파하기 전에 되돌린다.
         try {
             return block(tx)
         } catch (failure: Throwable) {
-            systemRows.clear(); systemRows.putAll(oldSystem)
-            customRows.clear(); customRows.putAll(oldCustom)
-            selectionRows.clear(); selectionRows.putAll(oldSelections)
-            learnerIds.clear(); learnerIds.addAll(oldLearners)
+            systemRows.clear();
+            systemRows.putAll(oldSystem)
+            customRows.clear();
+            customRows.putAll(oldCustom)
+            selectionRows.clear();
+            selectionRows.putAll(oldSelections)
+            learnerIds.clear();
+            learnerIds.addAll(oldLearners)
             writes = oldWrites
             throw failure
         }

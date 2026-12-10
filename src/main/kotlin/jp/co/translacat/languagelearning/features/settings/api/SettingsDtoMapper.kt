@@ -12,6 +12,7 @@ import jp.co.translacat.languagelearning.features.settings.domain.model.UserSett
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
 import kotlinx.serialization.json.Json
 
+/** PATCH에서 생략한 값과 목록의 null 항목을 보존한다. 이름이 알려지지 않은 듣기 과제는 INVALID_REQUEST로 거부한다. */
 internal fun UserSettingUpdateRequestDto.toChange() = UserSettingsChange(
     originLanguage = originLanguage,
     learningLanguage = learningLanguage,
@@ -31,11 +32,13 @@ internal fun UserSettingUpdateRequestDto.toChange() = UserSettingsChange(
     },
 )
 
+/** 활성·예약 설정과 현재 목표 범위를 HTTP 응답으로 만든다. 저장된 듣기 과제가 유효하지 않으면 변환 오류를 전파한다. */
 internal fun UserSettingsResult.toResponse(): UserSettingResponseDto {
     val s = settings
     // 저장 JSON이 손상되면 실패한다. 기본 DICTATION으로 덮어써서 문제를 숨기지 않는다.
     val tasks = Json.decodeFromString<List<String>>(s.defaultListeningTaskTypesJson)
     tasks.forEach { ListeningTaskType.valueOf(it) }
+
     return UserSettingResponseDto(
         originLanguage = s.originLanguage,
         learningLanguage = s.learningLanguage,
@@ -65,6 +68,7 @@ internal fun UserSettingsResult.toResponse(): UserSettingResponseDto {
     )
 }
 
+/** HTTP에서 제공한 관리자 변경분만 전달한다. 누락된 정책값의 병합과 교차 검증은 도메인에서 실행한다. */
 internal fun AdminSettingUpdateRequestDto.toChange() = AdminSettingsChange(
     defaultDailySentenceCount = defaultDailySentenceCount,
     minDailySentenceCount = minDailySentenceCount,
@@ -98,6 +102,7 @@ internal fun AdminSettingUpdateRequestDto.toChange() = AdminSettingsChange(
     levelTestQuestionPoolReplenishmentEnabled = levelTestQuestionPoolReplenishmentEnabled,
 )
 
+/** 관리자 정책을 기존 응답 계약으로 변환하며 레거시 문제 풀 필드에는 해석된 기본값을 노출한다. */
 internal fun AdminSettings.toResponse() = AdminSettingResponseDto(
     defaultDailySentenceCount = defaultDailySentenceCount,
     minDailySentenceCount = minDailySentenceCount,

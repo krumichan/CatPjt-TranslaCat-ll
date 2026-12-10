@@ -18,6 +18,7 @@ import java.time.ZoneOffset
 import kotlin.test.*
 
 class SpeakingStateIntegrationTestScoredSummary {
+    /** 세 모드의 세션·상세·이력이 현재 원문과 일치하는 점수형 요약을 반환하고, 재녹음 이후에는 같은 저장값을 제한하는지 확인한다. */
     @Test
     fun `실제 저장된 점수형 세 모드 요약은 현재 원본과 일치할 때 세 조회 경로에서 보존한다`() =
         LocalScratchMysql.use { db ->
@@ -58,6 +59,7 @@ class SpeakingStateIntegrationTestScoredSummary {
             }
         }
 
+    /** 저장된 평가 요청이 없는 예전 세션의 원문을 사용해 제한된 요약을 표시하며, 원문을 제외하면 결과를 숨기는지 확인한다. */
     @Test
     fun `실제 legacy 원본은 남았지만 요청이 없을 때 제한 표시를 유지하고 제외 원본은 숨긴다`() =
         LocalScratchMysql.use { db ->
@@ -84,6 +86,7 @@ class SpeakingStateIntegrationTestScoredSummary {
             }
         }
 
+    /** 모드의 완료 세션과 원래 발화를 저장한다. `withJob`이 참일 때만 동일 세션에 대응하는 완료 점수형 요청을 추가한다. */
     private suspend fun seed(
         work: SpeakingUnitOfWork, fixture: SpeakingCoachingReadFixtures, mode: SpeakingPracticeMode, withJob: Boolean,
     ): SpeakingSessionRecord = work.write(41) {
@@ -97,6 +100,8 @@ class SpeakingStateIntegrationTestScoredSummary {
             ),
         ))
         fixture.turns.forEach { records.saveTurn(it.copy(id = 0, sessionId = session.id)) }
+
+        // 원래 발화까지 연결한 다음 요청을 넣어 일반 기록과 요청 없는 이전 기록을 구분한다.
         if (withJob) records.saveJob(SpeakingJobRecord(
             sessionId = session.id, problemIndex = 0, resultKind = session.snapshot.resultKind,
             resultPolicyVersion = session.snapshot.resultPolicyVersion, sourceSnapshotHash = null,
@@ -105,6 +110,7 @@ class SpeakingStateIntegrationTestScoredSummary {
         session
     }
 
+    /** 같은 세션의 세 조회 결과에 요약·근거 상태·평가가 같은 값으로 표시되는지 비교한다. */
     private suspend fun assertSummary(
         service: SpeakingReadService, session: SpeakingSessionRecord, expected: JsonElement, availability: String,
     ) {

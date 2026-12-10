@@ -3,6 +3,9 @@ package jp.co.translacat.languagelearning.features.listening.domain.policy
 import jp.co.translacat.languagelearning.features.listening.domain.model.*
 
 internal object ListeningComprehension {
+    /** 유효한 선택지와 답변 키를 받아 객관식 평가와 모국어 안내를 반환한다.
+     * 존재하지 않는 키는 입력 오류이며 정답이 공개된 시도는 점수를 부여하지 않는다.
+     */
     fun evaluate(
         options: Map<String, String>, selected: String, correct: String, originLanguage: String,
         context: ListeningEvaluationContext,
@@ -30,6 +33,8 @@ internal object ListeningComprehension {
                 "Before checking the options, summarize the main action or intent in one sentence.",
             )
         }
+
+        // 정답 판정으로 안내문을 선택한 뒤 같은 키에서 점수와 비교 근거를 구성한다.
         val evidence = ListeningEvidence(
             "ANSWER_ACCURACY", copy[0], if (matches) "INFO" else "HIGH", reference = correct, recognized = selected,
         )

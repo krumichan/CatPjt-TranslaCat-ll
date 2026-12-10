@@ -11,8 +11,10 @@ import kotlin.test.*
 import jp.co.translacat.languagelearning.support.SettingsFixtures as F
 
 class UserSettingsPolicyTest {
+    /** 첫 학습 설정에 언어와 목표를 함께 넣었을 때 정리된 활성값을 반환하고 예약을 만들지 않는지 확인한다. */
     @Test
     fun `최초 설정의 모든 필드는 즉시 반영된다`() {
+        // 양쪽 언어와 목표를 입력하면서 공백과 소문자 재생 속도의 정규화도 확인할 수 있게 한다.
         val result = UserSettingsPolicy.change(
             F.user(),
             UserSettingsChange(
@@ -22,6 +24,8 @@ class UserSettingsPolicyTest {
             ),
             F.policy(), F.now,
         )
+
+        // 활성값과 카테고리 순서를 검증해 최초 입력이 다음 학습일로 미뤄지지 않는지 확인한다.
         assertEquals("ko", result.originLanguage); assertEquals("JA", result.learningLanguage)
         assertEquals("Europe/Paris", result.timezone); assertEquals(9, result.dailySentenceCount)
         assertEquals(12, result.dailySpeakingGoalMinutes); assertEquals(8, result.dailyListeningGoalCount)
@@ -30,8 +34,10 @@ class UserSettingsPolicyTest {
         assertNull(result.pendingEffectiveDate); assertTrue(result.configured)
     }
 
+    /** 초기 요청이 양쪽 언어 중 하나라도 빠뜨리면 미설정 상태 오류로 거부되는지 확인한다. */
     @Test
     fun `첫 설정은 두 언어가 모두 필요하다`() {
+        // 두 값 모두 누락한 경우와 각각 하나만 제공한 경우는 같은 호출 오류를 사용해야 한다.
         for (request in listOf(
             UserSettingsChange(), UserSettingsChange(originLanguage = "ko"),
             UserSettingsChange(learningLanguage = "ja"),
@@ -45,9 +51,12 @@ class UserSettingsPolicyTest {
         }
     }
 
+    /** 기존 사용자의 한 PATCH에서 언어·목표는 예약되고 음성·속도·과제는 즉시 적용되는지 검사한다. */
     @Test
     fun `기존 사용자 목표와 언어는 내일로 예약하고 음성 속도 Task는 즉시 반영한다`() {
         val current = F.configured()
+
+        // 서로 다른 적용 시점의 필드를 한 번에 변경해야 어느 구역에 값이 기록되는지 구분할 수 있다.
         val next = UserSettingsPolicy.change(
             current,
             UserSettingsChange(
@@ -57,6 +66,8 @@ class UserSettingsPolicyTest {
             ),
             F.policy(), F.now,
         )
+
+        // 활성 필드, 예약 필드와 즉시 변경 가능한 필드의 값과 적용일을 각각 확인한다.
         assertEquals("ko", next.originLanguage); assertEquals("ja", next.learningLanguage)
         assertEquals("Asia/Tokyo", next.timezone); assertEquals(5, next.dailySentenceCount)
         assertEquals(5, next.dailySpeakingGoalMinutes); assertEquals(5, next.dailyListeningGoalCount)
@@ -68,8 +79,10 @@ class UserSettingsPolicyTest {
         assertEquals("[\"SUMMARY\"]", next.defaultListeningTaskTypesJson)
     }
 
+    /** 예약이 적용일 전에는 유지되고 적용일 이후에는 활성화되며 재적용에 안전한지 확인한다. */
     @Test
     fun `미래 예약은 승격하지 않고 당일 및 지난 예약은 한 번만 승격한다`() {
+        // 모든 종류의 예약 목표와 시간대를 변경해 일부만 승격하는 경우도 발견한다.
         val pending = F.configured().copy(
             pendingLearningLanguage = "en",
             pendingDailySentenceCount = 8,
@@ -78,6 +91,8 @@ class UserSettingsPolicyTest {
             pendingTimezone = "UTC",
             pendingEffectiveDate = LocalDate.of(2026, 9, 25),
         )
+
+        // 기존 시간대의 자정 전후를 비교하고, 승격 뒤에는 예약을 비워야 한다.
         assertEquals(pending, UserSettingsPolicy.synchronize(pending, F.policy(), F.now))
         val midnight = LocalDateTime.parse("2026-09-24T15:00:00")
         val result = UserSettingsPolicy.synchronize(pending, F.policy(), midnight)
@@ -89,18 +104,24 @@ class UserSettingsPolicyTest {
         )
         assertNull(result.pendingDailySentenceCount); assertNull(result.pendingDailySpeakingGoalMinutes)
         assertNull(result.pendingDailyListeningGoalCount); assertNull(result.pendingEffectiveDate)
+
+        // 같은 시각에 재조회하거나 예약을 며칠 늦게 처음 읽어도 동일한 활성 상태로 수렴한다.
         assertEquals(result, UserSettingsPolicy.synchronize(result, F.policy(), midnight))
         assertEquals(result, UserSettingsPolicy.synchronize(pending, F.policy(), midnight.plusDays(2)))
     }
 
+    /** 새로 예약한 시간대가 더 이른 날짜를 가리켜도 이전 시간대의 자정까지 승격을 보류하는지 확인한다. */
     @Test
     fun `예약 timezone으로 미리 자정을 계산하지 않는다`() {
+        // 날짜 변경선 양쪽 시간대를 비교해 같은 순간에 현지 날짜가 달라지도록 한다.
         val pending = F.configured().copy(
             timezone = "America/Los_Angeles",
             pendingTimezone = "Pacific/Kiritimati",
             pendingDailySentenceCount = 8,
             pendingEffectiveDate = LocalDate.of(2026, 9, 25),
         )
+
+        // 새 시간대만 적용일에 도달했을 때와 이전 시간대도 자정을 지난 뒤를 나눠 검사한다.
         val now = LocalDateTime.parse("2026-09-25T00:30:00")
         assertEquals(pending, UserSettingsPolicy.synchronize(pending, F.policy(), now))
         assertNull(UserSettingsPolicy.synchronize(pending, F.policy(), now.plusHours(7)).pendingEffectiveDate)
@@ -126,14 +147,19 @@ class UserSettingsPolicyTest {
         assertEquals(LocalDate.of(2026, 9, 24), result.pendingEffectiveDate)
     }
 
+    /** 서로 다른 필드를 예약하는 연속 PATCH가 처음 예약의 값과 적용일을 지우지 않는지 확인한다. */
     @Test
     fun `여러 PATCH는 누락된 예약값을 유지한다`() {
         val first = UserSettingsPolicy.change(
             F.configured(), UserSettingsChange(learningLanguage = "en", dailySentenceCount = 8), F.policy(), F.now,
         )
+
+        // 첫 PATCH의 결과를 상태로 넘기고 두 번째 요청에서 듣기 목표만 제공한다.
         val second = UserSettingsPolicy.change(
             first, UserSettingsChange(dailyListeningGoalCount = 9), F.policy(), F.now.plusMinutes(1),
         )
+
+        // 먼저 예약한 언어와 쓰기 목표, 나중에 요청한 듣기 목표가 모두 남아야 한다.
         assertEquals("en", second.pendingLearningLanguage); assertEquals(8, second.pendingDailySentenceCount)
         assertEquals(9, second.pendingDailyListeningGoalCount)
         assertEquals(first.pendingEffectiveDate, second.pendingEffectiveDate)
@@ -157,8 +183,10 @@ class UserSettingsPolicyTest {
         assertEquals(5, result.pendingDailySentenceCount); assertNotNull(result.pendingEffectiveDate)
     }
 
+    /** 부분 PATCH의 비교 대상은 요청·예약·활성 순으로 우선하며 언어 코드의 대소문자는 무시하는지 확인한다. */
     @Test
     fun `언어쌍은 요청 예약 활성 순서로 판단하고 대소문자를 무시한다`() {
+        // 아직 예약이 없으면 현재 학습 언어와 같은 코드의 대소문자·공백 변형을 거부한다.
         for (value in listOf("ja", "JA", " ja ")) {
             assertFailsWith<LearningBusinessException> {
                 UserSettingsPolicy.change(
@@ -166,6 +194,8 @@ class UserSettingsPolicyTest {
                 )
             }
         }
+
+        // 학습 언어 예약이 생긴 뒤에는 활성 코드 ja 대신 예약된 en과 충돌하는지 검증한다.
         val pending =
             F.configured().copy(pendingLearningLanguage = "en", pendingEffectiveDate = LocalDate.of(2026, 9, 25))
         assertFailsWith<LearningBusinessException> {
@@ -190,8 +220,10 @@ class UserSettingsPolicyTest {
         ); assertFalse(result.configured)
     }
 
+    /** 쓰기·말하기·듣기 목표의 활성값과 적용 전 예약이 각각 자신의 정책 범위로 보정되는지 확인한다. */
     @Test
     fun `활성값과 미래 예약값 세 종류를 정책 범위로 보정한다`() {
+        // 미래 적용일을 두어 승격되지 않아도 예약 목표 자체가 보정되는지 확인할 수 있게 한다.
         val current = F.configured().copy(
             dailySentenceCount = 50,
             dailySpeakingGoalMinutes = 1,
@@ -201,10 +233,13 @@ class UserSettingsPolicyTest {
             pendingDailyListeningGoalCount = 0,
             pendingEffectiveDate = LocalDate.of(2027, 1, 1),
         )
+
+        // 상한과 하한을 오가는 입력을 같은 조회에서 보정한 뒤 활성값과 예약값을 따로 비교한다.
         val next = UserSettingsPolicy.synchronize(current, F.policy(), F.now)
         assertEquals(20, next.dailySentenceCount); assertEquals(3, next.dailySpeakingGoalMinutes); assertEquals(
             20, next.dailyListeningGoalCount,
         )
+
         assertEquals(1, next.pendingDailySentenceCount); assertEquals(
             20, next.pendingDailySpeakingGoalMinutes,
         ); assertEquals(1, next.pendingDailyListeningGoalCount)
@@ -218,6 +253,7 @@ class UserSettingsPolicyTest {
         assertEquals(current, UserSettingsPolicy.synchronize(current, policy, F.now))
     }
 
+    /** 기존 설정의 PATCH 필드가 형식 또는 목표 범위를 벗어나면 동일한 설정 오류를 반환하는지 확인한다. */
     @Test
     fun `잘못된 언어 timezone voice speed와 목표는 거부한다`() {
         val cases = listOf(
@@ -236,6 +272,8 @@ class UserSettingsPolicyTest {
             UserSettingsChange(dailyListeningGoalCount = 0),
             UserSettingsChange(dailyListeningGoalCount = 21),
         )
+
+        // 입력마다 같은 유효 상태에서 시작해 이전 시도에 의존하지 않고 오류 코드를 확인한다.
         cases.forEach {
             assertEquals(
                 UserSettingsPolicy.INVALID,
@@ -244,14 +282,17 @@ class UserSettingsPolicyTest {
                 }.code,
             )
         }
+
         // Java String.isBlank와 Kotlin isBlank의 NBSP 차이까지 원본 규칙에 맞춘다.
         val nbsp =
             UserSettingsPolicy.change(F.configured(), UserSettingsChange(speakingVoiceId = "\u00a0"), F.policy(), F.now)
         assertEquals("\u00a0", nbsp.speakingVoiceId)
     }
 
+    /** 쓰기·말하기·듣기의 목표를 각 허용 구간 끝에 지정해 기존 사용자의 예약으로 받아들이는지 확인한다. */
     @Test
     fun `목표의 최소 및 최대 경계를 모두 허용한다`() {
+        // 모든 하한을 먼저, 같은 정책의 모든 상한을 이어서 적용해 경계값 포함 여부를 확인한다.
         for ((w, s, l) in listOf(Triple(1, 3, 1), Triple(20, 20, 20))) {
             val next = UserSettingsPolicy.change(
                 F.configured(),
@@ -259,6 +300,7 @@ class UserSettingsPolicyTest {
                 F.policy(),
                 F.now,
             )
+
             assertEquals(w, next.pendingDailySentenceCount); assertEquals(
                 s, next.pendingDailySpeakingGoalMinutes,
             ); assertEquals(l, next.pendingDailyListeningGoalCount)

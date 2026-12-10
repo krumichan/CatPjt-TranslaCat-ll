@@ -5,6 +5,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class WritingPersonalizationPromptTest {
+    /** 현재 언어의 최근 근거와 저장 난이도는 전달하며 언어 귀속이 불명확한 누적 신호는 현재 요청과 레거시 재생성 양쪽에서 제외하는지 확인한다. */
     @Test
     fun `언어 귀속 불명 누적 약점과 성취는 생성 요청에서 제외하고 기존 band와 현재 근거는 보존한다`() {
         // 준비: 실제 요청 fixture에 다른 언어에서 왔을 수 있는 누적 signal을 넣는다.

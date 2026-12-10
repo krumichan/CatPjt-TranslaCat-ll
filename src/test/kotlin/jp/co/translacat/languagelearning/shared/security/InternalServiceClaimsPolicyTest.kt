@@ -31,6 +31,7 @@ class InternalServiceClaimsPolicyTest {
         }
     }
 
+    /** 고정 시각에서 만료·미래 발급·최대 수명 위반을 각각 검사해 서비스 권한을 발급하지 않는지 확인한다. */
     @Test
     fun `만료 미래 발급 과도한 TTL은 거부한다`() {
         assertNull(
@@ -59,6 +60,7 @@ class InternalServiceClaimsPolicyTest {
         assertNull(InternalServiceClaimsPolicy.validate(valid.copy(expiresAt = null), settings, now))
     }
 
+    /** 같은 서비스 토큰의 만료 시각만 바꿔 과거 4초는 허용하고 6초는 거부하는지 확인한다. */
     @Test
     fun `clock skew는 설정된 범위까지만 허용한다`() {
         assertNotNull(

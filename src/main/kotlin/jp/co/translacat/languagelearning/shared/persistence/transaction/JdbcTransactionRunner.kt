@@ -26,12 +26,14 @@ internal class JdbcTransactionRunner(
     // 공유 IO 풀의 실행 동시성만 제한한다. 별도 executor의 종료 관리는 필요 없다.
     private val dispatcher = Dispatchers.IO.limitedParallelism(maximumConcurrency)
 
-    /** 수동 조회도 명시적인 DB/실행 컨텍스트를 사용하며, 기존 트랜잭션에 중첩하지 않는다. */
+    /** 지정 DB의 독립 읽기 전용 트랜잭션에서 작업을 한 번 실행해 결과를 반환한다. 기존 트랜잭션이 없어야 하며 취소와 SQL 오류는 그대로 전파된다. */
     suspend fun <T> read(block: () -> T): T {
         check(TransactionManager.currentOrNull() == null) { "실행 중인 트랜잭션에 읽기 작업을 중첩할 수 없습니다." }
         return withContext(dispatcher) {
             val context = currentCoroutineContext()
             check(TransactionManager.currentOrNull() == null) { "JDBC 실행 스레드에 트랜잭션이 남아 있습니다." }
+
+            // JDBC 스레드에서 이전 실행의 컨텍스트가 없는지 확인한 뒤 시간을 제한한 읽기 트랜잭션을 한 번 연다.
             transaction(db = database, readOnly = true) {
                 maxAttempts = 1
                 queryTimeout = queryTimeoutSeconds
@@ -67,6 +69,8 @@ internal class JdbcTransactionRunner(
                         result
                     }
                 }
+
+            // 컨텍스트와 연결 범위 밖에서 재시도를 판정해 실패한 트랜잭션의 잠금을 잡은 채 다음 시도를 기다리지 않는다.
             } catch (failure: SQLException) {
                 attempt += 1
                 if (attempt >= maximumLockAttempts || !MySqlLockRetry.isRetryable(failure)) throw failure

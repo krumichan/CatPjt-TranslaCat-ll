@@ -29,11 +29,17 @@ internal class WritingDifficultyRecovery(
         return true
     }
 
-    /** 일치하는 새 거부가 두 건 모이면 다음 라운드의 방향을 정한다. */
+    /** 이번 라운드에서 갱신된 같은 방향의 확정 거부가 두 건 이상이면 다음 생성에 적용한다. 예산과 상반된 증거도 확인한다. */
     fun selectAfterRound(attempt: Int, attemptLimit: Int): Boolean {
-        if ((!useRemainingRounds && direction != null) || attempt >= attemptLimit || lastObservedAttempt != attempt) {
+        if (
+            (!useRemainingRounds && direction != null)
+            || attempt >= attemptLimit
+            || lastObservedAttempt != attempt
+        ) {
             return false
         }
+
+        // 기회가 남아 있는지 먼저 확인해야 유효한 수치라도 마지막 시도 이후에 불필요한 방향을 만들지 않는다.
         val lower = observed.filterKeys { it < targetBand }.values.sum()
         val higher = observed.filterKeys { it > targetBand }.values.sum()
         val selected = when {
@@ -50,18 +56,24 @@ internal class WritingDifficultyRecovery(
             }
             return false
         }
+
+        // 선택의 근거를 복사한 뒤 번역의 새 라운드에 쓸 관측만 비워 이전 방향과 새로운 증거를 구분한다.
         direction = selected
         appliedObservations = observed.toMap()
         if (useRemainingRounds) observed.clear()
         return true
     }
 
-    /** 적용 중인 방향과 선택 근거만 전달하고 원문이나 모델 응답은 포함하지 않는다. */
+    /** 정해진 보정 방향과 난이도별 집계를 프롬프트에 전달한다. 아직 방향을 고르지 못했으면 null이다. */
     fun payload(): JsonObject? {
         val selected = direction ?: return null
 
+        // 적용된 관측만 밴드 순서로 직렬화해 이후 라운드의 변경과 무관한 근거를 전달한다.
         return buildJsonObject {
-            put("policyVersion", if (useRemainingRounds) "writing-translation-difficulty-control-v2" else "writing-difficulty-control-v1")
+            put(
+                "policyVersion",
+                if (useRemainingRounds) "writing-translation-difficulty-control-v2" else "writing-difficulty-control-v1"
+            )
             put("direction", selected)
             put("targetBand", targetBand)
             put(

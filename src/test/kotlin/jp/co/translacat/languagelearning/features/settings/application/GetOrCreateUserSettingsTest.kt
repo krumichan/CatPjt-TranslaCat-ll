@@ -16,14 +16,20 @@ import java.time.LocalDateTime
 import kotlin.test.*
 
 class GetOrCreateUserSettingsTest {
+    /** 기존 설정이 없는 사용자를 잠근 뒤 현재 정책과 호환 기본값으로 행을 하나 만드는 순서를 확인한다. */
     @Test
     fun `첫 설정은 현재 정책과 기존 BE의 정적 기본값을 사용한다`() = runBlocking {
         val fake = FakeUnitOfWork()
+
         val actual = GetOrCreateUserSettings(fake).execute(123)
+
+        // 정책 조회와 INSERT가 사용자 잠금 이후에만 일어나야 최초 생성 경쟁을 막을 수 있다.
         assertEquals(listOf("transaction", "learner-lock", "find", "policy", "create"), fake.calls)
         assertEquals(7, actual.dailySentenceCount)
         assertEquals(8, actual.dailySpeakingGoalMinutes)
         assertEquals(9, actual.dailyListeningGoalCount)
+
+        // 정책값과 별개인 고정 기본값, 아직 설정하지 않은 언어, 사용자 감사 주체도 비교한다.
         assertEquals("Asia/Tokyo", actual.timezone)
         assertEquals("marin", actual.speakingVoiceId)
         assertEquals("NORMAL", actual.speakingPlaybackSpeed)
@@ -49,10 +55,13 @@ class GetOrCreateUserSettingsTest {
         assertEquals(listOf("transaction", "learner-lock", "find"), fake.calls)
     }
 
+    /** 원시 조회는 범위를 벗어난 현재 목표와 날짜가 지난 예약까지 저장값 그대로 반환하는지 확인한다. */
     @Test
     fun `기존 사용자 값과 과거 날짜의 pending도 이번 조회에서는 그대로 반환한다`() = runBlocking {
         val fake = FakeUnitOfWork()
         val service = GetOrCreateUserSettings(fake)
+
+        // 빈 행을 만든 뒤 승격 가능한 과거 예약을 저장해 일반 GET의 동기화 동작과 구별한다.
         fake.existing = service.execute(123).copy(
             originLanguage = "ko",
             learningLanguage = "ja",
@@ -66,6 +75,7 @@ class GetOrCreateUserSettingsTest {
             pendingDailyListeningGoalCount = 70,
             pendingEffectiveDate = LocalDate.of(2000, 1, 1),
         )
+
         val expected = fake.existing
         assertEquals(expected, service.execute(123))
         assertTrue(service.execute(123).configured)
@@ -133,8 +143,11 @@ class GetOrCreateUserSettingsTest {
                     return existing
                 }
 
+                /** 최초 생성의 호출과 감사 정보를 가짜 저장소에 기록하고 이후 조회에서 같은 행을 반환한다. */
                 override fun create(settings: NewUserSettings): UserSettings {
                     calls += "create"
+
+                    // 초기화에 받은 목표·시각을 옮긴다. 아직 설정하지 않은 언어와 예약 필드는 비어 있어야 한다.
                     return UserSettings(
                         id = 1,
                         userId = settings.userId,

@@ -7,6 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SettingsTableMappingTest {
+    /** 초기 설정 스키마와 설명 언어 추가 마이그레이션을 합쳐 현재 Exposed 열·null 계약을 확인한다. */
     @Test
     fun `네 테이블의 컬럼과 null 허용 여부가 V001과 V037 추가 열에 일치한다`() {
         // 준비: 적용된 과거 migration은 그대로 두고 추가 migration의 열까지 비교한다.
@@ -35,6 +36,8 @@ class SettingsTableMappingTest {
                     body,
                 ).associate { it.groupValues[1] to !it.groupValues[2].contains("NOT NULL") }
             assertTrue(expected.isNotEmpty())
+
+            // 후속 migration의 nullable 열은 사용자 설정에만 추가한다. 나머지 테이블은 초기 선언 그대로 검증한다.
             val currentExpected = if (table == UserSettingsTable) expected + additionalColumns else expected
             assertEquals(currentExpected, table.columns.associate { it.name to it.columnType.nullable }, table.tableName)
         }

@@ -35,6 +35,7 @@ import kotlin.test.assertTrue
 
 /** 단일 JVM 실행의 관측값이며 시간·heap 차이에 성능 임계값을 부여하지 않는다. */
 class GrowthPersistenceIntegrationTestEvidencePerformance {
+    /** 같은 DB와 사용자에서 500개 전체 보고서와 25개 메타데이터 첫 페이지의 SQL 수·응답 크기를 관측한다. 시간과 heap은 해당 실행의 값만 기록한다. */
     @Test
     fun `500개 원본에서 기존 전체 report와 제한된 근거 조회의 비용을 비교한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->

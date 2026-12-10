@@ -29,6 +29,7 @@ class GrowthProjectionTest {
     private suspend fun apply(work: MemoryGrowthUnitOfWork, change: GrowthChange, user: Long = 123) =
         work.write(user) { GrowthProjector(records).apply(user, change, now) }
 
+    /** 쓰기 평가 한 건에서 프로필 평가 횟수, 키워드 숙련도, 신호와 기존 기준점 활동이 동기화되는지 확인한다. */
     @Test
     fun `Writing 점수 signal mastery를 같은 업무 트랜잭션에 반영한다`() = runBlocking {
         // 준비
@@ -45,6 +46,7 @@ class GrowthProjectionTest {
         assertEquals(1, work.state.activities.size)
     }
 
+    /** 같은 쓰기 단위에서 뒤 신호의 입력 검증이 실패하면 먼저 계산했던 점수와 숙련도가 롤백되는지 검증한다. */
     @Test
     fun `뒤 업무 실패는 앞 점수와 mastery를 롤백한다`() = runBlocking {
         // 준비
@@ -61,10 +63,13 @@ class GrowthProjectionTest {
         }
         assertEquals(0, work.state.profile(123)!!.evaluationCount)
         assertTrue(work.state.masteries.isEmpty())
+
+        // 롤백을 확인한 뒤 같은 평가를 정상 경로로 다시 반영해 업무 자체가 유효함을 확인한다.
         apply(work, change())
         assertEquals(1, work.state.profile(123)!!.evaluationCount)
     }
 
+    /** 같은 결과를 두 사용자에게 각각 반영해 평가 수가 계정별로 계산되는지 확인한다. */
     @Test
     fun `다른 사용자의 동일 업무 점수는 독립적이다`() = runBlocking {
         // 준비
@@ -118,13 +123,17 @@ class GrowthProjectionTest {
         ); assertTrue(work.state.masteries.isEmpty())
     }
 
+    /** 키워드 선택만 했을 때의 표시 점수와 첫 실제 평가를 비교해 선택 수와 평가 수가 독립인지 검사한다. */
     @Test
     fun `선택과 평가 횟수는 분리되고 첫 평가가 기본 50과 blend되지 않는다`() {
         val work = MemoryGrowthUnitOfWork();
         val p = GrowthProjector(work.state)
-        p.apply(123, GrowthChange.KeywordsSelected(day, listOf("x")), now); assertEquals(
+        p.apply(123, GrowthChange.KeywordsSelected(day, listOf("x")), now);
+        assertEquals(
             50.0, work.state.mastery(123, "x")!!.score,
         )
+
+        // 평가를 보내기 전에 기본값을 관측해 첫 평가가 선택 이벤트의 50점과 혼합됐는지 판단한다.
         p.apply(123, change(80.0, keys = listOf("x")), now)
         val m = work.state.mastery(123, "x")!!; assertEquals(80.0, m.score); assertEquals(
             1, m.selectedCount,
@@ -173,6 +182,7 @@ class GrowthProjectionTest {
         assertFailsWith<GrowthConflict> { p.execute(123, "old", 90.0, day, now.minusHours(3), now.minusHours(1)) }
     }
 
+    /** 공식 Speaking에서 활동 지표와 표현 근거를 같이 기록하고 Writing 점수 프로필을 만들지 않는지 검증한다. */
     @Test
     fun `Speaking 공식 결과의 activity metric evidence는 함께 반영된다`() {
         runBlocking {
@@ -182,8 +192,11 @@ class GrowthProjectionTest {
                 activity("EVALUATED").copy(overallScore = 80.0, evaluationConfidence = 0.9), listOf(metric), true, 0.8,
                 listOf(EvidenceFact("FLUENCY", " hesitation ", "weakness", 0.9, "연결 연습")),
             )
+
+            // 공식 이벤트를 한 번 반영한 뒤 활동·연결된 지표·표현 근거를 각각 조회한다.
             apply(work, fact)
-            val a = work.state.activity(123, "SPEAKING", "51")!!; assertEquals(listOf(metric), work.state.metrics(a.id))
+            val a = work.state.activity(123, "SPEAKING", "51")!!;
+            assertEquals(listOf(metric), work.state.metrics(a.id))
             val evidence = work.state.evidence(123, "SPEAKING", "hesitation", "WEAKNESS")!!; assertEquals(
             1, evidence.evidenceCount,
         ); assertEquals(0.8, evidence.weightedEvidence)
@@ -191,6 +204,7 @@ class GrowthProjectionTest {
         }
     }
 
+    /** 근거 부족 Speaking은 그 상태의 활동만 보존하고 공식 지표와 표현 근거를 추가하지 않는지 검증한다. */
     @Test
     fun `근거 부족 Speaking은 공식 metric과 evidence를 만들지 않는다`() {
         runBlocking {
@@ -199,11 +213,15 @@ class GrowthProjectionTest {
                 activity("INSUFFICIENT_EVIDENCE"), listOf(GrowthMetric("FLUENCY", "EVALUATED", 70.0, 0.2, null)), false,
                 0.0, listOf(EvidenceFact("FLUENCY", "x", null, 0.2, null)),
             )
-            apply(work, fact); assertTrue(work.state.metricRows.isEmpty()); assertTrue(work.state.evidence.isEmpty())
+            apply(work, fact);
+
+            assertTrue(work.state.metricRows.isEmpty());
+            assertTrue(work.state.evidence.isEmpty())
             assertEquals("INSUFFICIENT_EVIDENCE", work.state.activity(123, "SPEAKING", "51")!!.status)
         }
     }
 
+    /** 코칭 완료 활동은 점수 프로필이나 공식 지표·근거와 독립적으로 기록되는지 검증한다. */
     @Test
     fun `코칭은 완료 Activity만 만들며 점수 Profile과 분리된다`() {
         runBlocking {
@@ -211,12 +229,16 @@ class GrowthProjectionTest {
             val fact = GrowthChange.ActivityRecorded(
                 activity("COMPLETED").copy(metadataJson = "{\"resultKind\":\"SESSION_COACHING\"}"), null,
             )
-            apply(work, fact); assertNull(work.state.profile(123)); assertTrue(
+            apply(work, fact);
+
+            assertNull(work.state.profile(123));
+            assertTrue(
             work.state.evidence.isEmpty(),
         ); assertTrue(work.state.metricRows.isEmpty())
         }
     }
 
+    /** 확정된 평가 활동은 나중에 도착한 진행 이벤트의 변경을 거절하고 저장 상태를 보존하는지 검증한다. */
     @Test
     fun `확정 Activity를 늦은 상태 이벤트가 되돌리면 트랜잭션을 거부한다`() {
         runBlocking {
@@ -227,6 +249,8 @@ class GrowthProjectionTest {
                     activity("EVALUATED").copy(overallScore = 80.0, evaluationConfidence = 0.9), null,
                 ),
             )
+
+            // 정상 평가 상태를 먼저 확정하고 같은 참조의 과거 진행 상태를 적용해도 되돌릴 수 없는지 확인한다.
             assertFailsWith<GrowthConflict> { apply(work, GrowthChange.ActivityRecorded(activity(), null)) }
             assertEquals("EVALUATED", work.state.activity(123, "SPEAKING", "51")!!.status)
         }
@@ -253,6 +277,7 @@ class GrowthProjectionTest {
         ); assertEquals("old", n.recommendedFocus); assertEquals("FLUENCY", n.metricType)
     }
 
+    /** 비활성 사용자가 성장 쓰기를 시도할 때 접근 오류가 나고 프로필이 저장되지 않는지 검증한다. */
     @Test
     fun `비활성 learner는 성장 자료를 변경하지 않는다`() {
         runBlocking {
@@ -266,6 +291,7 @@ class GrowthProjectionTest {
         }
     }
 
+    /** 지정 사용자·날짜·출처의 활동만 첫 페이지와 후속 커서로 나누고 마지막에는 커서가 없는지 검증한다. */
     @Test
     fun `activity 조회는 사용자 날짜 source 및 커서 경계를 유지한다`() {
         runBlocking {
@@ -275,16 +301,21 @@ class GrowthProjectionTest {
             val q = QueryGrowth(work);
             val first = q.activities(123, "SPEAKING", day, day, 0)
             assertEquals(25, first.activities.size);
+
+            // 첫 페이지 이후에는 반환받은 커서를 사용해 같은 사용자와 출처에서 누락 없이 이어지는지 확인한다.
             val second = q.activities(123, "SPEAKING", day, day, first.nextAfterId!!)
             assertEquals(2, second.activities.size); assertNull(second.nextAfterId)
             assertTrue(q.activities(123, "READING", day, day, 0).activities.isEmpty())
         }
     }
 
+    /** 일 마이크로초 정밀도 차이가 있는 상태 변경을 허용하면서 최초에 저장한 시작 시각을 유지하는지 확인한다. */
     @Test
     fun `DB 시간의 일 마이크로초 정밀도 차이는 상태 전이를 막지 않는다`() {
         val work = MemoryGrowthUnitOfWork();
         val p = GrowthProjector(work.state); p.apply(123, GrowthChange.ActivityRecorded(activity(), null), now)
+
+        // 동일 활동의 시작 시각에 저장 정밀도 단위만 더한 뒤 상태 변경과 원래 시각을 각각 확인한다.
         p.apply(
             123,
             GrowthChange.ActivityRecorded(

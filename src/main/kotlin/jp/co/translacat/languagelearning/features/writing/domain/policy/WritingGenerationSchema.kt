@@ -12,9 +12,12 @@ internal object WritingGenerationSchema {
         ).jsonObject
     }
 
+    /** 후보의 기본 스키마를 각 요청의 원문 언어·밴드·유형·키워드 제한에 맞춰 좁힌다. 기본 리소스는 다음 요청에 공유한다. */
     fun build(request: JsonObject, type: WritingType, band: Int, originLanguage: String): JsonObject {
         val spec = WritingDifficultyPolicy.spec(originLanguage, type, band)
         val plan = WritingDiversityPolicy.plan(request)
+
+        // 매 요청의 허용 장면과 의도를 기본 속성의 복사본에 적용한다.
         val definitions = base.getValue("\$defs").jsonObject.toMutableMap()
         definitions["ScenarioCategory"] = patch(
             definitions.getValue("ScenarioCategory").jsonObject,
@@ -24,6 +27,8 @@ internal object WritingGenerationSchema {
             definitions.getValue("CommunicativeIntent").jsonObject,
             "enum" to strings(plan.allowedIntents),
         )
+
+        // 실제 후보 필드에는 원문 문자권·길이·설명 길이를 분리해 적용한다.
         val draft = definitions.getValue("WritingDraft").jsonObject.toMutableMap()
         val fields = draft.getValue("properties").jsonObject.toMutableMap()
         val origin = fields.getValue("originText").jsonObject
@@ -42,6 +47,8 @@ internal object WritingGenerationSchema {
             fields.getValue("focusReason").jsonObject,
             "maxLength" to JsonPrimitive(spec.noteMaxCharacters),
         )
+
+        // 지정 키워드가 있을 때만 선택을 요구하고 안내 필드는 유형별 항목 수·길이를 적용한다.
         val keywords = fields.getValue("keywords").jsonObject.toMutableMap()
         if (plan.eligibleKeywordKeys.isEmpty()) keywords["maxItems"] = JsonPrimitive(0)
         else {
@@ -72,6 +79,8 @@ internal object WritingGenerationSchema {
             )
             fields[name] = JsonObject(guidance)
         }
+
+        // 제한이 적용된 후보 정의만 기본 스키마에 다시 연결한다.
         draft["properties"] = JsonObject(fields)
         definitions["WritingDraft"] = JsonObject(draft)
         return patch(base, "\$defs" to JsonObject(definitions))
