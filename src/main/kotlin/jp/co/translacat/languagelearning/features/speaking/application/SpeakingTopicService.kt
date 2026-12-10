@@ -27,8 +27,11 @@ internal class SpeakingTopicService(private val work: SpeakingUnitOfWork) {
             }
         }
 
+    /** 지정한 주제의 전달된 속성만 갱신하고 저장된 결과를 반환한다. ID에 해당하는 주제가 없으면 업무 오류를 전달한다. */
     suspend fun update(topicId: Long, change: SpeakingTopicChange): SpeakingTopic = work.catalogWrite {
         val topic = records.topic(topicId) ?: throw SpeakingFailure("SPEAKING_TOPIC_NOT_FOUND")
+
+        // 원래 주제를 읽은 뒤 전달되지 않은 속성을 그대로 보존한다.
         records.saveTopic(
             topic.copy(
                 title = change.title?.takeIf(String::isNotBlank)?.trim() ?: topic.title,
@@ -46,6 +49,7 @@ internal class SpeakingTopicService(private val work: SpeakingUnitOfWork) {
         seeds().forEach { if ((it.topicCode to it.version) !in existing) records.saveTopic(it) }
     }
 
+    /** 최초 주제 코드·표시 순서·추천 난이도와 선발화 모드를 가진 기본 목록을 만든다. 이미 저장한 항목은 호출자가 건너뛴다. */
     private fun seeds(): List<SpeakingTopic> {
         fun seed(code: String, title: String, description: String, level: String, userFirst: Boolean, order: Int) =
             SpeakingTopic(

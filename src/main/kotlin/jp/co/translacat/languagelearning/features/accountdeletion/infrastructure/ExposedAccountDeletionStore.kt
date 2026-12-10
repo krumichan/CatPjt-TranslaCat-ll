@@ -41,13 +41,17 @@ internal class ExposedAccountDeletionStore(
         status == null || status == "ACTIVE"
     }
 
+    /** 삭제 시작을 계정 잠금 아래 멱등하게 기록하고 정리할 음성 키를 보존한다. 다른 작업 ID가 이미 있으면 409이며, 성공하면 메모리 정리에 필요한 말하기 세션 ID가 나온다. */
     override suspend fun prepare(userId: Long, operationId: String, requestedAt: Instant): List<String> = transactions.write {
         // 일반 업무 저장과 같은 learner 잠금 아래 계정을 먼저 고정하고 재활성화를 금지한다.
         lock(userId)
         val previous = sql.query("SELECT operation_id FROM language_learning_account_deletion WHERE user_id=? FOR UPDATE", userId) {
             it.getString(1)
         }.singleOrNull()
-        if (previous != null && previous != operationId) throw AccountDeletionFailure("ACCOUNT_DELETION_CONFLICT", 409)
+
+        // 같은 작업의 재호출은 상태를 초기화하지 않는다. 다른 작업이 먼저 시작됐으면 정리 목록을 바꾸지 않고 거절한다.
+        if (previous != null && previous != operationId)
+            throw AccountDeletionFailure("ACCOUNT_DELETION_CONFLICT", 409)
         if (previous == null) {
             sql.update("INSERT INTO language_learning_account_deletion(user_id,operation_id,status,requested_at,updated_at) VALUES(?,?,'PENDING',?,?)",
                 userId, operationId, Timestamp.from(requestedAt), now())
@@ -88,11 +92,14 @@ internal class ExposedAccountDeletionStore(
         Unit
     }
 
+    /** 소유자의 삭제 작업을 마무리한다. 작업 ID가 맞아야 하며 음성 객체나 진행 중 쓰기가 남으면 PENDING을 반환한다. 완료한 작업의 재호출은 완료 상태를 읽는다. */
     override suspend fun finish(userId: Long, operationId: String): AccountDeletionResponse = transactions.write {
         lock(userId)
         val status = sql.query("SELECT status FROM language_learning_account_deletion WHERE user_id=? AND operation_id=? FOR UPDATE",
             userId, operationId) { it.getString(1) }.singleOrNull()
             ?: throw AccountDeletionFailure("ACCOUNT_DELETION_CONFLICT", 409)
+
+        // 작업을 잠근 뒤 미완료 객체와 쓰기 의도를 함께 확인한다. 외부 저장소 검증이 끝나지 않은 상태에서 SQL 데이터를 지우지 않는다.
         val pending = maxOf(sql.count("SELECT COUNT(*) FROM language_learning_account_deletion_object WHERE operation_id=? AND completed=FALSE",
             operationId), activeCount(userId))
         if (status == "COMPLETED") return@write AccountDeletionResponse(operationId, userId, status, 0)
@@ -102,18 +109,25 @@ internal class ExposedAccountDeletionStore(
         purgeAccountLearningData(userId)
         sql.update("DELETE FROM language_learning_audio_write WHERE user_id=?", userId)
         sql.update("DELETE FROM language_learning_account_deletion_object WHERE operation_id=?", operationId)
+
+        // 개인 행과 작업용 키 정리가 끝나면 같은 트랜잭션에서 사용자와 작업 상태를 완료로 표시한다.
         sql.update("UPDATE language_learning_learner SET status='DELETED',updated_at=? WHERE user_id=?", now(), userId)
         sql.update("UPDATE language_learning_account_deletion SET status='COMPLETED',updated_at=? WHERE user_id=? AND operation_id=?",
             now(), userId, operationId)
         AccountDeletionResponse(operationId, userId, "COMPLETED", 0)
     }
 
+    /** 활성 계정의 음성 쓰기 의도를 잠금 아래 기록한다. 다른 계정의 키 또는 마치지 않은 기존 쓰기는 409이며, 종료나 결과 불명을 별도 호출로 기록한다. */
     override suspend fun beginAudioWrite(userId: Long, value: AccountDeletionObject) = transactions.write {
         lock(userId).requireActive()
+
+        // 계정 삭제 여부를 먼저 판정한 뒤 객체 키를 잠근다. 이미 정리 중인 계정의 신규 쓰기 등록을 막는다.
         val prior = sql.query("SELECT user_id,lease_until FROM language_learning_audio_write WHERE store_kind=? AND object_key=? FOR UPDATE",
             value.kind, value.key) { it.getLong(1) to it.getTimestamp(2)?.toInstant() }.singleOrNull()
         if (prior != null && prior.first != userId) throw AccountDeletionFailure("AUDIO_OWNER_CONFLICT", 409)
         if (prior?.second != null) throw AccountDeletionFailure("AUDIO_WRITE_BUSY", 409)
+
+        // 기존 키의 소유권과 진행 상태를 검사한 뒤 쓰기 의도를 기록한다. 완료된 같은 소유자 키는 다시 사용할 수 있다.
         if (prior == null) {
             sql.update("INSERT INTO language_learning_audio_write(store_kind,object_key,user_id,lease_until) VALUES(?,?,?,?)",
                 value.kind, value.key, userId, Timestamp.from(clock.instant().plusSeconds(120)))

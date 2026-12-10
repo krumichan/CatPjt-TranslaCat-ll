@@ -16,6 +16,7 @@ class SpeakingStateIntegrationTest {
     private val clock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
 
     /** 準備中の音読を所有者の通常取得と学習履歴から隠し、開いた後だけ録音を許可する。 */
+    /** 자동 준비의 따라읽기를 예약 소유자에게만 연결한다. 시작 전에는 문제 제출을 막고, 시작 후 두 발화로 유효한 한 문제 평가만 예약하는지 확인한다. */
     @Test
     fun preparedReadAloudIsOwnerScopedAndAllowsOnlyItsOnePreparedProblem() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -44,6 +45,8 @@ class SpeakingStateIntegrationTest {
                 assertEquals("SESSION_NOT_FOUND", assertFailsWith<SpeakingFailure> {
                     SpeakingSessionState(work).submitProblem(719, prepared.id, 1)
                 }.code)
+
+                // 예약이 노출되지 않음을 확인한 뒤 시작 상태로 바꿔 허용되는 문제 경계를 대조한다.
                 work.write(719) { records.saveSession(prepared.copy(status = SpeakingSessionStatus.IN_PROGRESS)) }
                 assertEquals("EVALUATION_FAILED", assertFailsWith<SpeakingFailure> {
                     SpeakingSessionState(work).submitProblem(719, prepared.id, 2)
@@ -67,6 +70,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 신고 보관 연장이 먼저 확정된 객체는 삭제 대상에서 제외하고 새 풀에서 회수한 동일 객체의 삭제 권한만 완료할 수 있는지 확인한다. */
     @Test
     fun `삭제 소유권은 신고 보관 연장과 직렬화되고 새 pool 회수 뒤 늦은 완료를 거부한다`() = LocalScratchMysql.use { db ->
         var old: SpeakingAudioDeleteClaim? = null
@@ -125,6 +129,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 파일 삭제 실패를 진단과 대기 상태로 남기고 회수 실행에서 같은 객체만 다시 삭제하며 새 만료 객체를 조기에 지우지 않는지 확인한다. */
     @Test
     fun `물리 삭제 실패는 안전한 진단과 영속 대기를 남기고 재시도에서 같은 객체만 지운다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -163,6 +168,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 발화 작업 권한의 만료를 수동 재시도 대상으로 복구하며, 호출을 자동으로 시작하거나 늦은 기존 결과를 수용하지 않는지 확인한다. */
     @Test
     fun `만료 turn 소유권은 모델을 자동 호출하지 않고 수동 재시도 가능한 상태로 복구한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -192,6 +198,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 잠정 시작의 첫 실패가 일일 집계·키워드 선택에 남지 않고, 같은 ID의 성공만 한 번 저장되며 다른 사용자에게 공개되지 않는지 확인한다. */
     @Test
     fun `시작 실패는 일일 집계와 키워드 선택에 남지 않고 성공 commit만 공개된다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -254,6 +261,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 시작 작업의 만료 이후 새 연결에서 권한을 회수해 이전 성공·실패를 차단하고 새 작업자의 결과만 공개하는지 확인한다. */
     @Test
     fun `새 pool에서 만료 opening lease를 회수하면 이전 프로세스의 공개 결과를 거부한다`() = LocalScratchMysql.use { db ->
         var old: SpeakingOpeningClaim? = null
@@ -289,6 +297,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 재녹음 실패나 이전 번호의 늦은 결과가 기존 발화를 덮어쓰지 않으며, 유효한 교체 뒤에만 새 번호와 누적 시간을 반영하는지 확인한다. */
     @Test
     fun `재녹음 실패와 오래된 revision은 기존 발화를 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -331,6 +340,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 따라읽기 제출에서 근거 발화와 문제 평가를 한 번 고정하고, 중복 제출·후속 녹음 제외·재녹음에서 저장 근거를 바꾸지 못하는지 확인한다. */
     @Test
     fun `문제 제출은 증거를 고정하고 녹음 제외와 교체를 막는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -388,6 +398,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 평가 풀 재생성의 권한 회수로 기존 결과를 거절하고, 수동 재시도가 저장된 원문·정책은 유지하면서 요청 ID와 시도 수만 갱신하는지 확인한다. */
     @Test
     fun `pool 재생성 후 lease 회수는 이전 결과를 거부하고 수동 재시도는 snapshot을 유지한다`() = LocalScratchMysql.use { db ->
         var sessionId = 0L
@@ -434,6 +445,7 @@ class SpeakingStateIntegrationTest {
         }
     }
 
+    /** 실제 트랜잭션에서 결과 작성 뒤 예외를 내면 결과와 완료가 함께 롤백되고, 남은 유효 권한으로 실패를 확정할 수 있는지 확인한다. */
     @Test
     fun `평가 저장 예외는 결과와 job 완료를 함께 rollback한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -462,6 +474,8 @@ class SpeakingStateIntegrationTest {
                     assertNull(records.result(session.id, 0))
                     assertEquals(SpeakingJobStatus.RUNNING, records.job(session.id, 0)?.status)
                 }
+
+                // 롤백으로 살아 있는 같은 권한을 써서 실패 상태만 명시적으로 확정한다.
                 assertTrue(state.fail(claim))
                 assertEquals(
                     "EVALUATION_FAILED",
@@ -474,6 +488,7 @@ class SpeakingStateIntegrationTest {
     private fun work(factory: DatabaseFactory, at: Clock = clock) =
         ExposedSpeakingUnitOfWork(JdbcTransactionRunner(factory.database, 4), at)
 
+    /** 지정 소유자와 모드의 정책·언어·시작 문장을 저장하고 후속 검증에서 사용할 세션을 반환한다. */
     private suspend fun seed(
         work: SpeakingUnitOfWork, userId: Long, mode: SpeakingPracticeMode = SpeakingPracticeMode.READ_ALOUD,
     ) = work.write(userId) {
@@ -487,6 +502,8 @@ class SpeakingStateIntegrationTest {
             null, if (coaching) SpeakingResultKind.SESSION_COACHING else SpeakingResultKind.SCORED_EVALUATION,
             if (coaching) "free-session-coaching-v1" else "speaking-evaluation-policy-v2",
         )
+
+        // 결과 종류와 활성 정책을 계산한 뒤 불변 스냅샷으로서 세션에 함께 저장한다.
         records.saveSession(
             SpeakingSessionRecord(
                 userId = userId, createIdempotencyKey = "seed", learningDate = LocalDate.parse("2026-09-26"),

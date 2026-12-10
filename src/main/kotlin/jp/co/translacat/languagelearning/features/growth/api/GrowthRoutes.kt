@@ -22,6 +22,7 @@ import java.time.LocalDate
 
 internal const val GROWTH_MAX_BODY_BYTES = 2_105_344
 
+/** 인증한 사용자의 현재 성장 스냅샷과 활동 페이지를 조회하는 LL 내부 라우트를 설치한다. 조회 결과는 해당 사용자 범위로 제한된다. */
 internal fun Route.growthRoutes(work: GrowthUnitOfWork) {
     val query = QueryGrowth(work)
     authenticate(INTERNAL_AUTH) {
@@ -38,12 +39,16 @@ internal fun Route.growthRoutes(work: GrowthUnitOfWork) {
                     require(value.isString && value.content.length <= 200 && value.content.isNotEmpty())
                     value.content
                 }
+
+                // 인증 정보와 필터를 검증한 뒤 현재 트랜잭션의 저장 자료만 조회한다.
                 query.snapshot(userId, keys).toJson()
             }
         }
         get("/internal/v1/language-learning/growth/activities") {
             call.growthResponse {
                 val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
+
+                // 요청 계정과 지원되는 쿼리 필드를 정한 뒤 날짜 범위·출처·다음 페이지 위치를 검증한다.
                 val p = call.request.queryParameters
                 require(p.names().all { it in setOf("source", "from", "to", "afterId") })
                 val source = p["source"]?.takeIf { it.isNotEmpty() }?.also { require(it in GrowthPolicy.sources) }
@@ -56,6 +61,7 @@ internal fun Route.growthRoutes(work: GrowthUnitOfWork) {
     }
 }
 
+// 조회 결과를 JSON으로 반환하고 성장 조회에서 정한 인증·입력·상태 오류를 기존 HTTP 응답으로 변환한다.
 private suspend fun ApplicationCall.growthResponse(block: suspend () -> JsonObject) {
     try {
         respond(block())
@@ -78,18 +84,26 @@ private suspend fun ApplicationCall.growthResponse(block: suspend () -> JsonObje
 
 private class GrowthBodyTooLarge : RuntimeException()
 
+// 본문을 바이트 단위로 제한해 읽고 올바른 UTF-8 JSON 객체만 반환한다. 제한 위반이나 디코딩 실패는 라우트에서 처리한다.
 private suspend fun ApplicationCall.growthBody(): JsonObject {
     require(request.contentType().match(ContentType.Application.Json))
     val channel = receiveChannel()
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
+
+    // 채널에서 청크를 읽을 때마다 크기를 확인해 전체 입력을 저장하기 전에 초과를 중단한다.
     while (true) {
         val count = channel.readAvailable(buffer)
         if (count == -1) break
         if (output.size() + count > GROWTH_MAX_BODY_BYTES) throw GrowthBodyTooLarge()
         output.write(buffer, 0, count)
     }
-    val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-        .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(output.toByteArray())).toString()
+
+    // 전체 바이트를 확보한 뒤 오류 대체 없이 UTF-8을 검사해야 잘못된 문자열이 JSON으로 해석되지 않는다.
+    val text = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(output.toByteArray()))
+        .toString()
     return Json.parseToJsonElement(text).jsonObject
 }

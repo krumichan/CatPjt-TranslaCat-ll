@@ -16,6 +16,7 @@ internal object WritingEvaluationParser {
         "naturalnessPatterns", "expressionPatterns", "meaningPatterns", "recommendedFocus",
     )
 
+    /** 공급자 응답의 점수·교정·설명과 성장 신호를 검사해 정수 점수와 원래 JSON을 반환한다. 오류에는 검사한 필드 경로를 넣는다. */
     fun parse(output: JsonElement): WritingEvaluationResult {
         // 원문 대신 검사 중인 고정 필드 경로만 보존해 Provider 계약 실패를 진단한다.
         var path = "output"
@@ -26,9 +27,14 @@ internal object WritingEvaluationParser {
             val values = requiredObject(root, "scores", scoreKeys)
             require(values.keys == scoreKeys)
             val raw = WritingRawScores(
-                number(values, "meaning"), number(values, "grammar"), number(values, "vocabulary"),
-                number(values, "naturalness"), number(values, "expression"),
+                number(values, "meaning"),
+                number(values, "grammar"),
+                number(values, "vocabulary"),
+                number(values, "naturalness"),
+                number(values, "expression"),
             )
+
+            // 수치 계약을 통과한 뒤 화면에 노출할 강점·약점·교정을 검증한다. 실패 위치에 본문 대신 배열 경로를 남긴다.
             path = "strengths"
             array(root, "strengths", 20).forEachIndexed { index, value ->
                 path = "strengths[$index]"
@@ -53,6 +59,8 @@ internal object WritingEvaluationParser {
                 path = "corrections[$index].explanation"
                 bilingual(correction.getValue("explanation"), 4000)
             }
+
+            // 추천 문안과 이중 언어 설명을 확인한 뒤 누적 학습 신호의 구조를 검증한다.
             path = "recommendedAnswers"
             val recommended = array(root, "recommendedAnswers", 3, required = true)
             require(recommended.size >= 2)
@@ -67,6 +75,8 @@ internal object WritingEvaluationParser {
                     require(it is JsonPrimitive && it.isString)
                 }
             }
+
+            // 모든 부가 자료가 유효할 때만 점수를 산출해 후속 저장에 같은 응답 전체를 제공한다.
             return WritingEvaluationResult(WritingScoring.score(raw), root)
         } catch (_: Exception) {
             throw WritingEvaluationProtocolException("WRITING_EVALUATION_SCHEMA_INVALID", path)

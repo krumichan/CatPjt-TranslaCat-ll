@@ -20,6 +20,9 @@ internal data class SpeakingSttReportRequest(
 )
 
 internal class SpeakingSttReportService(private val work: SpeakingUnitOfWork) {
+    /** 사용자의 세션·발화에 전사 신고를 등록한다.
+     * 분석에 동의하고 음성이 남은 경우에만 보존 기한을 연장한다. 대상이 없으면 업무 오류를 던진다.
+     */
     suspend fun create(
         userId: Long, sessionId: Long, turnId: Long, request: SpeakingSttReportRequest,
     ): SpeakingSttReportRecord = work.write(userId) {
@@ -34,6 +37,8 @@ internal class SpeakingSttReportService(private val work: SpeakingUnitOfWork) {
         if (audio != null && retention != null && audio.retentionUntil.isBefore(retention)) {
             records.saveAudio(audio.copy(retentionUntil = retention))
         }
+
+        // 음성 보존 여부를 같은 잠금에서 확정한 뒤 발화 당시 메타데이터와 신고 번호를 함께 저장한다.
         val reference = "STT-" + UUID.randomUUID().toString().replace("-", "").take(16).uppercase(Locale.ROOT)
         records.saveReport(
             SpeakingSttReportRecord(

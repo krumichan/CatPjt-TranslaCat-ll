@@ -42,6 +42,7 @@ class KeywordCatalogIntegrationTestContexts {
     private val clock = Clock.fixed(Instant.parse("2026-09-26T04:00:00Z"), ZoneOffset.UTC)
     private val date = LocalDate.of(2026, 9, 26)
 
+    /** 말하기 세션을 공개했지만 공식 평가가 없는 사용자가 오늘 쓰기를 시작해도 다음 학습일 키워드 예약이 유지되는지 확인한다. */
     @Test
     fun `공식 Speaking 평가가 없어도 내일 예약 키워드는 오늘 Writing 진입에서 승격되지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -60,6 +61,7 @@ class KeywordCatalogIntegrationTestContexts {
                     .getOrCreate(901, WritingType.FREE)
 
                 // 검증: 내일 예약은 그대로 남고 오늘 출제 snapshot에는 포함되지 않는다.
+                // 실제 DB의 활성값과 새 세트의 스냅샷을 확인해 오늘의 후보에 내일 예약이 섞이지 않았는지 대조한다.
                 val stored = fixture.keywordWork.execute(901) { custom.findForUser(901).single() }
                 assertFalse(stored.active)
                 assertEquals(date.plusDays(1), stored.pendingEffectiveDate)
@@ -72,6 +74,7 @@ class KeywordCatalogIntegrationTestContexts {
         }
     }
 
+    /** 쓰기·문제풀이·듣기·말하기 스냅샷이 같은 학습일의 활성 키워드만 사용하고 각 사용자의 다음날 예약을 보존하는지 확인한다. */
     @Test
     fun `네 학습 문맥은 Speaking 시작 사용자의 예약을 보존하고 다음날에만 적용한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -90,6 +93,8 @@ class KeywordCatalogIntegrationTestContexts {
                     val remove = fixture.keywords.createCustom(
                         user, false, KeywordChange(text = "Synthetic removal", type = KeywordType.TOPIC),
                     )
+
+                    // 즉시 적용된 키워드만 있을 때 세션을 공개한다. 그래야 이어지는 추가·수정·해제가 내일 예약 경로로 들어간다.
                     seedSpeaking(fixture.runner, user)
                     val started = fixture.facts.hasStartedLearning(user)
                     assertTrue(started)
@@ -98,6 +103,8 @@ class KeywordCatalogIntegrationTestContexts {
                     fixture.keywords.createCustom(
                         user, started, KeywordChange(text = "Synthetic tomorrow", type = KeywordType.TOPIC),
                     )
+
+                    // 네 경로 요청 직전의 예약 행을 저장값으로 보존해 실제 문맥을 만든 뒤 직접 비교한다.
                     val original = fixture.keywordWork.execute(user) { custom.findForUser(user) }
                     assertTrue(fixture.writing.read { growth.activities(user, "SPEAKING", date, date, 0, 1).isEmpty() })
 
@@ -171,6 +178,7 @@ class KeywordCatalogIntegrationTestContexts {
         }
     }
 
+    /** 사용자 설정·성장과 키워드 포트를 같은 실제 DB에 연결하고 필요하면 공개된 말하기 세션까지 준비한다. */
     private suspend fun fixture(factory: DatabaseFactory, userId: Long, speakingReady: Boolean = true): Fixture {
         val runner = JdbcTransactionRunner(factory.database, 4)
         val settingsWork = ExposedSettingsUnitOfWork(runner, clock)
@@ -178,6 +186,8 @@ class KeywordCatalogIntegrationTestContexts {
             settingsWork, ExposedSettingsReadQueries(runner),
             GetAdminSettings(ExposedAdminSettingsUnitOfWork(runner, clock)), clock,
         )
+
+        // 먼저 언어쌍과 시간대를 활성화해 각 문맥이 동일한 학습일과 사용자 설정을 읽을 수 있게 한다.
         UpdateUserSettings(settingsWork).execute(userId, UserSettingsChange("ko", "en", "Asia/Seoul", 5))
         val keywordWork = ExposedKeywordUnitOfWork(runner, clock)
         val keywords = DefaultKeywordOperations(keywordWork, KeywordLearningDate { date })
@@ -187,10 +197,13 @@ class KeywordCatalogIntegrationTestContexts {
                 GrowthProfile(userId, state = "ACTIVE", baseLevelScore = 60.0, createdAt = nowUtc, updatedAt = nowUtc),
             )
         }
+
+        // 학습 시작 전후를 따로 시험할 수 있도록 활성 프로필이 준비된 뒤 선택적으로 세션을 공개한다.
         if (speakingReady) seedSpeaking(runner, userId)
         return Fixture(runner, settings, keywordWork, keywords, writing, ExposedKeywordLearningFacts(runner))
     }
 
+    /** 주어진 사용자의 과거 말하기 세션을 READY 공개 상태로 저장한다. 공식 평가나 성장 활동은 만들지 않는다. */
     private suspend fun seedSpeaking(runner: JdbcTransactionRunner, userId: Long) {
         // 유효한 이전 세션 snapshot을 저장해 네 문맥의 실제 조회도 같은 준비 자료를 읽게 한다.
         val speaking = ExposedSpeakingUnitOfWork(runner, clock)
@@ -203,11 +216,17 @@ class KeywordCatalogIntegrationTestContexts {
                 CorrectionMode.CONVERSATION, 5, policy.maxTurns, "marin", "NORMAL", policy, null,
                 SpeakingResultKind.SESSION_COACHING, "free-session-coaching-v1",
             )
+
+            // 공개 표시가 있는 세션을 저장해 활동 결과가 없어도 시작 근거로 조회되게 한다.
             records.saveSession(
                 SpeakingSessionRecord(
-                    userId = userId, createIdempotencyKey = "synthetic-ready",
-                    learningDate = date, snapshot = snapshot, status = SpeakingSessionStatus.COMPLETED,
-                    opening = buildJsonObject { put("_executionState", "READY") }, startedAt = nowUtc,
+                    userId = userId,
+                    createIdempotencyKey = "synthetic-ready",
+                    learningDate = date,
+                    snapshot = snapshot,
+                    status = SpeakingSessionStatus.COMPLETED,
+                    opening = buildJsonObject { put("_executionState", "READY") },
+                    startedAt = nowUtc,
                 ),
             )
         }

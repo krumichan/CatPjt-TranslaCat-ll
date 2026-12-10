@@ -60,9 +60,13 @@ class AdminSettingsLifecycleTest {
         var current = F.admin();
         var failAudit = false
         val audit = mutableListOf<Triple<Long, AdminSettings, AdminSettings>>()
+        /** 관리자 설정과 감사 목록을 수정하는 콜백을 실행한다. 실패하면 두 상태를 되돌리고 오류를 전파한다. */
         override suspend fun <T> execute(block: AdminSettingsTransaction.() -> T): T {
+            // 기존 정책과 감사 목록 길이를 잡아 두어 새로 추가한 기록만 되돌릴 수 있게 한다.
             val before = current;
             val size = audit.size
+
+            // 콜백에 같은 저장소를 노출해 저장 후 감사 실패도 모의 실행할 수 있게 한다.
             try {
                 return block(
                     object : AdminSettingsTransaction {
@@ -82,7 +86,10 @@ class AdminSettingsLifecycleTest {
                     },
                 )
             } catch (failure: Throwable) {
-                current = before; while (audit.size > size) audit.removeAt(audit.lastIndex); throw failure
+                // 정책과 감사 기록을 먼저 복원하고 호출자에게 원래 실패를 돌려준다.
+                current = before;
+                while (audit.size > size) audit.removeAt(audit.lastIndex);
+                throw failure
             }
         }
     }

@@ -14,33 +14,43 @@ class DeployError(Exception): pass
 def need(ok, code):
     if not ok: raise DeployError(code)
 
+# 인자·표준 입력으로 하위 명령을 실행하고 표준 출력을 반환한다. 시간 초과·실패 시 원문 대신 고정 오류와 종료 코드만 전달한다.
 def run(args, *, data=None, timeout=120, env=None):
     try:
         p = subprocess.run([str(a) for a in args], input=data, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, timeout=timeout, env=env, text=True)
     except (subprocess.TimeoutExpired, OSError):
         raise DeployError('COMMAND_TIMEOUT_OR_UNAVAILABLE:' + str(args[0])) from None
+
+    # 명령이 실행됐어도 종료가 0이 아니면 표준 출력을 성공 결과로 넘기지 않는다.
     if p.returncode:
         # argv, SQL, DB driver message, native output may contain credentials.
         raise DeployError('COMMAND_FAILED:' + str(args[0]) + ':exit=' + str(p.returncode))
     return p.stdout
 
+# Docker가 지정 종류·이름을 검사하면 첫 결과를 반환한다. 비정상 종료는 호출자가 처리할 수 있게 None으로 돌려준다.
 def inspect(kind, name):
     p = subprocess.run(['docker', kind, 'inspect', name], capture_output=True, text=True)
     if p.returncode: return None
     return json.loads(p.stdout)[0]
 
+# 설정값이 비어 있거나 제어 문자 또는 교체용 표시를 포함하면 필드명으로 거절한다. 통과하면 원래 값을 반환한다.
 def one_line(value, name):
     need(isinstance(value, str) and value and not any(ord(c)<32 or ord(c)==127 for c in value), 'INVALID:' + name)
     need('REPLACE_' not in value, 'MISSING:' + name)
     return value
 
+# 인증 정보·경로·쿼리 없는 HTTPS origin을 검사해 끝의 슬래시를 제거한 주소를 반환한다.
 def origin(value, name):
     value=one_line(value,name); u=urlparse(value)
-    need(u.scheme=='https' and u.hostname and not u.username and not u.password and
-         u.path in ('','/') and not u.query and not u.fragment, 'HTTPS_ORIGIN_REQUIRED:' + name)
+    need(
+        u.scheme=='https' and u.hostname and not u.username and not u.password
+        and u.path in ('','/') and not u.query and not u.fragment,
+        'HTTPS_ORIGIN_REQUIRED:' + name
+    )
     return value.rstrip('/')
 
+# base64 키를 검사해 디코딩했을 때 최소 길이를 만족하는 원래 문자열을 반환한다.
 def signing(value, name):
     one_line(value,name)
     try: raw=base64.b64decode(value,validate=True)
@@ -48,6 +58,7 @@ def signing(value, name):
     need(len(raw)>=32,'SHORT_SIGNING_KEY:' + name)
     return value
 
+# 서비스 식별자·권한·공개 주소·CA 및 서비스별 설정을 사전 검사한다. 실패한 설정은 실제 배포까지 전달하지 않는다.
 def validate(c, service):
     need(c.get('service')==service,'SERVICE_MISMATCH')
     need(c.get('schema_version')==1,'CONFIG_VERSION')
@@ -60,6 +71,8 @@ def validate(c, service):
     # Runtime과 migration은 서로 다른 MySQL 계정/권한으로 분리한다.
     # 운영자가 관리 편의를 위해 동일한 암호를 선택하는 것은 허용한다.
     need(db['username'] != db['migration_username'],'SEPARATE_DATABASE_ACCOUNTS_REQUIRED')
+
+    # 계정과 접속 대상을 확정한 뒤 공통 운영 주소·시간대·인증서 계약을 검사한다.
     one_line(c['timezone'],'timezone')
     need(not c['timezone'].startswith('/'),'TIMEZONE_INVALID')
     origin(c['public_url'],'public_url')
@@ -75,6 +88,8 @@ def validate(c, service):
     need(re.fullmatch('[A-Fa-f0-9]{64}',c['expected_mysql_ca_sha256']) is not None,'MYSQL_CA_HASH_REQUIRED')
     need(hashlib.sha256(c['mysql_ca_pem'].encode()).hexdigest().lower()==
          c['expected_mysql_ca_sha256'].lower(),'MYSQL_CA_HASH_MISMATCH')
+
+    # 공통 검사를 통과한 뒤 대상 서비스가 사용하는 키와 종속 서비스만 확인한다.
     if service=='chat':
         origin(c['be_url'],'be_url'); origin(c['browser_origin'],'browser_origin')
         vals=[signing(c[k],k) for k in ('user_jwt_key_base64','ingress_key_base64','identity_key_base64')]
@@ -90,6 +105,7 @@ def validate(c, service):
         one_line(c['tts_model'],'tts_model'); origin(c['audio_base_url'],'audio_base_url')
     return c
 
+# 새 파일을 UTF-8과 LF로 배타 생성하고 접근 권한을 제한한다. root로 실행할 때만 컨테이너 UID로 소유권을 넘긴다.
 def write(path, data, *, uid=10001):
     path.parent.mkdir(parents=True,exist_ok=True)
     with open(path,'x',encoding='utf-8',newline='\n') as f: f.write(data)
@@ -102,6 +118,7 @@ def env_text(env):
         one_line(str(v),k)
     return ''.join(f'{k}={v}\n' for k,v in env.items())
 
+# 선택한 DB 계정의 MySql.Data 연결 문자열을 반환한다. 인용·구분 문자는 키나 옵션으로 해석되지 않게 인코딩한다.
 def connection(c, migrate=False):
     db=c['database']; prefix='migration_' if migrate else ''
     # MySql.Data connection string quoting; a semicolon in a password remains data.
@@ -144,6 +161,7 @@ def shared_tts_env():
     }
 
 
+# 릴리스 안의 마이그레이션 또는 앱 실행용 설정 경로를 만들고 필요한 인증 자료만 제한된 파일에 기록한다.
 def materialize(c, release, migrate=False):
     service=c['service']; dst=release/('migration' if migrate else 'runtime')
     dst.mkdir(mode=0o700)
@@ -153,6 +171,8 @@ def materialize(c, release, migrate=False):
     # Uses trusted roots + the service root; never replaces all public roots with a DB leaf.
     roots=Path('/etc/ssl/certs/ca-certificates.crt').read_text()
     write(dst/'ca-bundle.pem',roots+'\n'+c['service_ca_pem'])
+
+    # 인증서를 먼저 배치한 뒤 실행 모드별로 DB와 앱 고유 설정을 쓴다. 마이그레이션에는 앱 인증 파일을 제공하지 않는다.
     env={'TZ':c['timezone']}
     if service=='ll':
         db=c['database']; prefix='migration_' if migrate else ''
@@ -190,6 +210,8 @@ def materialize(c, release, migrate=False):
                     stem+'ServiceAuthentication__Service':'translacat-chat',stem+'ServiceAuthentication__Base64SigningKey_FILE':'/run/config/identity_jwt'})
             for section in ('Ai','Translation'):
                 stem='Chat__'+section+'__';env.update({stem+'Enabled':'true',stem+'AiBaseUri':c['ai_url'],stem+'ApiKey_FILE':'/run/config/ai_key'})
+
+    # 경로와 키 구성을 모두 확정한 뒤 컨테이너가 읽을 최종 환경 파일을 기록한다.
     write(dst/'runtime.env',env_text(env))
     return dst
 
@@ -199,12 +221,14 @@ def network(name, internal=False):
         need(old['Driver']=='bridge' and old['Internal']==internal,'NETWORK_CONTRACT_MISMATCH:'+name)
     else: run(['docker','network','create','--label',f'tc.owner={OWNER}',*(['--internal'] if internal else []),name])
 
+# 지정 볼륨을 없을 때만 생성하고 새 볼륨 루트의 소유권을 앱 사용자로 초기화한다.
 def volume(name, image):
     if inspect('volume',name): return
     run(['docker','volume','create','--label',f'tc.owner={OWNER}',name])
     run(['docker','run','--rm','--user','0:0','--network','none','--entrypoint','sh',
          '--mount',f'type=volume,src={name},dst=/owned',image,'-c','chown 10001:10001 /owned && chmod 700 /owned'])
 
+# CHAT에서 지정한 비공개 Redis를 검사해 사용하거나 비어 있을 때 만든다. 인증된 PING에 실패하면 기존 상태를 보존하고 중단한다.
 def ensure_redis(c, base):
     r=c['redis']; name=r['container_name']; net=r['network']; old=inspect('container',name)
     if old:
@@ -232,7 +256,8 @@ def ensure_redis(c, base):
             '--memory','160m','--pids-limit','64','--restart','unless-stopped','--network',net,
             '--mount',f'type=bind,src={rd},dst=/run/config,readonly',
             '--mount','type=volume,src=translacat-chat-redis-data,dst=/data',REDIS_IMAGE,'redis-server','/run/config/redis.conf'])
-    # No password in argv; PING only. No FLUSHALL, ACL SETUSER or container recreation.
+
+    # 재사용 또는 생성의 비공개 경계를 확인한 뒤 기존 자격으로 PING한다. 인증 실패로 자격이나 데이터를 덮어쓰지 않는다.
     for _ in range(10):
         try:
             out=run(['docker','exec','-i',name,'sh','-c',
@@ -241,6 +266,7 @@ def ensure_redis(c, base):
         except DeployError: time.sleep(1)
     raise DeployError('REDIS_PING_FAILED_EXISTING_REDIS_PRESERVED')
 
+# 앱·마이그레이션·읽기 전용 검증 중 한 모드의 컨테이너 생성 인자를 반환한다. 생성 자체는 호출자가 실행한다.
 def base_args(c, cfg, name, image, *, migration=False, validation=False):
     need(not (migration and validation),'CONFLICTING_DATABASE_MODES')
     need(not validation or c['service']=='ll','VALIDATION_ONLY_SUPPORTED_FOR_LL')
@@ -253,6 +279,8 @@ def base_args(c, cfg, name, image, *, migration=False, validation=False):
         '--pids-limit','192','--memory','640m' if s=='ll' else '512m','--cpus',str(startup_cpus),
         '--tmpfs','/tmp:rw,nosuid,size=96m,mode=1777','--network',net,
         '--mount',f'type=bind,src={cfg},dst=/run/config,readonly']
+
+    # 공통 제한을 지정한 후 서로 배타적인 모드 인자만 추가한다. DB 작업은 앱 실행 설정을 받지 않는다.
     if validation:
         # 런타임 계정으로 DB만 검증한다. 포트·앱 데이터·restart·작업자를 붙이지 않는다.
         args += [image,'--validate-database']
@@ -266,6 +294,7 @@ def base_args(c, cfg, name, image, *, migration=False, validation=False):
         args+=[image]
     return args
 
+# 앱 로컬 상태에 READY 응답이 나올 때까지 제한 시간 동안 재조회한다. 준비가 확인되지 않으면 False다.
 def wait_ready(service, seconds=300):
     url='http://127.0.0.1:8081/health/ready' if service=='ll' else 'http://127.0.0.1:5085/api/ready'
     end=time.monotonic()+seconds
@@ -277,6 +306,7 @@ def wait_ready(service, seconds=300):
         time.sleep(3)
     return False
 
+# 컨테이너에 대한 허용 진단을 최대 40줄 반환한다. 로그 명령을 실행하지 못하면 진단 없이 호출자에게 돌려준다.
 def migration_failure_diagnostics(name):
     """Return only allowlisted MigrationMain diagnostics; never forward raw container logs."""
     try:
@@ -284,6 +314,8 @@ def migration_failure_diagnostics(name):
             timeout=15,text=True)
     except (subprocess.TimeoutExpired,OSError):
         return []
+
+    # 실행 결과를 받은 후 정해진 진단 행만 고른다. 표준 출력과 표준 오류는 같은 규칙으로 처리한다.
     combined=(p.stdout or '')+'\n'+(p.stderr or '')
     patterns=(
         r'LL_MIGRATION_FAILED: [A-Za-z][A-Za-z0-9_.$]{0,127}',
@@ -351,6 +383,7 @@ def external_preflight(c, cfg):
                 with ca.wrap_socket(sock,server_hostname=u.hostname): pass
         except Exception: raise DeployError('REMOTE_HTTPS_PREFLIGHT_FAILED:'+key) from None
 
+# 별도 복구 후보가 지정되면 LL의 불변 이미지와 커밋이 한 쌍이며 새 배포 후보와 다른지 검사한다.
 def recovery_selection(service, image, sha, recovery_image, recovery_sha):
     # 명시한 다른 소스/불변 이미지만 선택한다. legacy bool은 LL 호환성 증거가 아니다.
     need(bool(recovery_image)==bool(recovery_sha),'RECOVERY_IMAGE_AND_SHA_REQUIRED_TOGETHER')
@@ -364,6 +397,7 @@ def recovery_selection(service, image, sha, recovery_image, recovery_sha):
          'RECOVERY_MUST_DIFFER_FROM_CANDIDATE')
 
 
+# 선택한 서비스의 공개 HTTPS 준비 계약을 로컬 TLS 경계에서 확인한다. HTTP 200과 READY JSON 중 하나라도 빠지면 거절한다.
 def public_ready(c, cfg):
     u=c['public_url'].rstrip('/')+('/health/ready' if c['service']=='ll' else '/api/ready')
     # 사용자 curl 설정·proxy·redirect에 기대지 않고 같은 hostname의 로컬 TLS edge를 검사한다.
@@ -377,6 +411,8 @@ def public_ready(c, cfg):
     # 본문이 READY여도 3xx 등은 실패다. 비밀값·HTML·서버 오류 원문은 진단에 넣지 않는다.
     body,separator,status=response.rpartition('\n')
     need(separator and status=='200','PUBLIC_HTTPS_READINESS_HTTP_STATUS_NOT_200')
+
+    # 상태 코드를 먼저 확인하면 오류·리디렉션 본문의 READY 글자를 정상 응답으로 볼 수 없다.
     try:
         payload=json.loads(body)
     except (ValueError,RecursionError):
@@ -384,6 +420,7 @@ def public_ready(c, cfg):
     need(isinstance(payload,dict) and payload.get('status')=='READY','PUBLIC_HTTPS_READINESS_NOT_READY')
 
 
+# DB 검증 컨테이너 출력의 유일한 완료·스키마·마이그레이션 없음 증거를 확인해 버전 문자열을 반환한다.
 def validation_schema(name):
     # 원문 로그는 출력하지 않고 새 validate-only 진입점의 세 고정 증거만 확인한다.
     try:
@@ -391,15 +428,21 @@ def validation_schema(name):
     except (subprocess.TimeoutExpired,OSError):
         raise DeployError('RECOVERY_VALIDATION_DIAGNOSTICS_UNAVAILABLE') from None
     need(p.returncode==0,'RECOVERY_VALIDATION_DIAGNOSTICS_UNAVAILABLE')
+
+    # 로그 명령 성공 이후에만 DB 검증기의 구조화된 결과와 실행 수를 대조한다.
     lines=(p.stdout or '').splitlines()
     versions=[re.fullmatch(r'LL_DATABASE_SCHEMA_VERSION: ([0-9]{1,9})',line) for line in lines]
     versions=[m.group(1) for m in versions if m]
-    need(lines.count('LL_DATABASE_VALIDATION_COMPLETE')==1 and
-         lines.count('LL_DATABASE_MIGRATIONS_EXECUTED: 0')==1 and len(versions)==1 and int(versions[0])>0,
-         'RECOVERY_STRICT_VALIDATION_PROOF_MISSING')
+    need(
+        lines.count('LL_DATABASE_VALIDATION_COMPLETE')==1
+        and lines.count('LL_DATABASE_MIGRATIONS_EXECUTED: 0')==1
+        and len(versions)==1 and int(versions[0])>0,
+        'RECOVERY_STRICT_VALIDATION_PROOF_MISSING'
+    )
     return str(int(versions[0]))
 
 
+# 선택한 LL 이미지가 현재 스키마에 맞는지 확인해 복구 API를 열고 검사한 버전을 반환한다. 실패 증빙과 명령 오류를 호출자에 남긴다.
 def recover_application(c, cfg, current, image, validation_name, suffix):
     # 실제 현재 스키마에서 읽기 전용 검증이 성공하기 전에는 복구 API를 시작하지 않는다.
     created=False;validation_id=None
@@ -411,6 +454,8 @@ def recover_application(c, cfg, current, image, validation_name, suffix):
         need(run(['docker','wait',validation_id],timeout=180).strip()=='0','RECOVERY_DATABASE_VALIDATION_FAILED')
         schema=validation_schema(validation_id)
         run(['docker','rm',validation_id])
+
+        # DB 전용 검사 자원을 회수한 뒤에만 앱 컨테이너를 생성하고 공개 준비 상태를 확인한다.
         run(base_args(c,cfg,current,image));created=True
         run(['docker','start',current])
         need(wait_ready(c['service'],seconds=120),'RECOVERY_APPLICATION_NOT_READY')
@@ -434,12 +479,15 @@ def recover_application(c, cfg, current, image, validation_name, suffix):
                 pass
 
 
+# 검증된 설정과 고정 이미지를 직렬화된 릴리스로 적용하고 결과 파일을 기록한다. 실패는 전파하며 DB 역이행은 수행하지 않는다.
 def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recovery_sha=None):
     need(os.geteuid()==0,'RUN_WITH_SUDO_REQUIRED')
     need(re.fullmatch('[0-9a-f]{40}',sha) is not None,'INVALID_SHA')
     need(re.fullmatch(r'ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+@sha256:[0-9a-f]{64}',image) is not None,'IMMUTABLE_IMAGE_REQUIRED')
     need(re.fullmatch('[0-9a-f]{40}-[0-9]+-[0-9]+',release_id) is not None,'INVALID_RELEASE_ID')
     recovery_selection(c['service'],image,sha,recovery_image,recovery_sha)
+
+    # 대상과 불변 이미지를 검증한 다음 같은 서비스의 배포 상태를 배타 잠금으로 보호한다.
     base=ROOT/c['service'];base.mkdir(parents=True,exist_ok=True,mode=0o700)
     with open(base/'deploy.lock','a') as lock:
         try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -466,6 +514,8 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
             run(['docker','login','ghcr.io','-u',c['registry_user'],'--password-stdin'],data=token,env=env)
             token=''
             run(['docker','pull',image],timeout=600,env=env)
+
+            # 고정 이미지의 출처와 복구 진입점 기능을 DB 변경 전에 확인한다.
             actual=inspect('image',image)
             need(actual and actual['Config'].get('Labels',{}).get('org.opencontainers.image.revision')==sha,'IMAGE_SHA_LABEL_MISMATCH')
             if recovery_image:
@@ -479,6 +529,8 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
             network('translacat-'+c['service']+'-egress')
             if c['service']=='chat': ensure_redis(c,base)
             else: volume('translacat-ll-data',image)
+
+            # 현재 앱과 이름 점유를 확인한 후에만 새 DB 작업을 시작해 기존 자원의 소유권을 혼동하지 않는다.
             previous=inspect('container',current)
             if previous: need(previous['Config'].get('Labels',{}).get('tc.owner')==OWNER,'EXISTING_APPLICATION_REQUIRES_EXPLICIT_ADOPTION')
             result['previous_container']=backup if previous else None
@@ -499,6 +551,8 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
                 raise DeployError('MIGRATION_FAILED:'+migration_failure_reason(diagnostics)+';NO_DATABASE_ROLLBACK')
             migration_done=True
             run(['docker','rm',migration_id]);shutil.rmtree(mig)
+
+            # DB 적용이 성공하고 임시 자원을 정리한 뒤에만 기존 앱을 중지해 새 버전으로 교체한다.
             if previous:
                 run(['docker','stop','-t','30',current]);run(['docker','rename',current,backup])
             run(base_args(c,cfg,current,image));created_new=True
@@ -520,6 +574,8 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
             original_stopped=bool(previous and original and original.get('Id')==previous.get('Id') and not original['State']['Running'])
             legacy_restart_allowed=not migration_attempted or (c['service']!='ll' and c['allow_app_rollback_after_migration'])
             recovery_needed=created_new or bool(previous and inspect('container',backup)) or original_stopped
+
+            # 이미 DB 변경을 시도했으면 선택한 이미지의 스키마 검증 결과를 근거로 복구를 결정한다.
             if migration_attempted and recovery_image and recovery_needed:
                 try:
                     if original_stopped:
@@ -573,12 +629,15 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
                     if token_path.exists(): token_path.unlink()
 
 
+# CLI 인자를 검사해 릴리스를 실행한다. 오류를 고정 코드로 보고하고 종료 시 업로드한 원본 설정을 제거한다.
 def main():
     p=argparse.ArgumentParser();p.add_argument('--service',choices=['ll','chat'],required=True)
     p.add_argument('--config',type=Path,required=True);p.add_argument('--image',required=True)
     p.add_argument('--sha',required=True);p.add_argument('--release-id',required=True);p.add_argument('--registry-token',type=Path,required=True)
     p.add_argument('--recovery-image');p.add_argument('--recovery-sha')
     a=p.parse_args()
+
+    # 종료 신호를 기존 실패 경로로 보내야 최종 실행 결과와 임시 입력 정리가 같은 규칙을 따른다.
     def interrupted(signum, frame):
         raise DeployError('DEPLOYMENT_INTERRUPTED')
     for sig in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(sig,interrupted)

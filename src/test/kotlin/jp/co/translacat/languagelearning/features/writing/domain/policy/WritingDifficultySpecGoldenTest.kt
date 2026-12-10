@@ -10,6 +10,7 @@ class WritingDifficultySpecGoldenTest {
         requireNotNull(javaClass.getResource("/contracts/writing-difficulty-spec-python-golden.json")).readText(),
     ).jsonObject
 
+    /** 기록된 원본 사례에서 쓰기 유형·언어·난이도별 표면 규칙과 후보의 첫 거절 이유를 함께 확인한다. */
     @Test
     fun `Python 원본의 유형 밴드 언어별 표면 규칙과 거부 순서를 대조한다`() {
         golden.getValue("bands").jsonArray.forEach { row ->

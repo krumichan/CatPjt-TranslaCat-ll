@@ -32,7 +32,10 @@ internal data class WritingAnswerRouteContext(
     val learningLanguage: String,
 )
 
-/** LL이 준비한 문맥으로 세트를 만들고 모델 실행을 비동기로 시작한다. */
+/**
+ * 내부 사용자 주체로 세트 준비·조회·재시도·재생성과 답안 제출·평가 재개를 등록한다.
+ * 생성과 평가는 저장된 작업을 앱 범위에서 실행하며 재생성은 원자 교체 결과까지 기다린다.
+ */
 internal fun Route.writingPreparedRoutes(
     state: WritingGenerationState,
     worker: WritingGenerationWorker,
@@ -45,6 +48,7 @@ internal fun Route.writingPreparedRoutes(
     createSet: suspend (Long, WritingType) -> WritingSet,
 ) {
     authenticate(INTERNAL_AUTH) {
+        // 인증 주체와 유효한 쓰기 유형을 확인한 뒤 사용자별 저장 스냅샷을 생성하거나 이전 작업을 재사용한다.
         post("$ROOT/sets") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val type = try {
@@ -59,7 +63,8 @@ internal fun Route.writingPreparedRoutes(
                 }?.lineNumber
                 call.application.environment.log.warn(
                     "Writing prepared request rejected. line={} type={}",
-                    line, failure.javaClass.simpleName,
+                    line,
+                    failure.javaClass.simpleName,
                 )
                 call.respond(
                     HttpStatusCode.BadRequest,
@@ -70,6 +75,7 @@ internal fun Route.writingPreparedRoutes(
                 )
                 return@post
             }
+
             // 기존 세트의 재요청은 snapshot을 유지하고, 신규 경로가 선점한 날짜·유형은 충돌로 돌려준다.
             val set = try {
                 createSet(userId, type)
@@ -101,6 +107,8 @@ internal fun Route.writingPreparedRoutes(
                 checkNotNull(read.byId(userId, set.id, today, reviewDays)),
             )
         }
+
+        // 공개 세트 ID를 같은 사용자 조건으로 읽고 복습 가능 여부는 사용자 학습일에서 계산한다.
         get("$ROOT/sets/{setId}") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val setId = LearningPublicId.decode(call.parameters["setId"])
@@ -112,6 +120,8 @@ internal fun Route.writingPreparedRoutes(
             )
             else call.respond(result)
         }
+
+        // 최초 생성 재시도에서는 저장 상태를 먼저 복구하고 아직 생성이 필요한 경우에만 작업을 제출한다.
         post("$ROOT/sets/{setId}/retry-generation") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val setId = LearningPublicId.decode(call.parameters["setId"])
@@ -147,6 +157,8 @@ internal fun Route.writingPreparedRoutes(
                 checkNotNull(read.byId(userId, set.id, today, reviewDays)),
             )
         }
+
+        // 현재 정책이 허용하고 세트가 공개된 뒤에만 미응답 슬롯을 다시 만든다.
         post("$ROOT/sets/{setId}/regenerate") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val setId = LearningPublicId.decode(call.parameters["setId"])
@@ -174,6 +186,8 @@ internal fun Route.writingPreparedRoutes(
             val (today, reviewDays) = readContext(userId)
             call.respond(checkNotNull(read.byId(userId, setId, today, reviewDays)))
         }
+
+        // 이력은 날짜와 유형으로 요청하도록 해 오늘의 준비 상태나 세트 번호에 의존하지 않는다.
         get("$ROOT/history/{date}") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val date = runCatching { LocalDate.parse(call.parameters["date"]) }.getOrNull()
@@ -197,6 +211,8 @@ internal fun Route.writingPreparedRoutes(
             )
             else call.respond(result)
         }
+
+        // 원본과 일치하는 선택적 리비전을 해석하고, 본문 형식이 유효할 때만 답안 트랜잭션을 호출한다.
         post("$ROOT/items/{itemId}/answers") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val itemId = LearningPublicId.decode(call.parameters["itemId"])
@@ -219,8 +235,10 @@ internal fun Route.writingPreparedRoutes(
                 call.respond(HttpStatusCode.BadRequest, checkNotNull(writingStateError("WRITING_ANSWER_REQUIRED")))
                 return@post
             }
-            if (revisionValue != null && revisionValue !is JsonNull &&
-                (revisionValue !is JsonPrimitive || !revisionValue.isString)
+            if (
+                revisionValue != null
+                && revisionValue !is JsonNull
+                && (revisionValue !is JsonPrimitive || !revisionValue.isString)
             ) {
                 call.respond(
                     HttpStatusCode.BadRequest,
@@ -233,7 +251,7 @@ internal fun Route.writingPreparedRoutes(
             }
             val context = answerContext(userId)
 
-            // 답변·PENDING 평가는 한 트랜잭션에 보관하고 외부 모델 호출은 응답 뒤에 시작한다.
+            // 답변·PENDING 평가를 같은 트랜잭션에서 저장한 뒤 앱 범위에 외부 평가를 맡긴다.
             val saved = try {
                 answers.submit(
                     userId, itemId, answerText,
@@ -245,13 +263,18 @@ internal fun Route.writingPreparedRoutes(
                 if (call.respondWritingStateFailure(failure)) return@post
                 throw failure
             }
+
+            // 저장 직후 응답 값부터 읽고 그 뒤 작업을 시작해 제출 응답이 모델 결과의 타이밍에 의존하지 않게 한다.
             val result = checkNotNull(read.answer(userId, saved.id))
             val app = call.application
             app.launch(CoroutineName("writing-evaluate-${saved.id}")) {
                 try {
                     evaluation.process(
-                        userId, saved.id, context.originLanguage,
-                        context.learningLanguage, context.today,
+                        userId,
+                        saved.id,
+                        context.originLanguage,
+                        context.learningLanguage,
+                        context.today,
                     )
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -264,6 +287,8 @@ internal fun Route.writingPreparedRoutes(
             }
             call.respond(result)
         }
+
+        // 오늘의 대기 답안만 다시 보내며 실제 평가 시작 여부는 worker의 상태 임대가 결정한다.
         post("$ROOT/items/{itemId}/evaluation/resume") {
             val userId = checkNotNull(call.principal<InternalUserPrincipal>()).user.userId
             val itemId = LearningPublicId.decode(call.parameters["itemId"])
@@ -304,11 +329,14 @@ private suspend fun ApplicationCall.respondWritingStateFailure(failure: RuntimeE
     return true
 }
 
+/** 최대 256KiB의 UTF-8 JSON 객체를 읽는다. 잘못된 미디어 타입·크기·JSON 또는 읽기 취소는 호출자에게 전파한다. */
 private suspend fun ApplicationCall.readWritingBody(): JsonObject {
     require(request.contentType().match(ContentType.Application.Json))
     val limit = 256 * 1024
     val declared = request.headers[HttpHeaders.ContentLength]?.toLongOrNull()
     require(declared == null || declared in 0..limit.toLong())
+
+    // Content-Length가 없더라도 수신 바이트를 직접 세어 확인한 상한을 넘기지 않게 한다.
     val input = receiveChannel()
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
@@ -322,5 +350,7 @@ private suspend fun ApplicationCall.readWritingBody(): JsonObject {
         }
         output.write(buffer, 0, size)
     }
+
+    // 읽기가 끝난 뒤 UTF-8로 변환하고 JSON 객체를 요구해 잘린 데이터와 배열 루트를 거부한다.
     return Json.parseToJsonElement(output.toString(Charsets.UTF_8)).jsonObject
 }

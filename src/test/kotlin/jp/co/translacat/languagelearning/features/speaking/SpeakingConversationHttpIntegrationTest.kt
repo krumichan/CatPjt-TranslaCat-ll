@@ -12,6 +12,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class SpeakingConversationHttpIntegrationTest {
+    /** 테스트 공급자에 연결한 실제 Python HTTP를 통해 대화·도움말의 정상 결과, 오류 코드, 성공 재사용 및 호출 수를 비교한다. */
     @Test
     fun `실제 Python HTTP를 통해 대화 도움말 원본 정상 실패 사례를 대조한다`() = runBlocking {
         // 준비: 실제 인증·Schema·HTTP adapter를 사용하며 출력만 테스트 Provider로 고정한다.

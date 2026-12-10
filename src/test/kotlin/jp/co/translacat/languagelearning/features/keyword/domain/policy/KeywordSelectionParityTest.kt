@@ -10,6 +10,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class KeywordSelectionParityTest {
+    /** 고정 사용자·날짜·숙련도에 대해 기존 Java 결과와 Kotlin 선택 순서 및 상대 가중치를 한도별로 비교한다. */
     @Test
     fun `기존 Java 정책 replay와 날짜 난수 및 정규화 결과가 같다`() {
         // 준비: BE의 실제 KeywordSelectionPolicy·WeightPolicy를 실행한 합성 기대값이다.

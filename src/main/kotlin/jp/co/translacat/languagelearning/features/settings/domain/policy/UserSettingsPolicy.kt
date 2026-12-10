@@ -33,12 +33,18 @@ internal object UserSettingsPolicy {
         )
     }
 
+    /**
+     * 현재 설정과 UTC 시각으로 적용일이 된 예약을 승격하고 목표 범위를 최신 정책에 맞춘다.
+     * 저장이 필요하면 호출자가 기존 행과 비교해 같은 트랜잭션에서 반영한다.
+     */
     fun synchronize(setting: UserSettings, policy: InitialSettingsPolicy, nowUtc: LocalDateTime): UserSettings {
         // 적용일 판정은 pendingTimezone이 아닌 승격 전의 활성 timezone으로 한다.
         val date = today(setting.timezone, nowUtc)
 
         // 새 필드가 없는 기존 행은 현재 원문 언어를 기본 설명 언어로 보존한다.
         val currentFeedback = setting.feedbackLanguage ?: setting.originLanguage
+
+        // 기존 행의 설명 언어를 먼저 복원해야 예약에 설명 언어가 없는 경우도 값이 보존된다.
         val promoted = if (setting.pendingEffectiveDate?.let { !it.isAfter(date) } == true) {
             setting.copy(
                 originLanguage = setting.pendingOriginLanguage ?: setting.originLanguage,
@@ -48,10 +54,14 @@ internal object UserSettingsPolicy {
                 dailySentenceCount = setting.pendingDailySentenceCount ?: setting.dailySentenceCount,
                 dailySpeakingGoalMinutes = setting.pendingDailySpeakingGoalMinutes ?: setting.dailySpeakingGoalMinutes,
                 dailyListeningGoalCount = setting.pendingDailyListeningGoalCount ?: setting.dailyListeningGoalCount,
-                pendingOriginLanguage = null, pendingLearningLanguage = null, pendingTimezone = null,
+                pendingOriginLanguage = null,
+                pendingLearningLanguage = null,
+                pendingTimezone = null,
                 pendingFeedbackLanguage = null,
-                pendingDailySentenceCount = null, pendingDailySpeakingGoalMinutes = null,
-                pendingDailyListeningGoalCount = null, pendingEffectiveDate = null,
+                pendingDailySentenceCount = null,
+                pendingDailySpeakingGoalMinutes = null,
+                pendingDailyListeningGoalCount = null,
+                pendingEffectiveDate = null,
             )
         } else setting.copy(feedbackLanguage = currentFeedback)
 

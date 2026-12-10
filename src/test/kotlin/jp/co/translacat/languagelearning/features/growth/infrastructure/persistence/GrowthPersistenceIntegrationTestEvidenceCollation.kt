@@ -18,6 +18,7 @@ class GrowthPersistenceIntegrationTestEvidenceCollation {
     private val savedPolicy = "saved-policy-v1・저장정책・検証😀"
     private val savedTitle = "고객 회의・要件確認😀"
 
+    /** 서로 다른 collation의 여섯 출처를 합쳐도 저장된 다국어 문자열과 null을 보존하고 대소문자 필터·소유 권한이 유지되는지 검증한다. */
     @Test
     fun `혼합 collation의 여섯 출처는 원본 문자열과 NULL을 보존하며 필터와 소유권을 적용한다`() = withMixedCatalog { query ->
         // 실행: 서로 다른 collation의 저장 원본을 같은 UNION으로 읽는다.
@@ -56,6 +57,7 @@ class GrowthPersistenceIntegrationTestEvidenceCollation {
         assertTrue(query.rows(userId = 3).isEmpty())
     }
 
+    /** 같은 날짜의 결과를 두 건씩 읽어도 출처와 ID 정렬의 경계를 따라 중복이나 누락 없이 마지막 페이지까지 도달하는지 검증한다. */
     @Test
     fun `혼합 collation의 동일 날짜 keyset은 출처와 ID 경계에서 중복 누락 없이 다음 페이지를 읽는다`() = withMixedCatalog { query ->
         // 실행: 출처 전환과 같은 출처의 ID 경계를 모두 지나도록 두 행씩 읽는다.
@@ -79,6 +81,7 @@ class GrowthPersistenceIntegrationTestEvidenceCollation {
         assertTrue(rows.all { it.getValue("learningDate").jsonPrimitive.content == day.toString() })
     }
 
+    // 작업이 만든 임시 catalog의 collation을 지정하고 실제 migrations로 혼합 구성을 만든 뒤 쿼리를 실행한다.
     private fun withMixedCatalog(action: suspend (LearningEvidenceQuery) -> Unit) = LocalScratchMysql.use { db ->
         // 준비: 생성에 성공한 임시 catalog만 변경한다. 명시 collation이 없는 migration은 0900을 상속한다.
         db.connect().use { connection ->
@@ -94,6 +97,8 @@ class GrowthPersistenceIntegrationTestEvidenceCollation {
                 }
                 connection.seedEvidence()
             }
+
+            // 두 collation과 fixture를 검사한 뒤에만 같은 임시 catalog에서 조회를 실행한다.
             val work = ExposedGrowthUnitOfWork(JdbcTransactionRunner(factory.database, 2))
             runBlocking { action(LearningEvidenceQuery(work)) }
         }
@@ -123,6 +128,7 @@ class GrowthPersistenceIntegrationTestEvidenceCollation {
         query.executeUpdate()
     }
 
+    // 실행 결과에 필요한 최소 메타데이터와 다른 소유자 행을 여섯 기능의 저장 형식으로 입력한다.
     private fun Connection.seedEvidence() {
         // 준비: 실제 학습 내용 대신 문자열 경계와 소유권 확인에 필요한 합성 원본만 저장한다.
         for (owner in 1..2) {

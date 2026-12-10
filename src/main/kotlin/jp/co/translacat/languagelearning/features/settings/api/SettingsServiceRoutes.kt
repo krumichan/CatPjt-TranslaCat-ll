@@ -7,11 +7,12 @@ import jp.co.translacat.languagelearning.features.settings.api.dto.ListeningPoli
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.shared.security.SETTINGS_SERVICE_AUTH
 
-/** 현재 BE Listening 정책 조회 전용이다. 사용자 토큰으로 서비스 정책을 읽을 수 없다. */
+/** 전용 서비스 인증으로 BE에 현재 듣기 정책을 제공한다. 사용자 토큰은 이 조회 권한을 얻을 수 없다. */
 internal fun Route.settingsServiceRoutes(operations: SettingsServiceOperations) {
     authenticate(SETTINGS_SERVICE_AUTH) {
         get("/internal/v1/service/language-learning/settings/listening-policy") {
             val policy = operations.listeningPolicy()
+
             call.respond(
                 ListeningPolicyResponseDto(
                     enabled = policy.enabled,

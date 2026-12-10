@@ -4,9 +4,13 @@ import java.util.*
 
 /** 원본 Core의 업로드 크기·클라이언트 길이·컨테이너 signature 검사다. STT 음향 판정과 구분한다. */
 internal object SpeakingAudioPolicy {
+    /** 업로드한 음성의 크기·신고된 길이·컨테이너와 MIME 일치를 확인한다. 조건을 만족하지 않으면 INVALID_AUDIO를 던진다. */
     fun validate(bytes: ByteArray, contentType: String?, duration: Double?, policy: SpeakingSessionPolicySnapshot) {
-        if (bytes.isEmpty() || bytes.size > policy.maxAudioFileBytes || duration == null ||
-            duration < policy.minValidAudioSeconds || duration > policy.maxTurnAudioSeconds
+        if (bytes.isEmpty() ||
+            bytes.size > policy.maxAudioFileBytes ||
+            duration == null ||
+            duration < policy.minValidAudioSeconds ||
+            duration > policy.maxTurnAudioSeconds
         ) invalid()
         if (contentType == null || !contentType.lowercase(Locale.ROOT).startsWith("audio/")) invalid()
 
@@ -27,6 +31,8 @@ internal object SpeakingAudioPolicy {
             ascii(bytes, 0, "fLaC") -> setOf("audio/flac", "audio/x-flac")
             else -> emptySet()
         }
+
+        // 확인한 컨테이너의 MIME 목록을 기준으로 헤더를 판정한다. 표시 파라미터는 비교에서 제외한다.
         if (contentType.lowercase(Locale.ROOT).substringBefore(';').trim() !in accepted) invalid()
     }
 

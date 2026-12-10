@@ -11,9 +11,10 @@ internal object WritingReviewEvidence {
         "Set each server-provided ID to true if cited and false otherwise, preserving the evidence rules. " +
         "Use only the IDs defined for that field by the response schema."
 
-    /** 기존 검증 응답에서 근거 목록만 ID별 boolean 필드로 교체한다. */
+    /** 기존 근거 ID 배열 스키마를 서버가 지정한 ID별 필수 boolean 객체로 변환한다. */
     fun schema(value: JsonObject): JsonObject = replaceEvidence(value) { _, _, field ->
         val ids = field.jsonObject.getValue("items").jsonObject.getValue("enum").jsonArray
+        // 모든 허용 ID를 필수 키로 등록해 임의 ID나 조용히 누락한 응답을 거부하게 한다.
         buildJsonObject {
             put("type", "object")
             put("properties", buildJsonObject {
@@ -24,7 +25,7 @@ internal object WritingReviewEvidence {
         }
     }.jsonObject
 
-    /** 각 필드의 근거 범위를 강제하고 기존 의미·난이도 판정기에 서버 순서의 ID를 제공한다. */
+    /** 필드별로 모든 근거 ID와 boolean을 검증하고 선택된 ID만 서버 순서의 배열로 복원한다. */
     fun decode(raw: JsonObject, draft: WritingDraftEvidence): JsonObject {
         val taskIds = draft.orderedSegmentIds.filter { it != "N1" }
         return replaceEvidence(raw) { parent, key, field ->
@@ -36,6 +37,8 @@ internal object WritingReviewEvidence {
                 parent == "revisionPreservation" -> listOf("B0") + taskIds
                 else -> invalid()
             }
+
+            // 각각의 판정 위치에 허용된 ID 집합을 결합한 뒤 그 집합과 응답의 실제 키를 정확히 대조한다.
             val selected = field as? JsonObject ?: invalid()
             if (selected.keys != ids.toSet()) invalid()
             JsonArray(ids.filter { id ->

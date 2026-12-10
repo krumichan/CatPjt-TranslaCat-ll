@@ -11,12 +11,15 @@ internal data class WritingDiversityPlan(
     val preferredIntents: List<String>,
     val eligibleKeywordKeys: List<String>,
 ) {
+    /** 현재 세트 창의 반복 제한, 허용·선호 분류, 키워드 조건을 생성 프롬프트용 JSON으로 반환한다. */
     fun payload(): JsonObject = buildJsonObject {
         put("policyVersion", "writing-set-diversity-v1")
         put("mode", mode)
         put("windowSize", 5)
         put("maxSameScenario", if (mode == "UNCONSTRAINED") JsonPrimitive(2) else JsonNull)
         put("maxSameIntent", 2)
+
+        // 강제 제한과 가능한 선택을 먼저 전달하고, 키워드가 있을 때만 한 개 이상의 관련 키를 요구한다.
         put("allowedScenarioCategories", strings(allowedScenarios))
         put("preferredScenarioCategories", strings(preferredScenarios))
         put("allowedCommunicativeIntents", strings(allowedIntents))
@@ -39,9 +42,11 @@ internal object WritingDiversityPolicy {
         "COMPARE", "EXPLAIN_REASON", "ASK_INFORMATION", "GIVE_INSTRUCTION", "EXPRESS_PREFERENCE", "SUMMARIZE",
     )
 
-    /** 현재 세트의 실제 표시 내용을 비교한다. 옛 이력에 없는 안내는 모델이 추측하지 않게 null로 둔다. */
+    /** 현재 세트의 최근 네 쓰기 문항을 비교용 R ID로 반환한다. 예전 기록에 없는 과제 안내는 null로 표현한다. */
     fun retainedTasks(request: JsonObject): List<JsonObject> {
         val context = request["diversityContext"] as? JsonObject ?: return emptyList()
+
+        // 현재 세션에서 쓰기 자료만 남긴 뒤 최근 순서를 유지하며 모델이 비교할 원문과 안내를 구성한다.
         return (context["currentSession"] as? JsonArray).orEmpty()
             .map { it.jsonObject }
             .filter { it["sourceType"]?.jsonPrimitive?.content == "WRITING" }
@@ -58,6 +63,7 @@ internal object WritingDiversityPolicy {
             }
     }
 
+    /** 현재·최근 쓰기 이력을 바탕으로 허용 키워드와 장면·의도의 선호 순서를 결정한다. 같은 스냅샷은 동점 순서를 재현한다. */
     fun plan(request: JsonObject): WritingDiversityPlan {
         val context = request["diversityContext"] as? JsonObject ?: JsonObject(emptyMap())
         fun entries(name: String) = (context[name] as? JsonArray ?: JsonArray(emptyList()))
@@ -68,6 +74,8 @@ internal object WritingDiversityPolicy {
             (it[key] as? JsonPrimitive)?.contentOrNull
         }.groupingBy { it }.eachCount()
 
+
+        // 현재 네 문항의 반복을 제한하고 일반 장면 선호에만 더 오래된 같은 기능 이력을 반영한다.
         val scenarioCounts = counts(window, "scenarioCategory")
         val intentCounts = counts(window, "communicativeIntent")
         val recentCounts = counts(entries("sameFeatureRecent"), "scenarioCategory")
@@ -88,6 +96,8 @@ internal object WritingDiversityPolicy {
             .digest("$seed|$value".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
+
+        // 허용 목록부터 확정한 뒤 희소한 항목을 앞에 놓고 동점은 고정된 요청 시드로 해결한다.
         val preferredScenarios = allowedScenarios.sortedWith(
             compareBy<String> { scenarioCounts[it] ?: 0 }
                 .thenBy { recentCounts[it] ?: 0 }.thenBy(::tie),
@@ -98,7 +108,11 @@ internal object WritingDiversityPolicy {
         ).take(4)
         return WritingDiversityPlan(
             if (keys.isEmpty()) "UNCONSTRAINED" else "KEYWORD_FOCUSED",
-            allowedScenarios, preferredScenarios, allowedIntents, preferredIntents, keys,
+            allowedScenarios,
+            preferredScenarios,
+            allowedIntents,
+            preferredIntents,
+            keys,
         )
     }
 }

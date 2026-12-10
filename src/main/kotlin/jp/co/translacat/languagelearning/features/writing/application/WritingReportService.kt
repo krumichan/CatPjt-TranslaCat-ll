@@ -8,8 +8,15 @@ import java.time.YearMonth
 
 /** 기존 Writing 대시보드 계산과 이력 상태 판정을 LL 데이터에 적용한다. */
 internal class WritingReportService(private val queries: WritingReportQueries) {
+    /**
+     * 지정한 사용자와 선택적 언어쌍의 쓰기 요약·일일 지표·요청 기간 이력을 기존 JSON 계약으로 반환한다.
+     * 끝 날짜가 시작 날짜보다 빠르면 오류이며, 공식 점수가 없는 기간은 점수 값을 null로 유지한다.
+     */
     suspend fun report(
-        userId: Long, today: LocalDate, from: LocalDate, to: LocalDate,
+        userId: Long,
+        today: LocalDate,
+        from: LocalDate,
+        to: LocalDate,
         languagePair: ConfiguredLanguagePair? = null,
     ): JsonObject {
         require(!to.isBefore(from))
@@ -22,10 +29,14 @@ internal class WritingReportService(private val queries: WritingReportQueries) {
         val data = if (languagePair == null) original else WritingReportData(
             selected, original.evaluations.filter { it.setId in selectedIds }, selected.sumOf { it.answered.toLong() },
         )
+
+        // 언어 필터로 세트·평가 범위를 먼저 맞춰 다른 학습 언어의 결과를 섞지 않고, 공식 성공만 평균의 근거로 삼는다.
         val daily = data.evaluations.filter { it.context == "DAILY" && it.status == "SUCCESS" }
         val month = YearMonth.from(today)
         val monthly = daily.filter { it.learningDate in month.atDay(1)..month.atEndOfMonth() }
         val metricNames = listOf("overall", "meaning", "grammar", "vocabulary", "naturalness", "expression")
+
+        // 대상이 없는 기간 전체는 null이고, 기간 안에 해당 세부 점수가 없으면 기존 계산의 0을 유지한다.
         fun average(values: List<WritingReportEvaluation>, index: Int): Double {
             val scores = values.mapNotNull { it.scores[index] }
             return round(if (scores.isEmpty()) 0.0 else scores.average())
@@ -68,6 +79,8 @@ internal class WritingReportService(private val queries: WritingReportQueries) {
                     },
                 ),
             )
+
+            // 월 단위 강·약점은 이전 점수 순서의 동점 처리와 함께 계산한다.
             put(
                 "monthlyReport",
                 buildJsonObject {

@@ -54,16 +54,22 @@ internal class WritingEvaluationState(private val work: WritingSetUnitOfWork) {
         )
     }
 
+    /**
+     * 같은 임대의 평가 결과를 답안·성장 점수·세트 완료 상태에 원자적으로 반영한다.
+     * 답안이나 세트가 사라졌거나 임대가 교체된 경우 false를 반환하며, 성장 전제 위반은 저장을 롤백한다.
+     */
     suspend fun publish(
         claim: Claim,
         result: WritingEvaluationResult,
         learningDate: LocalDate,
         canonicalKeys: List<String>,
     ): Boolean = work.write(claim.userId) {
+        // 트랜잭션 안에서 같은 소유자의 답안·문항·세트가 아직 있는지 확인하고, 현재 임대만 성공 상태로 전이한다.
         val answer = answers.findById(claim.userId, claim.answerId) ?: return@write false
         val item = items.find(claim.userId, answer.itemId) ?: return@write false
         val set = sets.findById(claim.userId, item.setId) ?: return@write false
         if (!evaluations.succeed(claim.userId, claim.answerId, claim.token, result, nowUtc)) return@write false
+
         // 생성 당시 언어를 사용해 지연된 일본어 평가가 새 영어 프로필에 반영되지 않게 한다.
         val snapshot = Json.parseToJsonElement(set.snapshotJson).jsonObject
         fun language(name: String) = (snapshot[name] as? JsonPrimitive)
@@ -75,6 +81,8 @@ internal class WritingEvaluationState(private val work: WritingSetUnitOfWork) {
         else growth.scoped(null, null)
         val profile = sourceGrowth.profile(claim.userId)
         require(profile != null && profile.state != "LEVEL_TEST_REQUIRED") { "LEVEL_TEST_REQUIRED" }
+
+        // 평가의 다섯 점수와 공식 신호를 원래 언어쌍의 성장 프로필에 적재한다. 실패하면 임대 성공도 함께 되돌린다.
         val scores = result.scores
         val signals = result.payload.getValue("profileSignals") as JsonObject
         fun values(key: String): List<String> = ((signals[key] as? JsonArray) ?: JsonArray(emptyList()))
@@ -82,13 +90,18 @@ internal class WritingEvaluationState(private val work: WritingSetUnitOfWork) {
         GrowthProjector(sourceGrowth).apply(
             claim.userId,
             GrowthChange.WritingScored(
-                learningDate = learningDate, difficulty = item.difficulty.name,
+                learningDate = learningDate,
+                difficulty = item.difficulty.name,
                 scores = listOf(
-                    scores.meaning, scores.grammar, scores.vocabulary, scores.naturalness, scores.expression,
-                )
-                    .map(Int::toDouble),
+                    scores.meaning,
+                    scores.grammar,
+                    scores.vocabulary,
+                    scores.naturalness,
+                    scores.expression,
+                ).map(Int::toDouble),
                 signals = mapOf(
-                    "STRENGTH" to values("strengthTags"), "WEAKNESS" to values("weaknessTags"),
+                    "STRENGTH" to values("strengthTags"),
+                    "WEAKNESS" to values("weaknessTags"),
                     "GRAMMAR_WEAKNESS" to values("grammarPatterns"),
                     "ERROR_PATTERN" to (values("vocabularyPatterns") + values("naturalnessPatterns") +
                         values("expressionPatterns") + values("meaningPatterns")),
@@ -98,10 +111,15 @@ internal class WritingEvaluationState(private val work: WritingSetUnitOfWork) {
             ),
             nowUtc,
         )
+
+        // 이번 성공을 반영한 뒤 슬롯 수·순번과 전체 성공 평가를 확인해야 마지막 문항만 세트 완료를 만든다.
         if (set.status == WritingSetStatus.READY) {
             val all = items.list(claim.userId, set.id)
-            if (all.size == set.sentenceCount && all.map { it.order } == (1..set.sentenceCount).toList() &&
-                all.all { evaluations.hasSuccessfulForItem(claim.userId, it.id) }) {
+            if (
+                all.size == set.sentenceCount
+                && all.map { it.order } == (1..set.sentenceCount).toList()
+                && all.all { evaluations.hasSuccessfulForItem(claim.userId, it.id) }
+            ) {
                 check(sets.complete(claim.userId, set.id, nowUtc))
             }
         }

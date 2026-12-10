@@ -21,21 +21,27 @@ class AdminSettingsPolicyTest {
         assertEquals(F.admin().maxDailySentenceCount, result.maxDailySentenceCount)
     }
 
+    /** 최소치와 기본값이 함께 수정되는 PATCH는 병합된 결과가 유효하면 통과해야 한다. */
     @Test
     fun `범위와 기본값은 최종 조합으로 검증한다`() {
+        // 최소값만 높인 첫 요청은 종전 기본값을 범위 밖으로 밀어낸다.
         assertFailsWith<LearningBusinessException> {
             AdminSettingsPolicy.change(
                 F.admin(), AdminSettingsChange(minDailySentenceCount = 10),
             )
         }
+
+        // 같은 요청에서 기본값도 올리면 최종 조합이 유효하므로 저장 후보를 반환해야 한다.
         val result = AdminSettingsPolicy.change(
             F.admin(), AdminSettingsChange(minDailySentenceCount = 10, defaultDailySentenceCount = 10),
         )
         assertEquals(10, result.defaultDailySentenceCount)
     }
 
+    /** 정책에 명시된 숫자 경계와 JSON 밖의 부동소수점 입력이 같은 관리자 설정 오류로 반환되는지 확인한다. */
     @Test
     fun `모든 관리자 범위의 거부 경계를 검증한다`() {
+        // 유효한 seed를 두고 매번 한 필드만 범위 밖으로 보내 어느 제약이 깨졌는지 구분한다.
         val cases = listOf(
             AdminSettingsChange(minDailySentenceCount = 0),
             AdminSettingsChange(maxDailySentenceCount = 101),
@@ -80,6 +86,8 @@ class AdminSettingsPolicyTest {
             AdminSettingsChange(levelTestQuestionPoolTargetSize = 99),
             AdminSettingsChange(levelTestQuestionPoolTargetSize = 100001),
         )
+
+        // 항목별로 같은 seed에서 검사해 실패한 요청이 다음 요청의 기준에 섞이지 않게 한다.
         cases.forEach {
             assertEquals(
                 UserSettingsPolicy.INVALID,
@@ -110,13 +118,17 @@ class AdminSettingsPolicyTest {
         assertEquals(Int.MAX_VALUE, updated.sttTimeoutSeconds)
     }
 
+    /** 각 값은 개별 범위 안에 있어도 신고 보존일이나 턴 길이가 대응하는 하한보다 작으면 오류여야 한다. */
     @Test
     fun `보관 기간과 오디오 길이 관계도 검증한다`() {
+        // 신고된 오디오를 일반 오디오보다 일찍 폐기하는 조합을 거부한다.
         assertFailsWith<LearningBusinessException> {
             AdminSettingsPolicy.change(
                 F.admin(), AdminSettingsChange(rawAudioRetentionDays = 100, reportedAudioRetentionDays = 99),
             )
         }
+
+        // 최소 인정 길이보다 최대 턴 길이가 짧으면 조건을 만족하는 오디오가 없어 오류가 필요하다.
         assertFailsWith<LearningBusinessException> {
             AdminSettingsPolicy.change(
                 F.admin(), AdminSettingsChange(minValidAudioSeconds = 10.0, maxTurnAudioSeconds = 9),

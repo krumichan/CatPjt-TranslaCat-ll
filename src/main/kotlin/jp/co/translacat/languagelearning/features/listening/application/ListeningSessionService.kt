@@ -19,6 +19,10 @@ internal class ListeningSessionService(
     private val work: ListeningUnitOfWork, private val settings: SettingsServiceOperations,
     private val publication: AutoPracticePublication? = null,
 ) {
+    /**
+     * 공개된 사용자 세트의 듣기 세션을 시작하거나 같은 멱등 요청의 기존 세션을 반환한다.
+     * 다른 요청 내용에 키를 재사용하거나 같은 유형의 세션이 진행 중이면 업무 오류가 발생한다.
+     */
     suspend fun create(
         userId: Long, setId: Long, selected: List<ListeningTaskType>?, idempotencyKey: String?,
     ): ListeningSessionState {
@@ -78,6 +82,7 @@ internal class ListeningSessionService(
         }
     }
 
+    /** 현재 설정과 같은 언어쌍의 최신 진행 세션을 반환한다. 만료 상태를 정리하고 이어갈 세션이 없으면 null이다. */
     suspend fun active(userId: Long): ListeningSessionState? {
         val policy = settings.listeningPolicy()
         val current = settings.userSnapshot(userId).result.settings
@@ -107,11 +112,18 @@ internal class ListeningSessionService(
         }
     }
 
+    /**
+     * 제출 전의 선택된 문항에 텍스트 답안과 도움을 보관한다. 해당 사용자의 시도만 수정하며,
+     * 완료된 Task나 음성 전용 Task를 텍스트로 수정하면 업무 오류를 반환한다.
+     */
     suspend fun answer(
         userId: Long, sessionId: Long, attemptId: Long, task: ListeningTaskType,
         answer: String, assistance: List<ListeningAssistanceUsage>,
     ): ListeningSessionState {
-        if (answer.isBlank() || answer.length > 4000 || task == ListeningTaskType.REPEAT_AFTER_AUDIO) invalid()
+        if (answer.isBlank() ||
+            answer.length > 4000 ||
+            task == ListeningTaskType.REPEAT_AFTER_AUDIO
+        ) invalid()
         validateAssistance(assistance)
         val policy = settings.listeningPolicy()
         return work.write(userId) {
@@ -127,6 +139,8 @@ internal class ListeningSessionService(
             )
             val changed =
                 replace(session, attempt.copy(tasks = attempt.tasks.map { if (it.id == updated.id) updated else it }))
+
+            // 같은 저장에서 정답 공개와 활동 시간을 반영해, 답안에 기록된 도움과 공개 상태가 어긋나지 않게 한다.
             updateSession(
                 touch(if (assistance.any { it.type == "SHOW_ANSWER" }) reveal(changed, attemptId) else changed, policy),
             )
@@ -142,11 +156,14 @@ internal class ListeningSessionService(
         }
     }
 
+    /** 아직 수정할 수 있는 문항을 건너뛰고, 선택된 Task와 세션의 진행 상태를 한 번에 갱신한다. */
     suspend fun skip(userId: Long, sessionId: Long, attemptId: Long): ListeningSessionState {
         val policy = settings.listeningPolicy()
         return work.write(userId) {
             val session = session(userId, sessionId) ?: missing()
             val attempt = mutable(session, attemptId, policy)
+
+            // 선택하지 않은 Task를 보존하고, 포함된 Task와 시도만 건너뜀으로 종료한 뒤 전체 단계를 확인한다.
             val skipped = attempt.copy(
                 status = "SKIPPED", submittedAt = nowUtc.toString(),
                 tasks = attempt.tasks.map { if (it.status == "NOT_SELECTED") it else it.copy(status = "SKIPPED") },
@@ -155,6 +172,7 @@ internal class ListeningSessionService(
         }
     }
 
+    /** 현재 시도의 선택된 Task에 도움 사용을 누적한다. 정답 공개는 별도 경로로 처리한다. */
     suspend fun assistance(userId: Long, sessionId: Long, attemptId: Long, type: String): ListeningSessionState {
         if (type == "SHOW_ANSWER") invalid()
         validateAssistance(listOf(ListeningAssistanceUsage(type)))
@@ -162,6 +180,8 @@ internal class ListeningSessionService(
         return work.write(userId) {
             val session = session(userId, sessionId) ?: missing()
             val attempt = mutable(session, attemptId, policy)
+
+            // 선택된 응답만 이력을 변경한다. 같은 도움은 기존 위치에서 제한 횟수까지만 늘린다.
             val tasks = attempt.tasks.map { response ->
                 if (response.status == "NOT_SELECTED") response else {
                     val first = response.assistanceUsage.indexOfFirst { it.type == type }
@@ -176,6 +196,7 @@ internal class ListeningSessionService(
         }
     }
 
+    /** 같은 사용자·문항의 제출 전 재생 이벤트를 기록한다. 정규화한 ID가 이미 처리됐으면 저장을 반복하지 않는다. */
     suspend fun playback(userId: Long, sessionId: Long, itemId: Long, attemptId: Long, type: String, eventId: String) {
         val key = eventId.trim()
         if (type !in setOf("NORMAL", "SLOW") || key.isBlank() || key.length > 200) invalid(
@@ -187,11 +208,14 @@ internal class ListeningSessionService(
                 "LISTENING_PLAYBACK_EVENT_INVALID",
             )
             if (attempt.submittedAt != null) invalid("LISTENING_PLAYBACK_EVENT_INVALID")
+
+            // 시도와 재생 가능 상태를 확인한 뒤 중복 키를 검사해, 이미 제출한 시도를 다시 변경하지 않는다.
             if (attempt.playbackEvents.containsKey(key)) return@write
             updateSession(replace(session, attempt.copy(playbackEvents = attempt.playbackEvents + (key to type))))
         }
     }
 
+    /** 선택된 Task의 도움 정보를 갱신한다. 정답 공개가 요청되면 그 Task만 보관하지 않고 문항 전체를 공개한다. */
     suspend fun taskAssistance(
         userId: Long, sessionId: Long, attemptId: Long, task: ListeningTaskType,
         usage: List<ListeningAssistanceUsage>,
@@ -217,6 +241,7 @@ internal class ListeningSessionService(
         }
     }
 
+    /** 공식 문항이 모두 존재하고 종료 상태일 때만 세션을 완료한다. 이미 만료된 세션은 만료 상태를 반환한다. */
     suspend fun complete(userId: Long, sessionId: Long): ListeningSessionState {
         val policy = settings.listeningPolicy()
         return work.write(userId) {
@@ -225,7 +250,9 @@ internal class ListeningSessionService(
             val synchronized = synchronize(session, set, policy)
             if (synchronized.status == "ABANDONED") return@write synchronized
             val official = synchronized.attempts.filter { it.purpose == "OFFICIAL" }
-            if ((1..set.targetItemCount).any { index -> official.none { it.itemIndex == index } } || official.any { it.status !in terminal }) invalid()
+            if ((1..set.targetItemCount).any { index -> official.none { it.itemIndex == index } } ||
+                official.any { it.status !in terminal }
+            ) invalid()
 
             // 호출자가 전달한 경과 시간은 사용하지 않고 공식 시도에서 누적한 기존 합계를 유지한다.
             if (synchronized.status in setOf("IN_PROGRESS", "EVALUATING"))

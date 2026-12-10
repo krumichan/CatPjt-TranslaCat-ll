@@ -20,6 +20,10 @@ internal class WritingEvaluationContextException(val code: String) : RuntimeExce
 
 /** BE WritingEvaluationRequestFactory의 snapshot/사용 문항 keyword 선택과 Pydantic field order. */
 internal object WritingEvaluationContextBuilder {
+    /**
+     * 일치하는 세트·문항·답안을 받아 모델 평가 입력과 성장 집계에 쓸 키워드 키를 만든다.
+     * 평가 언어는 저장 스냅샷을 사용하며 언어를 확인할 수 없으면 전용 문맥 오류를 반환한다.
+     */
     fun build(
         requestId: String,
         set: WritingSet,
@@ -29,11 +33,17 @@ internal object WritingEvaluationContextBuilder {
         learningLanguage: String,
         learningDate: LocalDate,
     ): WritingEvaluationContext {
-        require(set.id == item.setId && item.id == answer.itemId && set.userId == answer.userId)
+        require(
+            set.id == item.setId
+            && item.id == answer.itemId
+            && set.userId == answer.userId
+        )
         val snapshot = Json.parseToJsonElement(set.snapshotJson).jsonObject
         // 설정 변경·재시작 후에도 평가 언어는 저장 과제에 결합한다. 현재 언어로 옛 과제를 추정하지 않는다.
         val sourceOriginLanguage = storedLanguage(snapshot, "originLanguage")
         val sourceLearningLanguage = storedLanguage(snapshot, "learningLanguage")
+
+        // 문항에 실제 사용한 이름이나 키가 있으면 해당 스냅샷 키워드를 먼저 고른다. 일치 항목이 없으면 전체를 복원한다.
         val selected = snapshot["selectedKeywords"] as? JsonArray ?: JsonArray(emptyList())
         val used =
             Json.parseToJsonElement(item.keywordsJson).jsonArray.map { it.jsonPrimitive.content.lowercase(Locale.ROOT) }
@@ -52,6 +62,8 @@ internal object WritingEvaluationContextBuilder {
             (keyword["canonicalKey"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
                 ?: keyword.getValue("text").jsonPrimitive.content.lowercase(Locale.ROOT)
         }
+
+        // 평가에 보낼 과제와 입력을 한 번 조립하고, 성장 투영에도 같은 키워드 집합의 canonical 키를 반환한다.
         val request = buildJsonObject {
             put("requestId", requestId)
             put("context", "DAILY")
@@ -71,7 +83,12 @@ internal object WritingEvaluationContextBuilder {
             put("responseConstraints", list(item.responseConstraintsJson))
         }
         return WritingEvaluationContext(
-            requestId, request.toString(), sourceOriginLanguage, sourceLearningLanguage, learningDate, canonical,
+            requestId,
+            request.toString(),
+            sourceOriginLanguage,
+            sourceLearningLanguage,
+            learningDate,
+            canonical,
         )
     }
 

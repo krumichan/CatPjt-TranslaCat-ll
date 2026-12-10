@@ -32,16 +32,30 @@ internal object KeywordPolicy {
     fun effectiveDate(today: LocalDate, hasStartedLearning: Boolean): LocalDate =
         if (hasStartedLearning) today.plusDays(1) else today
 
+    /**
+     * 키워드 종류와 부모가 유효한 계층을 이루는지 검사한다. 수정의 경우 현재 ID를 받아 자기 참조를 거부한다.
+     * 허용하지 않는 조합은 KEYWORD_HIERARCHY_INVALID로 실패한다.
+     */
     fun hierarchy(type: KeywordType, parent: SystemKeyword?, system: Boolean, currentId: Long? = null) {
+        // TOPIC은 최상위이므로 자신에게 부모가 없는지 먼저 검사한다.
         if (type == KeywordType.TOPIC) {
             if (parent != null) throw invalidHierarchy()
             return
         }
+
+        // 이후에는 어휘만 남으며, 부모를 생략할 수 있는 경우는 사용자 어휘뿐이다.
         if (parent == null) {
             if (system) throw invalidHierarchy()
             return
         }
-        if (!parent.active || parent.type != KeywordType.TOPIC || parent.parentKeywordId != null || (currentId != null && currentId == parent.id)) throw invalidHierarchy()
+
+        // 부모가 주어지면 활성 최상위 TOPIC으로 제한해 비활성 분류와 한 단계보다 깊은 계층을 막는다.
+        if (
+            !parent.active
+            || parent.type != KeywordType.TOPIC
+            || parent.parentKeywordId != null
+            || (currentId != null && currentId == parent.id)
+        ) throw invalidHierarchy()
     }
 
     fun sortOrder(requested: Int?, fallback: Int): Int = (requested ?: fallback).also {

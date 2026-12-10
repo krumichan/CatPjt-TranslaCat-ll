@@ -19,6 +19,7 @@ class MigrationResourcesTest {
         it.trimStart().startsWith("--")
     }.joinToString("\n")
 
+    /** V004의 SQL 자원을 읽어 설정 수신 이력 테이블 하나와 로컬 학습자 참조만 추가하는지 확인한다. 기존 데이터와 테이블에 쓰는 문장은 허용하지 않는다. */
     @Test
     fun `V004는 수신 이력만 추가하고 기존 설정을 변경하지 않는다`() {
         val sql = sqlWithoutComments(
@@ -62,6 +63,7 @@ class MigrationResourcesTest {
         )
     }
 
+    /** V003은 관리자 변경을 기록할 테이블 하나를 추가한다. SQL을 읽어 기존 데이터 변경과 외부 참조가 없고 기록 주체를 비워 둘 수 있는지 확인한다. */
     @Test
     fun `V003은 감사 테이블만 추가하고 기존 스키마나 데이터를 변경하지 않는다`() {
         val sql = sqlWithoutComments(
@@ -95,6 +97,7 @@ class MigrationResourcesTest {
         )
     }
 
+    /** V001 SQL에 승인된 네 테이블과 내부 학습자 외래 키가 들어 있는지 검사한다. 다른 DB의 사용자 테이블은 연결하지 않는다. */
     @Test
     fun `the schema creates exactly the four approved LL tables`() {
         val sql = sqlWithoutComments(
@@ -141,6 +144,7 @@ class MigrationResourcesTest {
         )
     }
 
+    /** 기존 BE 필드의 고정 목록과 V001의 각 DDL을 대조한다. 예약 설정을 포함한 기존 열과 신규 감사 열을 테이블별로 확인한다. */
     @Test
     fun `all mapped BE settings columns are retained including pending and audit fields`() {
         val sql = resource(
@@ -153,6 +157,7 @@ class MigrationResourcesTest {
             ),
         ).jsonObject
 
+        // 기준 열과 감사 열을 같은 테이블 본문에서 확인해 다른 테이블의 동명 열이 통과하지 않게 한다.
         baseline.forEach { (table, entry) ->
             val body = sql.substringAfter(
                 "CREATE TABLE $table (",
@@ -185,6 +190,7 @@ class MigrationResourcesTest {
         }
     }
 
+    /** V002에서 두 초기 설정만 삽입하는지 검사한다. 사용자 행과 학습자에는 영향을 주지 않고 정책 ID 호환을 유지해야 한다. */
     @Test
     fun `seed contains only singleton settings without overwriting user data`() {
         val sql = sqlWithoutComments(

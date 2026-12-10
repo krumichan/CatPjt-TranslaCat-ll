@@ -17,6 +17,10 @@ internal object LevelGenerationCandidatePolicy {
     )
     private val blank = Regex("(?:_{2,}|＿{2,})")
 
+    /**
+     * 형식 파싱을 마친 출제 요청과 후보의 내용 규칙을 검사한다.
+     * 후보가 내용 규칙을 통과하면 null을 반환하고, 위반하면 먼저 걸린 규칙의 사유를 반환한다.
+     */
     fun rejection(request: JsonObject, candidate: JsonObject): String? = try {
         validate(request, candidate)
         null
@@ -24,6 +28,7 @@ internal object LevelGenerationCandidatePolicy {
         failure.reason
     }
 
+    // 요청·후보에서 검사할 표준 필드를 읽고 잘못된 후보를 검사 순서에 따라 Rejection으로 판정한다.
     private fun validate(request: JsonObject, candidate: JsonObject) {
         val type = candidate.text("itemType")
         val mode = candidate.text("answerMode")
@@ -154,6 +159,7 @@ internal object LevelGenerationCandidatePolicy {
         }
     }
 
+    // 지문과 질문이 하나의 표시 본문으로 정확히 구성되며 필요한 경우 강조 위치가 하나인지 확인한다.
     private fun reading(type: String, prompt: String, ref: JsonObject) {
         val passage = ref.string("readingPassage")?.trim()
         val question = ref.string("readingQuestion")?.trim()
@@ -162,6 +168,8 @@ internal object LevelGenerationCandidatePolicy {
         expect(
             prompt.trim() == "$passage\n\n$question", "Reading Item promptText는 passage/question의 canonical 조합이어야 합니다.",
         )
+
+        // 표시하는 본문의 조합이 맞으면 독해에 필요한 길이와 완결된 문맥을 확인한다.
         expect(passage!!.points() >= 24 && question!!.points() >= 6, "Reading Item에는 학습자가 읽을 수 있는 충분한 지문과 질문이 필요합니다.")
         expect(passage.any { it in ".!?。！？" }, "Reading Item readingPassage에 완결된 문맥이 필요합니다.")
         if (type == "READING_DISCOURSE_FUNCTION") {
@@ -174,6 +182,7 @@ internal object LevelGenerationCandidatePolicy {
         }
     }
 
+    // 상황형 문제에서 학습자에게 보여 줄 사실·의사기능·제약의 내용과 유형별 최소 개수를 검사한다.
     private fun guided(type: String, ref: JsonObject) {
         val facts = ref.strings("providedFacts")
         val intents = ref.strings("requiredIntents")
@@ -185,6 +194,8 @@ internal object LevelGenerationCandidatePolicy {
             "$type requiredIntents에 내부 enum token을 노출할 수 없습니다.",
         )
         expect(constraints.all { it.isNotBlank() }, "$type responseConstraints가 유효하지 않습니다.")
+
+        // 빈 내용과 내부 코드를 먼저 제외해야 개수만 충족한 자료가 학습자에게 노출되지 않는다.
         val minimum = if (type in setOf(
                 "WRITING_SCENARIO_RESPONSE", "WRITING_SHORT_PARAGRAPH", "SPEAKING_SHORT_RESPONSE",
             )
@@ -194,6 +205,7 @@ internal object LevelGenerationCandidatePolicy {
         expect(constraints.isNotEmpty(), "${type}에는 최소 1개의 응답 제약이 필요합니다.")
     }
 
+    // 학습자에게 표시할 필드와 원문·해석 기준을 구별해 각각 요청에서 지정한 언어를 검사한다.
     private fun languageLane(request: JsonObject, candidate: JsonObject) {
         val type = candidate.text("itemType")
         val ref = candidate.getValue("referencePayload").jsonObject
@@ -206,9 +218,12 @@ internal object LevelGenerationCandidatePolicy {
                 "WRITING_TRANSLATION sourceText 언어가 originLanguage와 일치하지 않습니다.",
             )
         } else texts += candidate.text("promptText")
+
+        // 번역 원문을 별도로 검사한 뒤 학습 언어로 표시할 지문·선택지·가이드만 모은다.
         val referenceFields = when {
             type.startsWith("READING_") -> listOf("readingPassage", "readingQuestion")
-            type.startsWith("LISTENING_") -> listOf("sourceText", "listeningQuestion"); else -> emptyList()
+            type.startsWith("LISTENING_") -> listOf("sourceText", "listeningQuestion");
+            else -> emptyList()
         }
         texts += referenceFields.mapNotNull { ref.string(it) }
         if (type.startsWith("READING_") || type.startsWith("LISTENING_") || type in choices)
@@ -229,6 +244,7 @@ internal object LevelGenerationCandidatePolicy {
         }
     }
 
+    // 비어 있지 않은 값을 묶어 기본 언어의 문자 조건을 검사한다. 표시 텍스트가 비었거나 검사 대상 언어의 조건을 위반하면 지정 사유로 거절한다.
     private fun lane(language: String, values: List<String>, reason: String) {
         val text = values.filter { it.isNotBlank() }.joinToString("\n")
         expect(text.isNotEmpty(), reason)
@@ -236,16 +252,22 @@ internal object LevelGenerationCandidatePolicy {
         val kana = Regex("[\\u3040-\\u30ff]").containsMatchIn(text)
         val ascii = Regex("[A-Za-z]").containsMatchIn(text)
         val valid = when (language.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')) {
-            "ko" -> !kana && hangul; "ja" -> !hangul && kana; "en" -> !hangul && !kana && ascii; else -> true
+            "ko" -> !kana && hangul;
+            "ja" -> !hangul && kana;
+            "en" -> !hangul && !kana && ascii;
+            else -> true
         }
         expect(valid, reason)
     }
 
+    // 빈칸 양쪽과 답변 끝의 코드 포인트를 비교한다. 문자나 숫자가 중복된 경계 또는 빈 답변은 true다.
     private fun boundaryDuplication(prompt: String, match: MatchResult, answer: String): Boolean {
         val left = prompt.substring(0, match.range.first).trimEnd().codePoints().toArray()
         val right = prompt.substring(match.range.last + 1).trimStart().codePoints().toArray()
         val text = answer.trim().codePoints().toArray()
         if (text.isEmpty()) return true
+
+        // 답변을 삽입하는 오른쪽과 왼쪽 접합부를 각각 비교해 조사나 활용형의 반복을 찾는다.
         for (size in minOf(3, text.size, right.size) downTo 1) {
             val overlap = text.takeLast(size)
             if (overlap == right.take(size) && overlap.any(::alnum)) return true
@@ -257,16 +279,23 @@ internal object LevelGenerationCandidatePolicy {
         return false
     }
 
+    /**
+     * 표시 문제에서 통째로 또는 긴 연속 구간이 반복되는 듣기 대본을 감지한다.
+     * 형식과 구두점 차이를 정규화하지만, 대본의 연속 문자열이 아닌 부분은 유사도로 판정하지 않는다.
+     */
     internal fun scriptLeak(prompt: String, source: String): Boolean {
         fun compact(text: String) = ListeningText.casefold(Normalizer.normalize(text, Normalizer.Form.NFKC))
             .codePoints()
             .filter(::alnum)
             .toArray()
 
+        // 먼저 두 문자열을 같은 비교 단위로 정규화해 빈 입력과 완전 일치를 결정한다.
         val right = compact(prompt)
         val left = compact(source)
         if (right.isEmpty() || left.isEmpty()) return false
         if (left.contentEquals(right)) return true
+
+        // 동일 여부로 결론이 나지 않으면 대본 길이에 따라 부분 일치에 필요한 최소 구간을 정한다.
         val threshold = if (left.size < 20) maxOf(8, left.size - 2) else maxOf(20, ceil(left.size * 0.60).toInt())
         if (left.size >= 12 && contains(right, left)) return true
         if (right.size < threshold) return false
@@ -284,10 +313,14 @@ internal object LevelGenerationCandidatePolicy {
         return false
     }
 
+    /**
+     * 같은 선택지가 다른 대소문자·유니코드 형태·공백으로 반복됐는지 비교할 정규화 값을 반환한다.
+     */
     internal fun choiceText(value: String) = Regex("(?U)[\\s\\x1c-\\x1f]+").replace(
         ListeningText.casefold(Normalizer.normalize(value, Normalizer.Form.NFKC)), "",
     )
 
+    // 대본 전체의 코드 포인트가 표시 질문의 연속 위치에 들어 있는지 확인한다.
     private fun contains(value: IntArray, needle: IntArray) =
         value.size >= needle.size && (0..value.size - needle.size).any { start -> needle.indices.all { value[start + it] == needle[it] } }
 

@@ -23,20 +23,27 @@ internal object GrowthPolicy {
         ) else profile.copy(calibrationStartedDate = started, updatedAt = now)
     }
 
+    /** 유효한 다섯 쓰기 점수를 성장 프로필에 반영한 값으로 반환한다. 현재 보정 정책의 가중치와 선택된 난이도만 갱신한다. */
     fun applyScores(profile: GrowthProfile, change: GrowthChange.WritingScored, now: LocalDateTime): GrowthProfile {
         require(change.scores.size == 5 && change.scores.all { it.isFinite() && it in 0.0..100.0 })
         require(change.difficulty in setOf("REVIEW", "NORMAL", "CHALLENGE"))
+
+        // 결과를 적용하기 전에 날짜 기준 보정 상태를 확정해야 이번 평가의 가중치 계산에 반영된다.
         val ready = prepare(profile, change.learningDate, now)
         val weight = weight(ready)
         val previous = listOf(
             ready.meaningScore, ready.grammarScore, ready.vocabularyScore, ready.naturalnessScore,
             ready.expressionScore,
         )
+
+        // 기존 평균과 점수별 새 값을 계산해 이번 반영의 변화량과 평가 횟수를 확정한다.
         val oldAverage = previous.filterNotNull().average().let { if (it.isNaN()) 0.0 else it }
         val blended = previous.zip(change.scores).map { (old, new) -> blend(old, new, weight) }
         val difference = blended.average() - oldAverage
         val count = Math.addExact(ready.evaluationCount, 1)
         val score = change.scores.average()
+
+        // 영역별 결과와 해당 난이도 성과, 신뢰도와 경향을 동일한 프로필 업데이트에 담는다.
         return ready.copy(
             meaningScore = blended[0], grammarScore = blended[1], vocabularyScore = blended[2],
             naturalnessScore = blended[3], expressionScore = blended[4],

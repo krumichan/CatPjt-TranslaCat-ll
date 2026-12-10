@@ -32,8 +32,11 @@ internal class HttpSpeechTranscription(
         require(apiKey.isNotBlank() && '\r' !in apiKey && '\n' !in apiKey)
     }
 
+    /** 녹음을 공통 전사용 형식으로 정규화한다. 음성 바이트와 측정값을 읽고 16kHz 단일 채널에 맞지 않거나 큰 응답은 계약 오류로 처리한다. */
     override suspend fun normalize(command: AudioDecodeCommand): AudioDecodeResult {
         val body = send("normalize", command.audioBytes, command.requestId, command.deadlineUtc, emptyMap())
+
+        // 다운로드된 바이트의 유효성을 먼저 검사한다. 크기와 채널이 일치하는 경우만 음성 통계를 함께 반환한다.
         return parse {
             val bytes = Base64.getDecoder().decode(body.getValue("audioBase64").jsonPrimitive.content)
             require(bytes.isNotEmpty() && bytes.size <= 20_000_000)
@@ -55,6 +58,7 @@ internal class HttpSpeechTranscription(
         }
     }
 
+    /** 명시된 음성·언어·전사 옵션으로 기한 내 한 번 전사하고 분절과 신뢰도 정보를 반환한다. 범위를 벗어난 지표나 공급자 호출 수는 계약 오류다. */
     override suspend fun transcribe(command: SpeechTranscriptionCommand): SpeechTranscriptionResult {
         // 명시된 기술 옵션과 남은 전체 deadline을 한 번의 추론에 전달한다.
         val options = buildJsonObject {
@@ -68,6 +72,8 @@ internal class HttpSpeechTranscription(
             put("maxProviderCalls", 1)
         }
         val body = send("transcribe", command.audioBytes, command.requestId, command.deadlineUtc, options)
+
+        // 전사가 일회 호출이었는지 먼저 확인한 다음 상위 평가가 쓰는 문장·세그먼트 정보를 읽는다.
         return parse {
             require(body.getValue("providerCalls").jsonPrimitive.int == 1)
             SpeechTranscriptionResult(
@@ -90,6 +96,7 @@ internal class HttpSpeechTranscription(
         }
     }
 
+    /** 정규화·발화 확인·전사 경로에 공통 음성 요청을 전송한다. 입력·응답 크기와 남은 기한을 제한한다. 취소는 전파하고 기술 오류에는 녹음과 공급자 원문을 포함하지 않는다. */
     private suspend fun send(
         path: String, bytes: ByteArray, requestId: String, deadline: Instant, options: Map<String, JsonElement>,
     ): JsonObject {
@@ -97,6 +104,8 @@ internal class HttpSpeechTranscription(
         require(Regex("[A-Za-z0-9._:-]{1,100}").matches(requestId))
         val remaining = Duration.between(clock.instant(), deadline).toMillis().coerceAtMost(300_000)
         if (remaining <= 0) throw ModelExecutionFailure("SPEECH_DEADLINE_EXCEEDED", 504, false)
+
+        // 크기와 요청 ID, 남은 기한을 확인한 뒤에만 Base64 본문으로 변환한다.
         val payload = buildJsonObject {
             put("requestId", requestId)
             put("audioBase64", Base64.getEncoder().encodeToString(bytes))
@@ -127,6 +136,8 @@ internal class HttpSpeechTranscription(
         }
         if (response.second.size > 27_000_000) throw ModelExecutionFailure("SPEECH_RESPONSE_TOO_LARGE", 502, false)
         val body = parse { Json.parseToJsonElement(response.second.toString(Charsets.UTF_8)).jsonObject }
+
+        // 응답 크기와 JSON 구조를 검증한 다음 사전에 허용한 기술 오류 분류를 추출한다.
         if (response.first !in 200..299) {
             val detail = body["detail"] as? JsonObject
             val code = (detail?.get("code") as? JsonPrimitive)?.contentOrNull

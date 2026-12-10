@@ -16,6 +16,7 @@ class WritingDifficultyRepairGoldenTest {
         ).readText(),
     ).jsonObject
 
+    /** 같은 원 후보와 개정 자료를 구성해 난이도 보정의 결합 해시·스키마·프롬프트·허용 변경의 경계를 이전 계약과 비교한다. */
     @Test
     fun `targeted repair retains Python binding schema prompt and unchanged checks`() {
         val request = golden.getValue("request").jsonObject
@@ -42,6 +43,7 @@ class WritingDifficultyRepairGoldenTest {
             frame(golden.getValue("repairPrompt").jsonPrimitive.content),
             frame(plan.generationPrompt(request)),
         )
+        // 보정 요청의 계약을 먼저 확인하고, 보정본을 검토할 때 같은 수정 권한이 전달되는지 따로 비교한다.
         val reviewPrompt = WritingReviewPrompt.build(
             request, revised, "synthetic-repaired",
             golden.getValue("revisedContentHash").jsonPrimitive.content, plan,
@@ -49,6 +51,7 @@ class WritingDifficultyRepairGoldenTest {
         val expectedReviewPrompt = golden.getValue("reviewPrompt").jsonPrimitive.content
         assertEquals(reviewPayload(expectedReviewPrompt), reviewPayload(reviewPrompt))
         assertEquals(reviewFrame(expectedReviewPrompt), reviewFrame(reviewPrompt))
+        // 프롬프트 뒤 실제 후보의 근거와 허용 변경 여부를 별도 판정해 구조가 맞는 것만으로 성공시키지 않는다.
         val evidence = WritingDraftEvidence(
             revised.originText, revised.providedFacts,
             revised.requiredIntents, revised.responseConstraints, revised.focusReason,

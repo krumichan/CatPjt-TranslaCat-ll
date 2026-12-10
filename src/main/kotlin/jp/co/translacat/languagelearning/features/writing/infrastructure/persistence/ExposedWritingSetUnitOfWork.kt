@@ -68,6 +68,7 @@ internal class ExposedWritingSetUnitOfWork(
 
     private fun now() = LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)
 
+    /** 현재 Exposed 트랜잭션에 묶인 쓰기 저장소와 검증 함수를 전달한다. 이 콜백이 끝나면 참조는 사용할 수 없다. */
     private fun <T> scoped(block: WritingSetTransaction.((() -> Unit)) -> T): T {
         val owner = Thread.currentThread()
         val transaction = TransactionManager.current()
@@ -77,6 +78,8 @@ internal class ExposedWritingSetUnitOfWork(
                 "Writing Repository는 소유 트랜잭션 안에서만 사용할 수 있습니다."
             }
         }
+
+        // 같은 스레드·트랜잭션만 허용하는 경계를 먼저 만들고 모든 저장소에 전달한다.
         val settings = ExposedUserSettingsRepository(guard)
         val scope = object : WritingSetTransaction {
             override val sets = ExposedWritingSetRepository(guard, settings = settings)
@@ -87,6 +90,8 @@ internal class ExposedWritingSetUnitOfWork(
             override val growth = ExposedGrowthRepository(guard, settings = settings)
             override val nowUtc: LocalDateTime get() = now()
         }
+
+        // 콜백 완료와 예외 경로에서 모두 사용 범위를 닫아 별도 요청으로 참조가 유출되는 것을 막는다.
         try {
             return block(scope, guard)
         } finally {

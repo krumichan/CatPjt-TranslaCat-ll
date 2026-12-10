@@ -13,8 +13,13 @@ internal data class SpeakingAssistanceRequest(val type: SpeakingAssistanceType? 
 internal class SpeakingAssistanceService(
     private val work: SpeakingUnitOfWork, private val execution: SpeakingAssistanceExecution,
 ) {
+    /** 사용자의 현재 말하기 세션에서 지정한 질문의 보조 기능을 제공한다.
+     * 만료·낭독 모드·잘못된 질문은 거절하고, 새로 모델을 실행한 경우에만 사용량을 저장한다.
+     */
     suspend fun get(userId: Long, sessionId: Long, input: SpeakingAssistanceRequest): JsonObject {
         val type = input.type ?: throw SpeakingFailure("SPEAKING_ASSISTANCE_FAILED")
+
+        // 세션 소유권과 만료를 사용자 잠금에서 해석한 다음 모델에 넘길 질문과 차례를 고정한다.
         val context = work.write(userId) {
             val stored = records.session(userId, sessionId) ?: throw SpeakingFailure("SESSION_NOT_FOUND")
             val session = stored.expireIfNeeded(nowUtc)
@@ -50,11 +55,15 @@ internal class SpeakingAssistanceService(
             SpeakingAssistanceType.SHOW_QUESTION -> return response(context, type, context.text, null, 1.0)
             else -> Unit
         }
+
+        // 저장된 질문만으로 처리할 수 없는 보조 기능은 세션을 읽는 잠금 밖에서 생성한다.
         val generated = try {
             execution.generate(context.request)
         } catch (failure: SpeakingStageFailure) {
             throw SpeakingFailure(failure.code)
         }
+
+        // 생성 응답의 종류와 내용을 검증해야 실패한 결과를 정상 사용량으로 기록하지 않는다.
         val content = generated.getValue("content").jsonPrimitive.content
         if (generated.getValue("type").jsonPrimitive.content != type.name || content.isBlank()) throw SpeakingFailure(
             "SPEAKING_ASSISTANCE_FAILED",
@@ -67,6 +76,7 @@ internal class SpeakingAssistanceService(
         return response(context, type, content, null, 1.0)
     }
 
+    /** 현재 세션·질문·보조 기능별로 고정 식별자를 갖는 요청을 만든다. 이 요청에는 호출 시점의 대화 문맥을 담는다. */
     private fun SpeakingTransaction.assistanceRequest(
         session: SpeakingSessionRecord, target: SpeakingTurnRecord?,
         turns: List<SpeakingTurnRecord>, type: SpeakingAssistanceType,
@@ -74,6 +84,7 @@ internal class SpeakingAssistanceService(
     ): JsonObject {
         val targetKey = target?.id?.toString() ?: "opening"
         val snapshot = session.snapshot
+        // 첫 질문과 후속 질문을 구분해 같은 보조 요청을 재생성하지 않도록 키를 먼저 정한다.
         return buildJsonObject {
             put("requestId", "speaking-assistance-${session.id}-$targetKey-${type.name}")
             put("idempotencyKey", "speaking-assistance:${session.id}:$targetKey:${type.name}")

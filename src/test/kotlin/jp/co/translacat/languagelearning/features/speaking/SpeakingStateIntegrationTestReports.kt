@@ -27,6 +27,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class SpeakingStateIntegrationTestReports {
+    /** 영속된 두 공식 평가를 통계·오늘 완료·공개 이력·추천으로 읽고, 별도 사용자의 이력과 추천에 근거가 전달되지 않는지 확인한다. */
     @Test
     fun `실제 원본 평가로 통계 이력과 최소근거 추천을 읽고 다른 사용자는 분리한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->

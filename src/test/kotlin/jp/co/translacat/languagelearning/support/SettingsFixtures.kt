@@ -22,6 +22,8 @@ internal object SettingsFixtures {
     fun configured(userId: Long = 123) = user(userId).copy(
         originLanguage = "ko", learningLanguage = "ja", feedbackLanguage = "ko",
     )
+
+    /** 관리자 정책의 정상 시작값을 반환한다. 테스트는 한 필드 또는 교차 제약을 바꾸고 나머지 기준값을 공유한다. */
     fun admin() = AdminSettings(
         defaultDailySentenceCount = 5,
         minDailySentenceCount = 1,

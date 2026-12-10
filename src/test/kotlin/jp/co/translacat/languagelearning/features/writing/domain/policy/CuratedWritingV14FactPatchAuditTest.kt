@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingV14FactPatchAuditTest {
+    /** 마감 시각·연락 수단 오류가 한 문장에 있어도 정상 요일을 보존하는 수리만 승인하고, 원래 요구 관찰이 그대로 남는지 확인한다. */
     @Test
     fun `같은 넓은 문장에서 정상 요일은 보존하고 잘못된 연락 수단만 교정한다`() {
         // 준비: N03의 정확한 원문·공개 과제를 사용한다. 18시와 전화는 오류이고 다음 주 월요일은 정상이다.
@@ -34,6 +35,7 @@ class CuratedWritingV14FactPatchAuditTest {
         assertEquals(core, CuratedWritingFeedbackV14Policy.validateCoreResult(plan, verified, core))
     }
 
+    /** 연락 수단 수정에서 정상 요일을 삭제하거나 변경하는 세 경우는 재검토 상태로 남기고, 독립적으로 맞는 마감 수리는 재사용하는지 확인한다. */
     @Test
     fun `정상 요일을 삭제하거나 바꾸는 연락 수단 교정은 정상 작업으로 고정하지 않는다`() {
         // 준비: 전화만 고칠 권한이 있는 실제 수리 범위를 사용한다.
@@ -54,6 +56,7 @@ class CuratedWritingV14FactPatchAuditTest {
         }
     }
 
+    /** 원래의 18시가 남은 채 17시를 추가하면 거절하고, 잘못된 값이 완전히 사라진 교정은 승인하는지 확인한다. */
     @Test
     fun `명시 오류는 정답 추가만으로 수리되지 않고 원래 잘못된 값도 사라져야 한다`() {
         // 준비: 공유 마감 사실의 실제 18시 위치를 사용한다.
@@ -73,6 +76,7 @@ class CuratedWritingV14FactPatchAuditTest {
         assertTrue(CuratedWritingV14FactPatchAudit.repairsExplicitConflict(row, plan, verified, fact))
     }
 
+    /** 정상 요일이나 별도 사실을 수정할 필요 없이, 결정적 마감 수리와 유효한 연락 수단 변경으로 한 번에 완료할 수 있는지 확인한다. */
     @Test
     fun `다른 사실의 정상 값 보존 검사도 연락 수단 행 권한과 분리해 유지한다`() {
         // 준비: 한 T1에 여러 슬롯이 있다는 이유로 정상 요일을 수리 목표로 전환하지 않는다.
@@ -91,6 +95,7 @@ class CuratedWritingV14FactPatchAuditTest {
         assertFailsWith<IllegalArgumentException> { CuratedWritingFeedbackV14Policy.repairRemainingSchema(repairs, progress) }
     }
 
+    /** 발화 인용을 줄여도 실제 제목이 동일하면 제목 보존 검사가 통과하는지 확인한다. */
     @Test
     fun `일반 발화 인용 안의 정상 책 제목은 인용 전체를 제목으로 오인하지 않는다`() {
         // 준비: 실제 제목 문법이 아닌 발화 인용을 사용한다. 이 단위 검사는 표현 교정의 유용성까지 승인하지 않는다.
@@ -106,6 +111,7 @@ class CuratedWritingV14FactPatchAuditTest {
         assertTrue(CuratedWritingV14FactPatchAudit.valid(row, plan, verified))
     }
 
+    /** 두 인용 부호 형태에서 제목 일부만 같고 전체가 다른 경우에는 원래 책을 보존했다고 판정하지 않는지 확인한다. */
     @Test
     fun `명시 책 제목의 접두 부분만 일치하는 잘못된 제목은 보존 성공이 아니다`() {
         // 준비: 원래 정상 제목을 다른 제목으로 바꾼 결과에서 별도 제목의 prefix만 추출하지 못하게 한다.
@@ -121,6 +127,7 @@ class CuratedWritingV14FactPatchAuditTest {
         }
     }
 
+    /** 등록된 요일 표현과 유효한 연락 수단 변경을 함께 사용해도 필요한 두 가지 수정이 기준 응답에 남는지 확인한다. */
     @Test
     fun `정상 월요일의 알려진 별칭은 의미를 보존한 연락 수단 교정으로 허용한다`() {
         // 준비: 고정 요일의 공개 정규화 별칭만 사용한다. expected나 판정 기준은 변경하지 않는다.
@@ -137,6 +144,7 @@ class CuratedWritingV14FactPatchAuditTest {
         assertEquals(2, core.getValue("necessaryCorrections").jsonArray.size)
     }
 
+    /** 연락 수단만 수정했을 때 같은 문장에 원래 포함된 별도 화요일 사건이 그대로 보존되는지 확인한다. */
     @Test
     fun `원래 다른 사건의 화요일은 새로 도입된 날짜로 오인하지 않는다`() {
         // 준비: 같은 원문 절 안의 별도 일정은 바꾸지 않고 결과 수단만 교정한다.
@@ -156,6 +164,7 @@ class CuratedWritingV14FactPatchAuditTest {
         })
     }
 
+    /** 마감과 연락 수단이 상충하는 기본 합성 답안을 만든다. 전달한 결과 절 안에서 연락 수단 정보의 출처를 찾아 동일한 검증 계획에 연결한다. */
     private fun deadlineAndChannel(result: String = "翌週月曜日に結果を電話で受け取れます。"):
         Pair<CuratedWritingFeedbackV13Policy.Plan, JsonObject> {
         val plan = CuratedWritingFeedbackV13TestPayload.catalog("ko-ja-translation-b3-01",
@@ -167,6 +176,8 @@ class CuratedWritingV14FactPatchAuditTest {
         val facts = JsonObject(initial.getValue("facts").jsonObject + ("result_channel" to buildJsonObject {
             put("sourceId", second.id); put("valueToken", "NONE"); put("slotRelation", "IMPLICIT_CONTEXT")
         }))
+
+        // 판정 양쪽에 같은 출처 ID를 반영한 다음, 수리 테스트에 쓰기 전에 기본 검증 계약을 통과시킨다.
         val verified = JsonObject(initial + mapOf("atoms" to atoms, "facts" to facts))
         return plan to CuratedWritingFeedbackV13Policy.validateVerification(verified, plan)
     }

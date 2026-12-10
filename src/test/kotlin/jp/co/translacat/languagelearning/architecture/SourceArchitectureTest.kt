@@ -13,6 +13,7 @@ import kotlin.test.assertTrue
  * Gradle test 또는 프로젝트 안의 작업 디렉토리에서 실행한다.
  */
 class SourceArchitectureTest {
+    /** 제품·테스트 Kotlin을 별도의 루트에서 찾는다. 파일이 하나 이상 존재하며 각 package 선언이 해당 루트 기준의 상대 디렉터리와 같은지 확인한다. */
     @Test
     fun `소스와 테스트의 패키지는 디렉토리와 일치한다`() {
         val project = projectRoot()
@@ -27,6 +28,7 @@ class SourceArchitectureTest {
         }
     }
 
+    /** 도메인 패키지의 import를 검사해 프레임워크·JDBC 및 허용된 공통 패키지 밖의 애플리케이션 계층을 직접 가져오지 못하게 한다. */
     @Test
     fun `도메인은 전송 계층과 영속성 구현에 의존하지 않는다`() {
         val sources = productionSources().filter { ".domain." in "${it.packageName}." }
@@ -40,6 +42,7 @@ class SourceArchitectureTest {
         }
     }
 
+    /** 애플리케이션 패키지의 명시 import를 확인한다. 구현·전송·기동 패키지나 프레임워크 참조가 있을 경우 위반 위치를 보고한다. */
     @Test
     fun `애플리케이션은 Ktor Exposed와 저장소 구현에 의존하지 않는다`() {
         val sources = productionSources().filter { ".application." in "${it.packageName}." }
@@ -70,6 +73,7 @@ class SourceArchitectureTest {
         assertTrue(violations.isEmpty(), violations.joinToString("\n"))
     }
 
+    /** 실제 소스와 대상 정보를 표본으로 가져와 승인된 계정 삭제 쌍만 허용하는지 확인한다. 어느 한쪽을 다른 클래스나 테이블로 바꾸면 거부해야 한다. */
     @Test
     fun `계정 삭제 연결의 허용은 정확한 저장 어댑터와 학습자 잠금 구현에만 적용한다`() {
         // 준비: 실제 프로젝트의 유효한 package/path를 유지하고 검사할 import만 바꾼다.
@@ -95,6 +99,7 @@ class SourceArchitectureTest {
         )
     }
 
+    /** 기능 간 구현 import를 확인하고 정확한 허용 쌍 이외의 참조를 소스명과 대상 경로로 반환한다. */
     private fun crossFeaturePersistenceViolations(sources: List<SourceFile>): List<String> {
         // 같은 LL DB 안의 learner FK와 UnitOfWork 조립만 명시적으로 허용한다.
         val allowed = setOf(
@@ -142,12 +147,18 @@ class SourceArchitectureTest {
             "$ROOT.features.keyword.infrastructure.persistence.ExposedKeywordLearningFacts" to "$ROOT.features.speaking.infrastructure.persistence.table.SpeakingSessions",
             "$ROOT.features.keyword.infrastructure.persistence.ExposedKeywordLearningFacts" to "$ROOT.features.writing.infrastructure.persistence.table.WritingSetsTable",
         )
+
+        // 승인 목록을 먼저 고정한 뒤 각 소스의 기능 소유자를 확인해 다른 기능의 구현 참조만 수집한다.
         val violations = mutableListOf<String>()
         for (source in sources) {
             val owner = featureOf(source.packageName) ?: continue
             for (target in source.imports) {
                 val other = featureOf(target) ?: continue
-                if (owner != other && ".infrastructure." in target && (source.primaryName to target) !in allowed) {
+                if (
+                    owner != other &&
+                    ".infrastructure." in target &&
+                    (source.primaryName to target) !in allowed
+                ) {
                     violations += "${source.primaryName} -> $target"
                 }
             }
@@ -155,6 +166,7 @@ class SourceArchitectureTest {
         return violations
     }
 
+    /** 기능 소스의 파일 이름 규칙으로 테이블·Exposed 구현·저장소 계약을 판별한다. 실제 패키지가 각 책임의 위치에 맞는지 검사한다. */
     @Test
     fun `Table과 저장소 계약 및 구현은 각 책임의 패키지에 둔다`() {
         for (source in productionSources()) {
@@ -188,8 +200,11 @@ class SourceArchitectureTest {
         "프로젝트 루트(src/main/kotlin)를 찾을 수 없습니다. 작업 디렉토리를 확인해 주세요.",
     )
 
+    /** 지정 디렉터리에서 Kotlin 파일을 경로 순으로 읽고 package·import를 수집한다. 경로나 선언이 없으면 즉시 실패한다. */
     private fun readSources(root: Path): List<SourceFile> {
         check(Files.isDirectory(root)) { "소스 디렉토리가 없습니다: $root" }
+
+        // 경로를 먼저 정렬해 실행 환경과 관계없이 실패 보고가 같은 순서로 나오게 한다.
         return Files.walk(root).use { paths ->
             paths.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".kt") }.sorted().map { path ->
                 val text = Files.readString(path).replace("\r\n", "\n")

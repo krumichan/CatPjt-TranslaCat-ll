@@ -13,8 +13,12 @@ internal object WritingReviewPrompt {
         Json.parseToJsonElement(resourceText("task-review-definitions.json")).jsonObject
     }
 
+    /** 최종 후보의 과제 구간과 선택된 키워드, 선택적 수정 근거를 독립 검증에 제공한다. 수정과 원문 복구는 동시에 요청할 수 없다. */
     fun build(
-        request: JsonObject, draft: WritingCandidateDraft, candidateId: String, contentHash: String,
+        request: JsonObject,
+        draft: WritingCandidateDraft,
+        candidateId: String,
+        contentHash: String,
         repairPlan: WritingDifficultyRepairPlan? = null,
         sourceRecovery: WritingSourceRecovery.Evidence? = null,
     ): String {
@@ -39,6 +43,8 @@ internal object WritingReviewPrompt {
                 put("type", value.getValue("type"))
             }
         }
+
+        // 현재 세트의 원문도 같이 비교하되 후보 자체의 판정에 사용할 근거 ID와 구분한다.
         val retained = WritingDiversityPolicy.retainedTasks(request)
 
         // 보정·원문 복구 증거는 별도 감사 필드에 넣어 일반 난이도 근거와 분리한다.
@@ -72,6 +78,8 @@ internal object WritingReviewPrompt {
             if (repairPlan != null) put("revisionAudit", repairPlan.reviewPayload(request, draft))
             if (sourceRecovery != null) put("sourceRecovery", sourceRecovery.payload(request, draft))
         }
+
+        // 일반 후보와 복구 후보의 독립 검증 역할에 맞춰 지시 리소스를 고른다.
         val selectedPrefix = when {
             repairPlan != null -> repairedPrefix
             sourceRecovery != null -> recoveredPrefix

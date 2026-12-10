@@ -29,6 +29,10 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
             }
         }
 
+    /**
+     * 출제 후보와 같은 세션 및 최근 이력을 비교해 첫 거절 사유와 서버가 보정한 메타데이터를 반환한다.
+     * 호출 전에 후보의 JSON 필드 구조를 검증해야 한다.
+     */
     fun validate(candidate: JsonObject): LevelDiversityDecision {
         // 서버가 hash와 similarity key를 계산하며 모델이 제공한 값은 채택하지 않는다.
         val content = candidate.getValue("referencePayload").jsonObject.string("sourceText")?.takeIf { it.isNotBlank() }
@@ -45,6 +49,7 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
             ),
         )
 
+        // 제외할 후보에도 같은 서버 지문을 남겨 거절 원인을 입력과 함께 비교할 수 있게 한다.
         fun rejected(reason: String) = LevelDiversityDecision(reason, finalized)
         if (metadata["requiresBackgroundKnowledge"]?.jsonPrimitive?.booleanOrNull == true) return rejected(
             "BACKGROUND_KNOWLEDGE",
@@ -60,14 +65,18 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
         for (entry in same) {
             if (cosine(content, entry.string("content").orEmpty()) >= sameThreshold) return rejected("SIMILARITY")
             val age = entry["ageDays"]?.jsonPrimitive?.intOrNull
-            if (age != null && age <= 7 && signature(entry) == signature &&
-                entry["grammarFocusCodes"]?.jsonArray.orEmpty()
+            if (age != null
+                && age <= 7
+                && signature(entry) == signature
+                && entry["grammarFocusCodes"]?.jsonArray.orEmpty()
                     .toSet()
                     .intersect(metadata["grammarFocusCodes"]?.jsonArray.orEmpty().toSet())
                     .isNotEmpty()
             )
                 return rejected("STRUCTURAL")
         }
+
+        // 다른 학습 기능의 이력에도 같은 원문이 반복되지 않는지 마지막으로 확인한다.
         for (entry in cross) if (cosine(content, entry.string("content").orEmpty()) >= crossThreshold) return rejected(
             "SIMILARITY",
         )
@@ -75,6 +84,7 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
     }
 
     private fun entries(key: String) = context[key]?.jsonArray.orEmpty().map { it.jsonObject }
+    // 상황·의도·과제 구성 요소가 모두 있는 경우에만 구조 반복 검사에 사용할 서명을 만든다.
     private fun signature(value: JsonObject): List<String>? {
         val scenario = value.string("scenarioCategory") ?: return null
         val intent = value.string("communicativeIntent") ?: return null
@@ -83,6 +93,7 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
     }
 
     companion object {
+        // 자모·전각 문자와 대소문자 형태를 정리한 뒤 문자·숫자·밑줄만 남겨 이력과 같은 방식으로 비교한다.
         internal fun normalize(text: String): String {
             val value = ListeningText.casefold(Normalizer.normalize(text, Normalizer.Form.NFKC))
             val normalized = buildString {
@@ -99,6 +110,7 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
         }
 
         internal fun hash(text: String) = sha256(normalize(text))
+        // 문자 3-gram 빈도로 코사인 유사도를 구한다. 비교할 문자가 없으면 0을 반환한다.
         internal fun cosine(left: String, right: String): Double {
             val a = grams(left)
             val b = grams(right)
@@ -107,6 +119,7 @@ internal class LevelGenerationDiversity(private val context: JsonObject, relaxed
             return dot / (sqrt(a.values.sumOf { it.toDouble() * it }) * sqrt(b.values.sumOf { it.toDouble() * it }))
         }
 
+        // 공백을 제외하고 3-gram을 센다. 세 글자보다 짧으면 전체 문자열을 유일한 조각으로 사용한다.
         private fun grams(text: String): Map<String, Int> {
             val codePoints = normalize(text).replace(" ", "").codePoints().toArray()
             if (codePoints.isEmpty()) return emptyMap()

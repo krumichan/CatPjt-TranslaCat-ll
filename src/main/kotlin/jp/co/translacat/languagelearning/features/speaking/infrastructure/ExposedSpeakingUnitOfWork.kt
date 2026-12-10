@@ -27,6 +27,7 @@ internal class ExposedSpeakingUnitOfWork(
         }
     }
 
+    /** 현재 JDBC 트랜잭션의 저장소와 UTC 시각을 콜백에 제공한다. 다른 스레드나 콜백 이후의 호출은 거절한다. */
     private fun <T> scoped(block: SpeakingTransaction.() -> T): T {
         val owner = Thread.currentThread()
         val transaction = TransactionManager.current()
@@ -36,6 +37,8 @@ internal class ExposedSpeakingUnitOfWork(
                 "Speaking Repository는 소유 트랜잭션 안에서만 사용할 수 있습니다."
             }
         }
+
+        // 모든 저장소가 같은 수명 검사를 공유하도록 트랜잭션을 확인한 뒤 조립한다.
         val scope = object : SpeakingTransaction {
             override val records = ExposedSpeakingRepository(guard)
             override val growth = ExposedGrowthRepository(guard, settings = ExposedUserSettingsRepository(guard))

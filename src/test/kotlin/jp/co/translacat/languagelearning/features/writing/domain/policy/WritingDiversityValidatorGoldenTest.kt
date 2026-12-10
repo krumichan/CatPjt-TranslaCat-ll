@@ -9,6 +9,7 @@ class WritingDiversityValidatorGoldenTest {
         requireNotNull(javaClass.getResource("/contracts/writing-diversity-python-golden.json")).readText(),
     ).jsonObject
 
+    /** Python의 텍스트 정규화와 문자 3-gram 유사도를 합성 사례로 각각 비교한다. */
     @Test
     fun `Python 정규화와 3 gram cosine을 재현한다`() {
         for (case in golden.getValue("normalization").jsonArray) {
@@ -18,6 +19,7 @@ class WritingDiversityValidatorGoldenTest {
                 WritingDiversityValidator.normalize(value.getValue("input").jsonPrimitive.content),
             )
         }
+        // 정규화 결과를 비교한 다음 별도 유사도 사례를 사용해 수치 계산의 차이를 확인한다.
         for (case in golden.getValue("cosine").jsonArray) {
             val value = case.jsonObject
             assertEquals(
@@ -31,6 +33,7 @@ class WritingDiversityValidatorGoldenTest {
         }
     }
 
+    /** 세션·최근 이력이 포함된 후보마다 승인 여부와 거절 사유, 근거 해시가 기록된 결과와 일치하는지 확인한다. */
     @Test
     fun `Python 현재 이력 다양성 판정과 hash 증거를 재현한다`() {
         for (case in golden.getValue("cases").jsonArray) {

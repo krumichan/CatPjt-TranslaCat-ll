@@ -17,6 +17,7 @@ internal class ExposedGenerationFingerprintRepository(
         require(sourceType in setOf("WRITING", "LISTENING", "SPEAKING", "READING", "VOCABULARY", "LEVEL_TEST"))
     }
 
+    /** 열린 트랜잭션에서 사용자·학습 언어·콘텐츠 해시로 생성 이력을 저장한다. 90일 안에 같은 해시가 이미 있으면 false를 반환하고 기존 이력을 수정하지 않는다. */
     override fun register(
         userId: Long, itemId: Long, learningLanguage: String, content: String,
         metadata: JsonObject, nowUtc: LocalDateTime,
@@ -26,6 +27,8 @@ internal class ExposedGenerationFingerprintRepository(
         val hash = metadata.getValue("contentHash").jsonPrimitive.content
         // 기능별 정규화로 계산한 hash를 그대로 저장하고 공통 기간의 중복만 확인한다.
         require(hash.isNotBlank() && hash.length <= 100)
+
+        // 기능별 해시를 검증한 다음에만 공용 사용자·언어 기간에서 중복을 확인한다.
         val existing = Fp.selectAll().where {
             (Fp.userId eq userId) and (Fp.learningLanguage eq learningLanguage) and
                 (Fp.contentHash eq hash) and (Fp.generatedAt greaterEq nowUtc.minusDays(90))
@@ -52,6 +55,7 @@ internal class ExposedGenerationFingerprintRepository(
         return true
     }
 
+    /** 현재 호출의 트랜잭션에서 동일 기능·교차 기능의 최신 문맥과 정확 일치 해시를 조회한다. 기간과 개수 한도는 각 용도에 다르게 적용된다. */
     override fun context(userId: Long, learningLanguage: String, nowUtc: LocalDateTime): JsonObject {
         requireTransaction()
         // 동일 기능과 교차 기능 문맥은 호출 기능을 기준으로 나누고 정확 일치는 함께 조회한다.
@@ -65,6 +69,7 @@ internal class ExposedGenerationFingerprintRepository(
 
         val same = rows(30, 80, "SAME")
         val cross = rows(14, 40, "OTHER")
+        // 정확 일치는 기능을 합쳐 200개 행을 먼저 가져온 다음 해시 중복을 제거한다.
         val exact = rows(90, 200, null).map { it[Fp.contentHash] }.distinct()
         return buildJsonObject {
             put("currentSession", JsonArray(emptyList()))
@@ -74,6 +79,7 @@ internal class ExposedGenerationFingerprintRepository(
         }
     }
 
+    /** 현재 쿼리의 저장 행을 생성 문맥으로 만든다. 본문 요약이 없는 과거 행은 해시를 사용하며 경과 일수 범위를 제한한다. */
     private fun history(row: ResultRow, nowUtc: LocalDateTime): JsonObject = buildJsonObject {
         put("sourceType", row[Fp.sourceType])
         put("content", row[Fp.contentExcerpt] ?: row[Fp.contentHash])

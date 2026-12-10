@@ -13,10 +13,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.time.Instant
 import java.util.*
 
-/** A Nano note proposal and an independent Mini note-only audit; task fields stay immutable. */
+/** 설명 노트를 현지화하고 독립 검증한다. 과제 본문과 나머지 필드는 원본대로 유지한다. */
 internal class WritingNoteLocalizationExecution(private val model: ModelExecutionPort) {
     internal data class Result(val draft: WritingCandidateDraft?, val reason: String)
 
+    /** 원래 후보의 설명 노트만 바꾼 초안을 독립 검증한다. 언어·내용 검증에 실패하면 null 초안과 사유를 반환한다. */
     suspend fun localize(
         request: JsonObject,
         draft: WritingCandidateDraft,
@@ -27,6 +28,8 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
     ): Result {
         require(reviewId != candidateId) { "WRITING_NOTE_CORRELATION_REUSED" }
         val oldHash = WritingCandidatePolicy.contentHash(request, draft)
+
+        // 원래 후보 ID와 전체 내용 해시를 제안에 포함해 다른 과제의 노트가 반영되지 않게 한다.
         val proposal = model.execute(
             ModelExecutionCommand(
                 traceId = candidateId,
@@ -35,7 +38,10 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
                     ModelMessage(
                         "user",
                         WritingNotePolicy.localizationPrompt(
-                            request, draft, candidateId, oldHash,
+                            request,
+                            draft,
+                            candidateId,
+                            oldHash,
                         ),
                     ),
                 ),
@@ -48,6 +54,8 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
                 taskName = "LANGUAGE_LEARNING_WRITING_NOTE_LOCALIZATION",
             ),
         ).output
+
+        // 제안에서 노트만 가져오고 변경 내용이 실제 원문 언어와 과제 규칙을 만족하는지 먼저 검사한다.
         val revisedNote = WritingNotePolicy.proposal(proposal, candidateId, oldHash)
         if (revisedNote == draft.focusReason) return Result(null, "NOTE_LOCALIZATION_UNCHANGED")
         val revised = draft.copy(focusReason = revisedNote)
@@ -58,6 +66,8 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
         )
             return Result(null, "NOTE_LOCALIZATION_SCRIPT_MISMATCH")
         WritingCandidatePolicy.reason(request, type, targetBand, revised)?.let { return Result(null, it) }
+
+        // 수정 결과에 새 해시와 독립 검증 ID를 부여해 첫 제안이 자신의 승인 역할까지 하지 못하게 한다.
         val newHash = WritingCandidatePolicy.contentHash(request, revised)
         val reviewed = model.execute(
             ModelExecutionCommand(
@@ -67,7 +77,10 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
                     ModelMessage(
                         "user",
                         WritingNotePolicy.reviewPrompt(
-                            request, revised, reviewId, newHash,
+                            request,
+                            revised,
+                            reviewId,
+                            newHash,
                         ),
                     ),
                 ),
@@ -80,6 +93,7 @@ internal class WritingNoteLocalizationExecution(private val model: ModelExecutio
                 taskName = "LANGUAGE_LEARNING_WRITING_NOTE_VERIFICATION",
             ),
         ).output
+
         val outcome = WritingNotePolicy.review(reviewed, reviewId, newHash, revised)
         return if (outcome == "VERIFIED_NOTE_LOCALIZED") Result(revised, outcome) else Result(null, outcome)
     }

@@ -9,6 +9,7 @@ class CuratedWritingFeedbackV3PolicyTest {
     private val requirements = listOf("C1" to "결석한 학생이 증가했음을 전달한다")
     private val segments = CuratedWritingFeedbackV3Policy.segments(answer)
 
+    /** 관찰 한 건과 빈 교정 배열을 돌려준다. 구간 ID와 모델이 쓰면 안 되는 직접 인용 필드로 반례를 만들 수 있다. */
     private fun modelResult(id: String = "S1", extra: Boolean = false) = buildJsonObject {
         put("observations", buildJsonArray { add(buildJsonObject {
             put("requirementId", "C1"); put("status", "MET")
@@ -23,6 +24,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         put("uncertainties", buildJsonArray {})
     }
 
+    /** 구간 ID에서 실제 원문만 인용으로 채우고, 모델이 직접 인용을 쓰거나 없는 ID를 지정하면 저장 전에 거절하는지 확인한다. */
     @Test
     fun `없는 오타 인용은 거절하고 서버가 실제 답안 원문만 복원한다`() {
         // 준비·실행: 모델은 구간 ID만 선택한다.
@@ -41,6 +43,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 두 요구 중 하나만 판정한 응답과 원문·학습어 설명이 뒤바뀐 응답을 각각 거절하는지 확인한다. */
     @Test
     fun `요구 ID의 중복 누락과 언어 lane 침범을 거절한다`() {
         // 준비: 필수 의미 두 개에 대해 한 개만 판정한 응답.
@@ -51,6 +54,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         assertFailsWith<IllegalArgumentException> {
             CuratedWritingFeedbackV3Policy.validate(missing, two, segments)
         }
+        // 요구 수를 원래대로 돌려 언어 위반만 따로 검증한다.
         val wrongLanguage = JsonObject(missing + ("observations" to buildJsonArray { add(buildJsonObject {
             put("requirementId", "C1"); put("status", "MET")
             put("evidenceKind", "LEARNER_TEXT")
@@ -63,6 +67,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 실제 모델 응답의 설명 언어만 바로잡으면 기존 누락 판정과 빈 원문 인용을 유지한 채 저장할 수 있는지 확인한다. */
     @Test
     fun `실제 B4 일본어 설명 실패 원본을 거절하고 언어만 고친 대비 응답은 누락 근거를 보존한다`() {
         // 준비: 첫 v3 실모델 response의 output_text를 바이트 그대로 보존한 fixture다.
@@ -115,6 +120,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         assertEquals(paragraph, parts.joinToString("") { it.text })
     }
 
+    /** 같은 공개 지시와 답안으로 FREE 입력을 만들면 참고 사정과 무관하게 동일하고, 번역 입력에는 참고 예시가 별도로 남는지 확인한다. */
     @Test
     fun `FREE 참고 답안의 사정만 바꾸어도 평가 입력은 동일하고 실제 학습자 사정은 남는다`() {
         // 준비: 참고 예시의 출장과 질병은 학습자의 사실이 아니다.
@@ -134,6 +140,7 @@ class CuratedWritingFeedbackV3PolicyTest {
 
         // 검증: 출장이라는 단어를 금지하지 않으며 실제 작성한 원문을 그대로 전달한다.
         assertEquals(first, second)
+        // 입력 동일성 비교만으로는 답안이 둘 다 누락될 수 있으므로 원문 필드까지 비교한다.
         val input = Json.parseToJsonElement(first).jsonObject
         assertFalse("referenceExamples" in input)
         assertEquals(learner, input.getValue("learnerAnswer").jsonObject.getValue("text").jsonPrimitive.content)
@@ -141,6 +148,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         assertTrue("referenceExamples" in Json.parseToJsonElement(translation).jsonObject)
     }
 
+    /** 요청 이유의 누락 설명은 보존하되, 같은 미충족 요구에 허위 인용이나 학습자가 쓰지 않은 출장을 추가하면 거절하는지 확인한다. */
     @Test
     fun `누락은 요구 근거만 저장하며 허위 인용과 개인 사실 보충 교정을 거절한다`() {
         // 준비: 실제 원문은 요청만 하고 개인 사정을 쓰지 않았다.
@@ -157,16 +165,19 @@ class CuratedWritingFeedbackV3PolicyTest {
 
         // 검증: 존재하지 않는 이유의 인용이나 교정은 저장되지 않는다.
         assertEquals(0, validated.getValue("observations").jsonArray.single().jsonObject.getValue("answerQuotes").jsonArray.size)
+        // 정상 누락의 보존을 확인한 뒤 가짜 교정을 추가해 실패 원인을 격리한다.
         val invented = correction("実は出張があるため、時間を変更していただけないでしょうか。")
         assertFailsWith<IllegalArgumentException> {
             CuratedWritingFeedbackV3Policy.validate(JsonObject(result + ("necessaryCorrections" to JsonArray(listOf(invented)))), requirements, segments)
         }
+        // 구간 ID 자체는 유효하므로 누락 상태에 인용을 붙인 것만 실패 원인이 된다.
         val falseQuote = JsonObject(missing + ("segmentIds" to JsonArray(listOf(JsonPrimitive("S1")))))
         assertFailsWith<IllegalArgumentException> {
             CuratedWritingFeedbackV3Policy.validate(JsonObject(result + ("observations" to JsonArray(listOf(falseQuote)))), requirements, segments)
         }
     }
 
+    /** 오타와 부정 반전을 각각 수정할 때 구간 ID에서 실제 원문을 복원하고 전달된 교정 문장을 보존하는지 확인한다. */
     @Test
     fun `실제 오타와 부정 반전의 교정은 남기고 원문 ID를 정확히 복원한다`() {
         // 준비: 정상 표현을 오타로 간주하는 반례와 실제 오타를 구분한다.
@@ -183,12 +194,14 @@ class CuratedWritingFeedbackV3PolicyTest {
                 "necessaryCorrections" to JsonArray(listOf(correction(replacement))),
             ))
             val saved = CuratedWritingFeedbackV3Policy.validate(result, requirements, CuratedWritingFeedbackV3Policy.segments(original))
+            // 치환값과 함께 복원된 원문도 대조해 다른 구간의 교정이 수용되지 않게 한다.
             val row = saved.getValue("necessaryCorrections").jsonArray.single().jsonObject
             assertEquals(original, row.getValue("original").jsonPrimitive.content)
             assertEquals(replacement, row.getValue("replacement").jsonPrimitive.content)
         }
     }
 
+    /** 가상 대안은 출처 분류를 유지하고 필수 교정은 비워 두며, 그 분류를 제거한 응답은 거절하는지 확인한다. */
     @Test
     fun `가상 제안은 선택 예시로만 분류하며 미분류 대안을 거절한다`() {
         // 준비: 가상 내용은 학습자의 실제 사실이나 필요한 교정이 아니다.
@@ -210,6 +223,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 내용을 충족한 답안에 실제 오타가 있으면 MET과 원문 근거를 보존한 채 형태 교정을 함께 저장하는지 확인한다. */
     @Test
     fun `의미 조건을 충족해도 실제 형태 오류의 필수 교정을 보존한다`() {
         // 준비: MET은 요구 내용의 충족이며 실제 형태가 정상이라는 보증이 아니다.
@@ -226,6 +240,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         assertEquals(answer, corrected.getValue("replacement").jsonPrimitive.content)
     }
 
+    /** 기간·범위·날짜·개수에 새 값이 들어간 대안을 같은 사실의 재표현으로 승인하지 않는지 확인한다. */
     @Test
     fun `표현만 바꾼다는 대안이 새 수량 범위 날짜를 만들면 거절한다`() {
         // 준비: 첫 실모델 결과는 少し를 없는 10〜15분으로 구체화하면서 EXPRESSION_ONLY로 표시했다.
@@ -245,6 +260,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 한자·전각 숫자와 동등한 기간 단위를 비교해 값이 같으면 원문과 대안 문장을 모두 유지하며 승인하는지 확인한다. */
     @Test
     fun `한자 전각 아라비아 숫자와 기간 단위의 같은 수량은 허용한다`() {
         // 준비: 수량 표기만 다른 정상 표현을 새 학습자 사실로 오인하지 않는다.
@@ -269,6 +285,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 문맥상 충분함을 뜻하는 표현과 원문에 이미 있는 10분 주기를 정상 대안으로 보존하는지 확인한다. */
     @Test
     fun `충분함을 뜻하는 十分에 없는 시간 수치를 요구하지 않는다`() {
         // 준비: 같은 한자 표기를 사용하는 형용 표현과 시간 수치를 구분한다.
@@ -287,6 +304,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 지연·반복 주기·서술 표현에서 十分이 시간값을 새로 만들거나 바꾸면 충분함의 예외를 적용하지 않는지 확인한다. */
     @Test
     fun `실제 十分 지연과 간격은 충분함 예외로 우회하지 않는다`() {
         // 준비: 十分만으로 끝나는 서술은 시간일 수도 있으므로 형용 표현이라고 단정하지 않는다.
@@ -307,6 +325,7 @@ class CuratedWritingFeedbackV3PolicyTest {
         }
     }
 
+    /** 원문에 없는 범위를 조건부 예시로 분명히 분류하면 실제 교정과 분리해 저장하는지 확인한다. */
     @Test
     fun `새 수량을 조건부 예시로 명시하면 실제 교정과 구분하여 보존한다`() {
         // 준비: 새 사실을 정당한 기존 답안 교정으로 둔갑시키지 않는 명시적 가상 예시다.

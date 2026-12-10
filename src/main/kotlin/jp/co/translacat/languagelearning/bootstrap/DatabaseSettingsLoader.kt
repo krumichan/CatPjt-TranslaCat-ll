@@ -7,7 +7,10 @@ import jp.co.translacat.languagelearning.shared.persistence.MigrationMode
 
 fun Application.loadDatabaseSettings(): DatabaseSettings = loadDatabaseSettings(environment.config)
 
-/** 서버를 시작하지 않고 설정을 검사할 수 있도록 Application과 설정 변환을 분리한다. */
+/**
+ * 환경 설정을 DB 연결용 값으로 읽고 활성 상태에서는 허용 카탈로그와 풀 범위를 검증한다.
+ * 누락되거나 형식이 잘못된 필드는 시작 단계에서 오류로 처리한다.
+ */
 internal fun loadDatabaseSettings(config: ApplicationConfig): DatabaseSettings {
     val enabled = config.requiredValue("database.enabled").toBooleanStrictOrNull()
         ?: throw IllegalArgumentException("database.enabled must be 'true' or 'false'.")
@@ -17,6 +20,8 @@ internal fun loadDatabaseSettings(config: ApplicationConfig): DatabaseSettings {
         return DatabaseSettings(enabled = false, jdbcUrl = "", username = "", password = "")
     }
 
+
+    // 연결을 사용하겠다고 명시된 경우에만 필수 인증·대상 값을 읽고, 변환 직후 연결 전 검사를 실행한다.
     return DatabaseSettings(
         enabled = true,
         jdbcUrl = config.requiredValue("database.jdbcUrl"),

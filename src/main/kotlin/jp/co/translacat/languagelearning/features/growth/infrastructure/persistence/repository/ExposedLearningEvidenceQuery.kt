@@ -10,6 +10,7 @@ import java.time.LocalDate
 
 /** 각 원본을 owner/date로 제한한 단일 목록 쿼리. 원문·음성·모델 응답 전체를 적재하지 않는다. */
 internal object ExposedLearningEvidenceQuery {
+    /** 현재 트랜잭션에서 소유자·날짜·출처에 맞는 활동 근거를 안정된 키로 페이지 조회한다. 필터마다 원본 저장 형식의 값을 읽는다. */
     fun read(filter: LearningEvidenceFilter): List<LearningEvidenceRecord> {
         require(filter.userId > 0 && filter.limit in 2..51)
         val arguments = mutableListOf<Pair<IColumnType<*>, Any?>>()
@@ -29,6 +30,7 @@ internal object ExposedLearningEvidenceQuery {
                 WHERE s.user_id = ? AND ${definition.date} BETWEEN ? AND ? ${definition.condition} ${definition.groupBy}
             """.trimIndent()
         }
+    // 각 출처의 소유자·날짜로 범위를 좁힌 후 통합 메타데이터에 공통 조건을 적용한다.
         val conditions = mutableListOf("1 = 1")
         fun equal(column: String, value: String?) {
             if (value != null) {
@@ -49,6 +51,8 @@ internal object ExposedLearningEvidenceQuery {
             arguments += TextColumnType() to after.source
             arguments += LongColumnType() to after.id
         }
+
+        // 선택적 커서와 인자 순서를 확정한 뒤 결과 정렬과 페이지 한도를 붙인다.
         val sql = "SELECT * FROM (${branches.joinToString(" UNION ALL ")}) evidence " +
             "WHERE ${conditions.joinToString(" AND ")} " +
             "ORDER BY learning_date DESC, source ASC, id DESC LIMIT ${filter.limit}"

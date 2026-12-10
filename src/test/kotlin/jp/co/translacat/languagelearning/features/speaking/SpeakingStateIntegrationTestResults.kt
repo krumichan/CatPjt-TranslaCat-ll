@@ -24,6 +24,7 @@ class SpeakingStateIntegrationTestResults {
         "GRAMMAR", "VOCABULARY", "NATURALNESS", "MEANING", "EXPRESSIVENESS", "FLUENCY", "PRONUNCIATION", "INTERACTION",
     )
 
+    /** 같은 평가 권한을 두 번 보내도 공식 결과와 성장은 한 번만 기록되고, 당시 언어 범위와 예문 도움의 가중치를 보존하는지 확인한다. */
     @Test
     fun `공식 결과와 Growth는 같은 DB에 한 번 반영하고 기존 도움말 가중치를 보존한다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -64,6 +65,7 @@ class SpeakingStateIntegrationTestResults {
         }
     }
 
+    /** 평가 신뢰도가 공식 반영 경계에 미치지 못해도 원래 결과와 완료 상태를 보존하며 성장 지표·근거를 추가하지 않는지 확인한다. */
     @Test
     fun `낮은 원본 confidence의 평가 결과는 보존하되 공식 metric과 evidence를 늘리지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -95,6 +97,7 @@ class SpeakingStateIntegrationTestResults {
         }
     }
 
+    /** 코칭 원문 지문이 다르면 결과와 완료 상태를 확정하지 않는다. 정상 자유 대화 코칭은 완료 활동을 남기고 공식 점수나 지표를 만들지 않는지 확인한다. */
     @Test
     fun `코칭 snapshot 불일치는 rollback하고 정상 FREE 코칭은 공식 Growth를 만들지 않는다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -148,6 +151,7 @@ class SpeakingStateIntegrationTestResults {
         }
     }
 
+    /** 문제 단위 따라읽기 결과는 제출 근거를 보존하고, 공식 성장과 활동은 별도 세션 평가에 맡기는지 확인한다. */
     @Test
     fun `READ_ALOUD 문제 결과는 제출 메타데이터를 보존하고 공식 성장을 별도 세션 job에 남긴다`() = LocalScratchMysql.use { db ->
         DatabaseFactory(db.settings()).use { factory ->
@@ -176,9 +180,13 @@ class SpeakingStateIntegrationTestResults {
         }
     }
 
+    /** 요청의 발화 ID를 근거로 쓰고 지정 신뢰도와 프로필 신호 여부를 적용한 합성 평가 응답을 반환한다. */
     private fun response(request: JsonObject, confidence: Double, profile: Boolean): JsonObject = buildJsonObject {
         val turns = request.getValue("userTurns").jsonArray.map { it.jsonObject.getValue("turnId") }
-        put("requestId", request.getValue("requestId")); put("sessionId", request.getValue("sessionId"))
+
+        // 평가 요청의 ID와 발화에 결과를 결합해 다른 작업의 자료가 저장되지 않도록 한다.
+        put("requestId", request.getValue("requestId"));
+        put("sessionId", request.getValue("sessionId"))
         put("status", "EVALUATED"); put("overallScore", 80); put("evaluationConfidence", confidence)
         put(
             "metrics",
@@ -236,6 +244,7 @@ class SpeakingStateIntegrationTestResults {
     private fun work(factory: DatabaseFactory) =
         ExposedSpeakingUnitOfWork(JdbcTransactionRunner(factory.database, 4), clock)
 
+    /** 격리 저장소에 모드의 결과 정책과 음성 발화 두 건을 기록하고, 제출에 사용할 세션을 반환한다. */
     private suspend fun seed(work: SpeakingUnitOfWork, userId: Long, mode: SpeakingPracticeMode) = work.write(userId) {
         // 준비: 일반 사용자 데이터와 분리된 scratch catalog에 세션·실제 발화 두 개를 기록한다.
         val coaching = mode == SpeakingPracticeMode.FREE
@@ -255,6 +264,8 @@ class SpeakingStateIntegrationTestResults {
                 startedAt = nowUtc,
             ),
         )
+
+        // 원래 세션 ID를 받은 뒤 모드별 문제 번호와 준비 상태를 가진 두 발화를 연결한다.
         repeat(2) { index ->
             records.saveTurn(
                 SpeakingTurnRecord(

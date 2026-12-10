@@ -14,9 +14,13 @@ internal object ListeningAttemptFinalizer {
     private val terminalTasks = setOf("EVALUATED", "EVALUATION_FAILED", "NOT_EVALUABLE", "SKIPPED")
     private val terminalAttempts = setOf("EVALUATED", "NOT_EVALUABLE", "SKIPPED")
 
+    /** 선택된 과제가 모두 종료되면 전달받은 트랜잭션에서 시도와 학습 진행도를 확정한다.
+     * 이미 확정했거나 평가가 남은 시도는 전달받은 세션을 그대로 돌려준다. 호출자가 반환된 세션을 저장한다.
+     */
     fun finalize(
         transaction: ListeningTransaction, session: ListeningSessionState, attemptId: Long,
     ): ListeningSessionState = with(transaction) {
+        // 종료 여부를 먼저 확인해 작업 재실행으로 같은 공식 진행도가 누적되는 것을 막는다.
         val attempt = session.attempts.single { it.id == attemptId }
         if (attempt.status in terminalAttempts) return session
         val selected = attempt.tasks.filter { it.status != "NOT_SELECTED" }
@@ -66,6 +70,8 @@ internal object ListeningAttemptFinalizer {
                 nowUtc,
             )
         }
+
+        // 최종 평가와 진행 반영 표시를 같은 스냅샷에 기록해야 이후 프로필 작업이 같은 시도를 읽는다.
         val finalized = attempt.copy(
             status = if (evaluated.isEmpty()) "NOT_EVALUABLE" else "EVALUATED",
             contentOverallScore = if (independence != null) content else null,
@@ -88,7 +94,8 @@ internal object ListeningAttemptFinalizer {
         // 모든 목표 문항이 연결되고 공식 시도가 종료된 경우에만 세션을 완료한다.
         val official = result.attempts.filter { it.purpose == "OFFICIAL" }
         if (attempt.purpose == "OFFICIAL" && result.status in setOf("IN_PROGRESS", "EVALUATING") &&
-            (1..set.targetItemCount).all { index -> official.any { it.itemIndex == index } } && official.all { it.status in terminalAttempts }
+            (1..set.targetItemCount).all { index -> official.any { it.itemIndex == index } } &&
+            official.all { it.status in terminalAttempts }
         ) {
             result = result.copy(status = "COMPLETED", lastActivityAt = nowUtc.toString())
         }

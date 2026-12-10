@@ -25,6 +25,7 @@ class LevelEvaluationHttpIntegrationTest {
         timezone = "Asia/Seoul", startedAt = date, lastActivityAt = date, idempotencyKey = "synthetic",
     )
 
+    /** 루프백 Python 어댑터와 합성 모델 결과로 20개 슬롯의 생성·독립 검증·음성 게시가 기준 응답과 맞는지 확인한다. */
     @Test
     fun `전체 20슬롯 생성과 독립 검증을 실제 Python 범용 HTTP로 실행한다`() = runBlocking {
         // 준비: 생성·설계·검증의 모델 출력만 합성이며 Kotlin 업무 루프와 범용 HTTP는 실제 구현이다.
@@ -46,6 +47,7 @@ class LevelEvaluationHttpIntegrationTest {
                     if (!fixture.getValue("name").jsonPrimitive.content.endsWith("_normal")) continue
                     val request = fixture.getValue("request").jsonObject
                     val number = request.getValue("questionNumber").jsonPrimitive.int
+                    // 음성이 필요한 슬롯만 예약 정보를 전달해 응답 키와 저장 바이트를 함께 비교한다.
                     val upload = if (LevelTestRules.requiresAudio(LevelTestRules.slot(number).itemType))
                         LevelAudioUpload("http://127.0.0.1/synthetic-local-upload", "synthetic-$number.wav") else null
 
@@ -74,6 +76,7 @@ class LevelEvaluationHttpIntegrationTest {
         }
     }
 
+    /** 동일한 Kotlin HTTP 어댑터로 쓰기와 듣기 합성 사례를 실행해 이전 Python의 평가 계약과 비교한다. */
     @Test
     fun `Level Test Writing와 Listening 평가를 실제 Python 범용 HTTP로 실행한다`() = runBlocking {
         // 준비: 실제 HttpLevelTestAi와 기록된 Python 합성 모델 출력만 사용한다.
@@ -82,6 +85,7 @@ class LevelEvaluationHttpIntegrationTest {
                 val fixture = element.jsonObject
                 val request = fixture.getValue("request").jsonObject
                 val item = item(request, domain.uppercase())
+                // 기록된 요청에서 응답 본문을 꺼내 실제 HTTP 평가에 필요한 제출 데이터로 맞춘다.
                 val answer = request["answer"]?.jsonPrimitive?.content ?: "Synthetic answer"
 
                 // 실행
@@ -93,6 +97,7 @@ class LevelEvaluationHttpIntegrationTest {
         }
     }
 
+    /** 같은 루프백 서비스의 합성 음성을 말하기 평가에 넣어 정규화·전사·모델 사용량·점수 계약을 확인한다. */
     @Test
     fun `Level Test Speaking은 실제 TTS 정규화 전사와 모델 HTTP를 연결한다`() = runBlocking {
         // 준비
@@ -101,6 +106,8 @@ class LevelEvaluationHttpIntegrationTest {
                 "ko", "en", "Asia/Seoul", true, 0, false,
                 "level-test-multiskill", "level-test-model-config", 2,
             )
+
+            // 같은 실행 정책으로 합성한 바이트를 별도 입력 없이 뒤의 평가 요청에 그대로 사용한다.
             for (element in fixtures("speaking")) {
                 val fixture = element.jsonObject
                 val request = fixture.getValue("request").jsonObject
@@ -123,6 +130,7 @@ class LevelEvaluationHttpIntegrationTest {
         }
     }
 
+    /** 합성 공급자가 알지 못하는 입력을 받았을 때 Kotlin 어댑터가 성공 평가 대신 502를 전달하는지 확인한다. */
     @Test
     fun `실제 범용 HTTP의 알 수 없는 모델 입력 실패를 성공 평가로 바꾸지 않는다`() = runBlocking {
         // 준비
@@ -156,8 +164,11 @@ class LevelEvaluationHttpIntegrationTest {
         fingerprint = "synthetic", textAnswer = answer, submittedAt = date, audioContentType = "audio/wav",
     )
 
+    /** 루프백 평가에 필요한 문항을 만든다. 영역에 따라 답변 형식·음성 한도를 달리하며 평가에 필요한 참고 필드만 복사한다. */
     private fun item(request: JsonObject, domain: String): LevelItem {
         val speaking = domain == "SPEAKING"
+
+        // 판정 대상 필드만 명시해 테스트의 임의 JSON이 평가 입력으로 섞이지 않도록 한다.
         return LevelItem(
             id = 2, sessionId = 1, questionNumber = if (speaking) 19 else 15, createdAt = date,
             data = LevelQuestionData(

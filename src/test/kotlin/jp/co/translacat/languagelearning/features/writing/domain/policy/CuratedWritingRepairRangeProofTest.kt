@@ -4,6 +4,7 @@ import kotlinx.serialization.json.*
 import kotlin.test.*
 
 class CuratedWritingRepairRangeProofTest {
+    /** 붙어 있는 두 충돌 절이 원래 출처와 권한을 지닌 한 가지 수리로 합쳐지고, 선택적 피드백 실패에도 핵심 결과와 관찰은 유지되는지 확인한다. */
     @Test
     fun `연속된 두 귀가 충돌 절은 실제 인용을 보존한 단일 수리로 전체 검증한다`() {
         // 준비: 고정 새 답안 N01의 두 절은 하나의 귀가 사실을 연속해서 부정한다.
@@ -36,6 +37,7 @@ class CuratedWritingRepairRangeProofTest {
         }
     }
 
+    /** 수리 범위를 증명한 뒤 원문·관찰·권한 또는 문법 유형을 바꾸면, 이전 증명으로 검증을 통과하지 못하는지 확인한다. */
     @Test
     fun `범위 증명은 다른 revision 권한 및 문법 오류의 우회 권한이 아니다`() {
         // 준비: 실제 proof와 그 proof로 검사할 정상 raw 행을 만든다.
@@ -66,6 +68,7 @@ class CuratedWritingRepairRangeProofTest {
         }
     }
 
+    /** 같은 원문이 다른 사건에도 쓰이거나 두 절 사이에 변경 권한이 없는 사건이 있으면 병합 수리의 모호성으로 보고하는지 확인한다. */
     @Test
     fun `다른 사건과 공유하거나 중간 절을 건너뛰는 source는 합치지 않는다`() {
         // 준비: 같은 source를 다른 atom도 사용하거나, 두 source 사이에 별도 절을 둔다.
@@ -83,6 +86,7 @@ class CuratedWritingRepairRangeProofTest {
             .contains("AMBIGUOUS_NATURAL_CONFLICT_LOCATION:C4.A2"))
     }
 
+    /** 유효한 범위 수리는 허용하고, 전후의 단어를 바꾸거나 이전 형식만 제공한 수리 결과는 거절하는지 확인한다. */
     @Test
     fun `전체 segment 출력은 지정된 오류 밖의 앞뒤 문자를 바꾸지 못한다`() {
         // 준비: 문장 중간의 문법 오류 하나만 고치도록 범위를 고정한다.
@@ -108,6 +112,7 @@ class CuratedWritingRepairRangeProofTest {
         }
     }
 
+    /** 원래 검증된 핵심 결과에서 관찰 상태 또는 계획 해시만 바꿔 저장한 결과를 다시 읽었을 때 거절되는지 확인한다. */
     @Test
     fun `재검증은 저장 핵심의 원래 관찰과 권한 및 hash 변경을 거절한다`() {
         // 준비: 검증된 핵심 결과와 독립적으로 훼손한 public DTO를 만든다.
@@ -127,6 +132,7 @@ class CuratedWritingRepairRangeProofTest {
         } }
     }
 
+    /** 귀가 사건을 원문의 다른 사건 사이에 넣은 합성 계획과 판정을 만든다. 수정 범위가 달라진 결과도 같은 과제 요구로 재검증할 수 있다. */
     private fun contiguousHome(home: String = "できあがった鉢は図書館の展示棚に置き、何も持たずに帰りました。"):
         Pair<CuratedWritingFeedbackV13Policy.Plan, JsonObject> {
         val plan = CuratedWritingFeedbackV13TestPayload.workshop(
@@ -141,6 +147,8 @@ class CuratedWritingRepairRangeProofTest {
                 put("alternatives", buildJsonObject { value.jsonObject.getValue("alternatives").jsonObject.keys.forEach { put(it, edge) } })
             } else edge
         }
+
+        // 원문에서 해당 사건의 출처만 연결한 뒤, 이 결합을 기본 검증에 맡겨 테스트 전제부터 확인한다.
         val verified = JsonObject(initial + ("atoms" to JsonObject(atoms)))
         return plan to CuratedWritingFeedbackV13Policy.validateVerification(verified, plan)
     }

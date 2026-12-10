@@ -11,24 +11,39 @@ import java.time.LocalDateTime
 
 /** LL 기준점 트랜잭션에서 성장 초기값을 반영하고 실측인 경우에만 완료 활동을 저장한다. */
 internal class ApplyLevelBaseline(private val records: GrowthRepository) {
-    /** 기준점과 보정을 갱신한다. 최초 직접 선택은 점수만 초기화하고 실측 활동·평가 횟수는 추가하지 않는다. */
+    /** 회차 완료 ID와 시각으로 레벨 기준점을 갱신한다. 동일 완료 재전송은 값이 같을 때 멱등이며 직접 선택은 초기 점수만 반영한다. */
     fun execute(
-        userId: Long, completionId: String, score: Double, date: LocalDate,
-        startedAt: LocalDateTime, completedAt: LocalDateTime,
+        userId: Long,
+        completionId: String,
+        score: Double,
+        date: LocalDate,
+        startedAt: LocalDateTime,
+        completedAt: LocalDateTime,
         initializeScores: Boolean = false,
     ) {
-        require(userId > 0 && score.isFinite() && score in 0.0..100.0 && !completedAt.isBefore(startedAt))
+        require(
+            userId > 0
+                && score.isFinite()
+                && score in 0.0..100.0
+                && !completedAt.isBefore(startedAt)
+        )
+
+        // 유효한 사용자·점수·시간을 받은 뒤 기존 완료 ID를 읽어 재전송에서 값이 바뀌었는지 확인한다.
         val old = records.profile(userId)
         if (old?.baselineCompletionId == completionId) {
             if (old.baseLevelScore != GrowthPolicy.round(score) || old.baselineCompletedAt != completedAt)
                 throw GrowthConflict("GROWTH_BASELINE_CONFLICT")
             return
         }
+
+        // 신규 이벤트는 최초 직접 선택과 완료 시각의 순서를 확인한 뒤에만 성장 상태에 반영한다.
         if (initializeScores && (old?.baselineCompletionId != null || (old?.evaluationCount ?: 0) > 0)) {
             throw GrowthConflict("GROWTH_BASELINE_ALREADY_INITIALIZED")
         }
         if (old?.baselineCompletedAt?.let { !completedAt.isAfter(it) } == true)
             throw GrowthConflict("GROWTH_BASELINE_OUT_OF_ORDER")
+
+        // 인정한 기준점을 먼저 저장하고 실제 응시라면 같은 업무 트랜잭션에서 완료 활동을 붙인다.
         val profile = old ?: GrowthProfile(userId = userId, createdAt = completedAt, updatedAt = completedAt)
         records.saveProfile(
             profile.copy(

@@ -4,7 +4,7 @@ import jp.co.translacat.languagelearning.features.writing.domain.model.WritingTy
 import kotlinx.serialization.json.*
 import java.util.*
 
-/** Current Python generation prompt payload, assembled with LL-owned policy values. */
+/** LL 정책값으로 기존 Python 쓰기 생성 프롬프트에 필요한 입력을 구성한다. */
 internal object WritingGenerationPrompt {
     private val blueprints by lazy { resource("production-blueprints.json").jsonObject }
     private val rubric by lazy { resource("band-rubric.json").jsonObject }
@@ -13,6 +13,10 @@ internal object WritingGenerationPrompt {
             .readText().trim()
     }
 
+    /**
+     * 스냅샷과 슬롯의 목표 밴드, 시도 번호, 복구 정보를 보내 최대 두 개 문항 후보의 프롬프트를 구성한다.
+     * 요청 유형이나 밴드 계약이 다르면 오류다. 저장된 스냅샷 자체는 갱신하지 않는다.
+     */
     fun build(
         request: JsonObject,
         writingType: WritingType,
@@ -52,6 +56,8 @@ internal object WritingGenerationPrompt {
             // 옛 snapshot의 언어·정책이 불명확한 평균은 없는 점수나 현재 언어 점수로 바꾸지 않는다.
             payload.remove("recentEvaluationSummary")
         }
+
+        // 언어와 평가 버전을 확인한 뒤 모델이 따라야 할 슬롯·반복 제한·밴드별 요구와 복구 방향을 한 요청에 담는다.
         if (difficultyRecovery != null) payload["difficultyRecovery"] = difficultyRecovery
         payload["writingDiversityPlan"] = WritingDiversityPolicy.plan(request).payload()
         payload["scenarioClassificationRule"] = JsonPrimitive(scenarioRule)
@@ -65,6 +71,8 @@ internal object WritingGenerationPrompt {
             val learningLanguage = request.getValue("learningLanguage").jsonPrimitive.content
             payload["sourceLanguageContract"] = sourceLanguageContract(originLanguage, learningLanguage)
         }
+
+        // 원문 복구는 실패한 문자권의 반복을 줄이기 위해 프로필과 과거 본문을 덜어 내고 비교용 메타데이터를 유지한다.
         if (sourceRecoveryMode) {
             for (key in listOf(
                 "learningProfile", "recentMistakes", "recentlyLearnedExpressions", "recentEvaluationSummary",
@@ -97,6 +105,8 @@ internal object WritingGenerationPrompt {
             feedback.toSortedMap().entries.take(24)
                 .associate { it.key to JsonPrimitive(it.value) },
         )
+
+        // 데이터에 들어 있는 꺾쇠가 프롬프트 경계로 해석되지 않도록 최종 JSON을 감싸기 전에 이스케이프한다.
         val payloadJson = JsonObject(payload).toString().replace("<", "\\u003c").replace(">", "\\u003e")
         val frame = """
             # Current task
@@ -112,8 +122,9 @@ internal object WritingGenerationPrompt {
             </learning-data>
         """.trimIndent()
         // 번역 난이도 복구는 원문에 반드시 드러나는 의미 관계 한 곳을 목표에 맞게 조정한다.
-        val adjustedFrame = if (writingType == WritingType.TRANSLATION &&
-            difficultyRecovery?.get("policyVersion") == JsonPrimitive("writing-translation-difficulty-control-v2")
+        val adjustedFrame = if (
+            writingType == WritingType.TRANSLATION
+            && difficultyRecovery?.get("policyVersion") == JsonPrimitive("writing-translation-difficulty-control-v2")
         ) {
             val correction = when (difficultyRecovery["direction"]?.jsonPrimitive?.content) {
                 "INCREASE_PRODUCTION_DEMAND" ->
@@ -142,6 +153,7 @@ internal object WritingGenerationPrompt {
         """.trimIndent())
     }
 
+    /** 번역에서 원문 필드의 언어와 학습자가 답할 언어를 각 역할로 명시한다. 지원 문자권의 최소 확인 패턴을 반환한다. */
     internal fun sourceLanguageContract(originLanguage: String, learningLanguage: String): JsonObject {
         val pattern = when (originLanguage.replace('_', '-').substringBefore('-').lowercase(Locale.ROOT)) {
             "ko" -> "[\\uac00-\\ud7a3\\u1100-\\u11ff]"
@@ -149,6 +161,8 @@ internal object WritingGenerationPrompt {
             "en" -> "[A-Za-z]"
             else -> null
         }
+
+        // 문자권 검사는 존재 여부만 제시하므로 언어의 의미를 독립 검증하는 결과로 사용하지 않는다.
         return buildJsonObject {
             put("policyVersion", "writing-source-language-v1")
             put("field", "originText")
@@ -161,8 +175,11 @@ internal object WritingGenerationPrompt {
         }
     }
 
+    /** 밴드와 원문 언어에 맞는 수치 제한과 측정 단위를 모델 입력의 난이도 계약으로 직렬화한다. */
     internal fun specPayload(originLanguage: String, writingType: WritingType, targetBand: Int): JsonObject {
         val spec = WritingDifficultyPolicy.spec(originLanguage, writingType, targetBand)
+
+        // 서버가 후보를 검사할 때와 같은 분량 규칙과 단위 이름을 모델에 제공한다.
         return buildJsonObject {
             put("policyVersion", WritingDifficultyPolicy.version)
             put("targetBand", targetBand)

@@ -20,12 +20,15 @@ class GrowthPersistenceIntegrationTestEvidence {
     private fun Connection.owner(id: Long) = sql(
         "INSERT INTO language_learning_learner VALUES($id,'ACTIVE',1,'2026-10-03 00:00:00','2026-10-03 00:00:00')",
     )
+    // 지정 사용자·학습 언어·정책의 최소 Speaking 세션을 합성 snapshot과 함께 저장한다.
     private fun Connection.speaking(id: Long, user: Long = 1, language: String = "en", kind: String = "SESSION_COACHING", date: String = "2026-10-03") {
         val snapshot = buildJsonObject {
             put("learningLanguage", language); put("originLanguage", "ko"); put("topicTitle", "Synthetic evidence $id")
             put("resultKind", kind)
             put("resultPolicyVersion", if (kind == "SESSION_COACHING") "free-session-coaching-v1" else "speaking-legacy-score-v1")
         }
+
+        // 테스트 메타데이터를 만든 뒤 세션의 사용자·식별자·날짜를 바인딩해 출처의 원본 행을 준비한다.
         prepareStatement(
             "INSERT INTO language_learning_speaking_session " +
                 "(id,user_id,create_idempotency_key,learning_date,snapshot_json,status,evaluation_status,completed_turns,total_duration_seconds,opening_json,usage_json,started_at,last_activity_at) " +
@@ -36,6 +39,7 @@ class GrowthPersistenceIntegrationTestEvidence {
         }
     }
 
+    /** 실제 세션을 소유자·언어·결과 정책·날짜로 조회한다. 작업 재시도·연결 재생성은 활동을 늘리지 않고 원본 삭제는 조회에 반영돼야 한다. */
     @Test
     fun `실제 원본은 owner 언어 정책 날짜로 분리되고 재시도와 재연결은 활동을 늘리지 않는다`() {
         LocalScratchMysql.use { db ->
@@ -79,6 +83,7 @@ class GrowthPersistenceIntegrationTestEvidence {
         }
     }
 
+    /** 여섯 기능의 실제 활동 ID와 날짜를 보존하고, 원본 정책·언어 등이 비어 있으면 null과 LIMITED 상태로 표시하는지 검증한다. */
     @Test
     fun `여섯 출처의 원래 상세 식별자와 날짜를 보존하고 metadata 누락은 제한으로 표시한다`() {
         LocalScratchMysql.use { db ->
@@ -108,6 +113,7 @@ class GrowthPersistenceIntegrationTestEvidence {
         }
     }
 
+    /** 문항별 평가를 세트 한 행으로 표시하며 저장된 정책들이 같은 경우에만 해당 정책으로 필터링할 수 있는지 검증한다. */
     @Test
     fun `Writing 문항별 평가를 세트 한 행으로 읽고 다른 정책을 하나로 추정하지 않는다`() {
         LocalScratchMysql.use { db ->
@@ -140,6 +146,7 @@ class GrowthPersistenceIntegrationTestEvidence {
         }
     }
 
+    /** 500개 원본에서 메타데이터 한 쿼리로 제한된 결과를 읽고 첫 페이지의 행을 삭제해도 다음 커서가 올바른 활동으로 이어지는지 확인한다. */
     @Test
     fun `다수 이력도 한 metadata 쿼리와 제한된 페이지로 읽고 삭제 후 cursor에 누락이 없다`() {
         LocalScratchMysql.use { db ->

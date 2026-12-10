@@ -28,11 +28,14 @@ internal class ExposedWritingItemRepository(private val requireTransaction: () -
         return Items.selectAll().where { (Items.userId eq userId) and (Items.dailySetId eq setId) }.count().toInt()
     }
 
+    /** 현재 쓰기 트랜잭션에서 검증된 문항을 사용자 세트의 지정 순번에 저장하고 새 문항 ID를 돌려준다. */
     override fun insert(userId: Long, setId: Long, item: NewWritingItem, nowUtc: LocalDateTime): Long {
         requireTransaction()
         return Items.insert {
             it[Items.userId] = userId
             it[dailySetId] = setId
+
+            // 같은 순번의 본문과 스냅샷에서 쓰는 안내는 값 그대로 JSON 배열로 저장한다.
             it[itemOrder] = item.order
             it[difficulty] = item.difficulty.name
             it[originText] = item.originText
@@ -44,6 +47,8 @@ internal class ExposedWritingItemRepository(private val requireTransaction: () -
             it[responseConstraintsJson] = json(item.responseConstraints)
             it[languageComplexityBand] = item.languageComplexityBand
             it[diversityMetadataJson] = item.diversityMetadataJson
+
+            // 최초 문항은 생성·수정 시각을 같은 트랜잭션 시각으로 기록한다.
             it[createdAt] = nowUtc
             it[updatedAt] = nowUtc
         }[Items.id]
@@ -67,9 +72,12 @@ internal class ExposedWritingItemRepository(private val requireTransaction: () -
             .limit(1).empty()
     }
 
+    /** 사용자·문항 ID·원래 순번이 일치하는 한 행의 본문·지문을 바꾼다. 호출자가 미응답·리비전을 먼저 확인한다. */
     override fun replace(userId: Long, itemId: Long, item: NewWritingItem, nowUtc: LocalDateTime): Boolean {
         requireTransaction()
-        return Items.update({ (Items.id eq itemId) and (Items.userId eq userId) and (Items.itemOrder eq item.order) }) {
+        return Items.update({
+            (Items.id eq itemId) and (Items.userId eq userId) and (Items.itemOrder eq item.order)
+        }) {
             it[difficulty] = item.difficulty.name
             it[originText] = item.originText
             it[keywordsJson] = json(item.keywords)
@@ -80,6 +88,8 @@ internal class ExposedWritingItemRepository(private val requireTransaction: () -
             it[responseConstraintsJson] = json(item.responseConstraints)
             it[languageComplexityBand] = item.languageComplexityBand
             it[diversityMetadataJson] = item.diversityMetadataJson
+
+            // 실제 교체가 완료된 행에 수정 시각을 사용한다.
             it[updatedAt] = nowUtc
         } == 1
     }

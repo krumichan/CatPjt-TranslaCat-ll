@@ -11,6 +11,8 @@ def check(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
+# LL 저장소와 선택적 기준 BE를 읽어 V005의 Exposed 매핑, 당시 인증·테스트 선언 및 DTO 계약을 검사한다.
+# 불일치는 처음 만나는 검사에서 실패하며 저장소 파일에는 쓰지 않는다.
 def verify(root: Path, be_root: Path | None) -> None:
     main = root / "src/main/kotlin/jp/co/translacat/languagelearning"
     feature = main / "features/keyword"
@@ -27,6 +29,8 @@ def verify(root: Path, be_root: Path | None) -> None:
     check(re.findall(r"INSERT INTO (\w+)", sql) == ["language_learning_keyword_catalog_lock"], "예제/사용자 데이터가 seed에 들어갔습니다.")
     check(not re.search(r"\b(DROP|ALTER|TRUNCATE|REPLACE)\b|DELETE\s+FROM|UPDATE\s+\w+\s+SET", sql, re.I), "기존 데이터/스키마 변경문이 있습니다.")
     check("translacat." not in sql and "REFERENCES user" not in sql, "Core FK를 만들면 안 됩니다.")
+
+    # migration의 테이블 범위와 seed를 먼저 확인한 뒤 Exposed 선언을 타입·null 허용까지 비교한다.
     total = 0
     for table, name in mapping.items():
         body = sql.split("CREATE TABLE " + table + " (", 1)[1].split(") ENGINE=", 1)[0]
@@ -41,6 +45,8 @@ def verify(root: Path, be_root: Path | None) -> None:
         check(expected == actual, f"컬럼/타입/null 허용 불일치: {table}\n{expected}\n{actual}")
         total += len(actual)
     print(f"PASS: V005 five tables, lock-only seed, {total} mapped columns including lock, no Core FK/data changes")
+
+    # 스키마 대조 뒤 정적 인증과 Gradle 작업 분리를 확인한다. 이 검사는 작성 당시의 서명 클레임을 전제로 한다.
     routes = (feature / "api/KeywordRoutes.kt").read_text(encoding="utf-8")
     auth = (main / "bootstrap/KeywordAuthentication.kt").read_text(encoding="utf-8")
     check("authenticate(KEYWORD_AUTH)" in routes and "call.administrator()" in routes, "인증/관리자 경계 누락")
@@ -50,6 +56,8 @@ def verify(root: Path, be_root: Path | None) -> None:
     check('"**/KeywordCatalogIntegrationTest*"' in (root / "build.gradle.kts").read_text(), "통합 테스트 설정 누락")
     check((root / "build.gradle.kts").read_text().count('"**/KeywordCatalogIntegrationTest*"') == 2, "일반 테스트 제외/DB 테스트 포함을 같이 설정해야 합니다.")
     print("PASS: keyword JWT purpose + mandatory Boolean fact + separate MySQL task")
+
+    # 이관 전후의 두 소스가 제공된 경우에만 BE DTO 필드 순서와 제거된 구현 참조까지 확인한다.
     if be_root:
         be = be_root / "src/main/java/jp/co/translacat"
         removed = ["SystemKeyword", "SystemKeywordLocale", "CustomKeyword", "UserSystemKeywordSelection",

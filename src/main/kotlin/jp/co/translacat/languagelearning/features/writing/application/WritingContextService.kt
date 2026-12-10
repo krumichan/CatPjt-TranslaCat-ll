@@ -157,12 +157,18 @@ internal class WritingContextService(
         return if (recordPreparation) checkNotNull(records.profile(userId)) else profile
     }
 
+    /** 단일 읽기 범위의 사용자 성장 점수·숙련도·신호를 쓰기 문맥으로 만든다. 언어 근거가 없는 역사값은 UNKNOWN으로 표기한다. */
     private fun WritingSetTransaction.profileSummary(
-        userId: Long, profile: GrowthProfile, records: GrowthRepository,
+        userId: Long,
+        profile: GrowthProfile,
+        records: GrowthRepository,
     ): JsonObject {
         val scores = listOf(
-            profile.meaningScore, profile.grammarScore, profile.vocabularyScore,
-            profile.naturalnessScore, profile.expressionScore,
+            profile.meaningScore,
+            profile.grammarScore,
+            profile.vocabularyScore,
+            profile.naturalnessScore,
+            profile.expressionScore,
         )
         return buildJsonObject {
             // 누적 태그를 실제 학습 표현의 근거로 승격하지 않는 기존 생성 정책은 보존한다.
@@ -191,6 +197,8 @@ internal class WritingContextService(
                     put("challenge", profile.challengePerformance.asJson())
                 },
             )
+
+            // 수치 지표와 별도로 누적 태그를 전달해 프롬프트에서 관측된 점수와 같은 근거로 읽히지 않게 한다.
             put("errorPatterns", signalKeys(userId, "ERROR_PATTERN", records))
             put("trend", profile.trend)
             put("confidence", profile.confidence)
@@ -201,8 +209,11 @@ internal class WritingContextService(
         }
     }
 
+    /** 동일 사용자·학습 언어·쓰기 유형의 최근 일일 평가를 현재 규칙 버전과 함께 요약한다. 유효 점수가 없으면 평균은 null이다. */
     private fun WritingSetTransaction.recentSummary(
-        userId: Long, learningLanguage: String, type: WritingType,
+        userId: Long,
+        learningLanguage: String,
+        type: WritingType,
     ): JsonObject {
         // 현재 언어·유형·평가 정책이 같은 저장 결과만 문맥으로 사용한다.
         val scores = evaluations.recentDailyScores(userId, learningLanguage, type)
@@ -210,6 +221,8 @@ internal class WritingContextService(
             val values = scores.mapNotNull(value)
             return if (values.isEmpty()) null else Math.round(values.average() * 100.0) / 100.0
         }
+
+        // 최근 점수를 명시한 언어·버전과 묶어 계산 결과가 어떤 설정의 학습 통계인지 호출자가 추적할 수 있게 한다.
         return buildJsonObject {
             put("learningLanguage", learningLanguage)
             put("writingType", type.name)
@@ -221,8 +234,11 @@ internal class WritingContextService(
                 "skillScores",
                 if (scores.isEmpty()) JsonNull else skills(
                     listOf(
-                        average { it.meaning }, average { it.grammar }, average { it.vocabulary },
-                        average { it.naturalness }, average { it.expression },
+                        average { it.meaning },
+                        average { it.grammar },
+                        average { it.vocabulary },
+                        average { it.naturalness },
+                        average { it.expression },
                     ),
                 ),
             )

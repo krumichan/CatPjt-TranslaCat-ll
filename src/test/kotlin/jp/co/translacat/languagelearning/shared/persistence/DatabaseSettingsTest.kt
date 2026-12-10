@@ -35,8 +35,10 @@ class DatabaseSettingsTest {
         }
     }
 
+    /** URL의 형식이나 카탈로그가 어긋나면 연결 생성 전에 검증에서 실패하는지 확인한다. */
     @Test
     fun `URL and configured catalog must match exactly`() {
+        // 예상 카탈로그를 그대로 둔 채 URL 구조와 대상만 바꿔 각각 독립적으로 확인한다.
         listOf(
             "jdbc:mysql://localhost:3306/translacat",
             "jdbc:mysql://localhost:3306/",
@@ -49,8 +51,10 @@ class DatabaseSettingsTest {
         }
     }
 
+    /** 드라이버 옵션으로 DB 생성·세션 변경·인증 덮어쓰기를 시도하는 URL은 연결 단계 전에 거부되는지 확인한다. */
     @Test
     fun `driver options may not create or retarget a database or embed credentials`() {
+        // 승인된 JDBC URL은 그대로 두고 쿼리 옵션을 하나씩 바꿔 인코딩한 이름도 검사 대상에 넣는다.
         listOf(
             "createDatabaseIfNotExist=true",
             "sessionVariables=sql_mode=''",

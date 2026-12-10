@@ -42,14 +42,17 @@ class DatabaseSettingsLoaderTest {
         assertEquals(5_000L, settings.connectionTimeoutMs)
     }
 
+    /** 유효한 기본 설정에 검증 모드와 명시적인 연결 풀 값을 제공하면 해당 값 그대로 읽는지 확인한다. */
     @Test
     fun `validate mode and explicit pool overrides are loaded`() {
+        // DB가 활성인 설정을 준비해 모드와 풀 숫자가 모두 해석되는 경로를 실행한다.
         val config = configured().apply {
             put("database.migrations.mode", "validate")
             put("database.maximumPoolSize", "3")
             put("database.minimumIdle", "0")
             put("database.connectionTimeoutMs", "2000")
         }
+
         val settings = loadDatabaseSettings(config)
         assertEquals(MigrationMode.VALIDATE, settings.migrationMode)
         assertEquals(3, settings.maximumPoolSize)

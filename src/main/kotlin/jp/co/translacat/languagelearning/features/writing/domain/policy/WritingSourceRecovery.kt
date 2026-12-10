@@ -16,8 +16,11 @@ internal object WritingSourceRecovery {
             },
         )
 
+        /** 수정 문항의 결속 해시와 독립 검증에서 대조할 원래 번역 원문을 반환한다. */
         fun payload(request: JsonObject, revised: WritingCandidateDraft): JsonObject = buildJsonObject {
             put("recoveryHash", bindingHash(request, revised))
+
+            // 이전 원문을 별도 S0 근거로 제공해 수정된 과제의 공개 원문과 구분한다.
             put(
                 "originalSource",
                 buildJsonObject {
@@ -50,6 +53,7 @@ internal object WritingSourceRecovery {
         digest(WritingDifficultyRepairPlan.draftJson(draft)), draft,
     )
 
+    /** 제공 순서대로 각 후보 ID·전체 지문·원문을 묶어 한 번의 원문 복구 요청의 지문을 계산한다. */
     fun batchHash(inputs: List<Input>): String = digest(
         JsonArray(
             inputs.map { input ->
@@ -62,6 +66,7 @@ internal object WritingSourceRecovery {
         ),
     )
 
+    /** 1~2개 원문의 수정만 받는 응답 스키마를 만든다. 요청 ID와 원문 언어 및 슬롯 길이 제한을 유지한다. */
     fun schema(request: JsonObject, targetBand: Int, inputs: List<Input>): JsonObject {
         require(inputs.size in 1..2)
         val spec = WritingDifficultyPolicy.spec(
@@ -80,6 +85,8 @@ internal object WritingSourceRecovery {
             listOf("\$defs", "SourceProposal", "properties", "contentHash", "enum"),
             JsonArray(inputs.map { JsonPrimitive(it.contentHash) }),
         )
+
+        // 원문을 복구하지 못하는 분기의 null은 유지하고 실제 문자열 분기에만 문자권·길이 제한을 넣는다.
         val sourcePath = listOf("\$defs", "SourceProposal", "properties", "originText", "anyOf")
         val sourceOptions = schema.at(sourcePath).jsonArray.map { option ->
             if (option.jsonObject["type"]?.jsonPrimitive?.content != "string") option else {
@@ -93,6 +100,7 @@ internal object WritingSourceRecovery {
         return schema.patch(sourcePath, JsonArray(sourceOptions))
     }
 
+    /** 복구할 번역 원문과 요청·후보 지문, 원문과 학습 언어의 역할을 모델 입력으로 반환한다. */
     fun prompt(request: JsonObject, batchId: String, inputs: List<Input>): String {
         val origin = request.getValue("originLanguage").jsonPrimitive.content
         val learning = request.getValue("learningLanguage").jsonPrimitive.content
@@ -113,10 +121,13 @@ internal object WritingSourceRecovery {
                 ),
             )
         }
+
+        // 원문 속 꺾쇠가 프롬프트 구분자를 닫지 않도록 JSON을 이스케이프해 감싼다.
         return "<writing-source-data>\n" + WritingCandidatePolicy.canonicalJson(payload)
             .replace("<", "\\u003c").replace(">", "\\u003e") + "\n</writing-source-data>"
     }
 
+    /** 응답과 후보 식별자를 검증한 뒤 성공한 원문 수정만 원래 초안에 적용하고 독립 검증 근거를 돌려준다. */
     fun proposals(raw: JsonElement, batchId: String, contentHash: String, inputs: List<Input>): List<Proposal> {
         val batch = raw as? JsonObject ?: invalid("VERIFIER_RESPONSE_TYPE_INVALID")
         if (batch.keys != setOf("candidateId", "contentHash", "items")) invalid("VERIFIER_SCHEMA_INVALID")
@@ -126,6 +137,8 @@ internal object WritingSourceRecovery {
             invalid("VERIFIER_SCHEMA_INVALID")
         if (returnedBatchId != batchId) invalid("VERIFIER_IDENTITY_MISMATCH")
         if (returnedBatchHash != contentHash) invalid("VERIFIER_CONTENT_HASH_MISMATCH")
+
+        // 배치 결속을 확인한 다음 원래 입력과 같은 후보 집합을 한 번씩 받아 빈 결과나 응답 교체를 구분한다.
         val items = batch["items"] as? JsonArray ?: invalid("VERIFIER_SCHEMA_INVALID")
         if (items.size != inputs.size) invalid("VERIFIER_SOURCE_MAPPING_INVALID")
         val byId = inputs.associateBy { it.candidateId }
@@ -159,6 +172,8 @@ internal object WritingSourceRecovery {
                 Evidence(input.draft.originText, input.contentHash),
             )
         }
+
+        // 미복구 응답도 ID 확인에는 포함된다. 모든 원래 후보가 처리됐을 때만 제안 목록을 반환한다.
         if (used != byId.keys) invalid("VERIFIER_SOURCE_MAPPING_INVALID")
         return proposals
     }

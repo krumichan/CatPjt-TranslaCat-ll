@@ -19,9 +19,14 @@ internal class MemorySettingsUnitOfWork : SettingsUnitOfWork {
     val rows = mutableMapOf<Long, UserSettings>()
     var saves = 0
     var failSave = false
+
+    /** 메모리에 설정 변경을 기록하며 콜백 실패 시 기존 행과 learner 집합을 복원하는 테스트 대역이다. */
     override suspend fun <T> execute(block: SettingsTransaction.() -> T): T {
+        // 최초 생성과 후속 설정 저장이 서로 다른 시점에 실패할 수 있어 두 컬렉션을 미리 복사한다.
         val oldRows = rows.toMap();
         val oldLearners = learners.toSet()
+
+        // 동일한 메모리 범위를 넘겨 애플리케이션의 조회·생성·변경 순서를 관측한다.
         try {
             return block(
                 object : SettingsTransaction {
@@ -54,7 +59,12 @@ internal class MemorySettingsUnitOfWork : SettingsUnitOfWork {
                 },
             )
         } catch (failure: Throwable) {
-            rows.clear(); rows.putAll(oldRows); learners.clear(); learners.addAll(oldLearners); throw failure
+            // 테스트가 오류를 관측하기 전에 두 저장 상태를 복원하여 부분 변경이 남지 않게 한다.
+            rows.clear();
+            rows.putAll(oldRows);
+            learners.clear();
+            learners.addAll(oldLearners);
+            throw failure
         }
     }
 }

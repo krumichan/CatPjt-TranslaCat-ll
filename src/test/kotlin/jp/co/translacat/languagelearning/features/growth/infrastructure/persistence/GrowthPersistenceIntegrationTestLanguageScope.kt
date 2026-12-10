@@ -31,6 +31,7 @@ class GrowthPersistenceIntegrationTestLanguageScope {
         db.connect().use { c -> c.createStatement().use { it.executeUpdate(statement) } }
     }
 
+    /** 같은 학습자의 한일·한영 자료가 같은 키에도 분리되고, 언어 전환 후 지연된 평가가 원래 언어에 반영되는지 검증한다. */
     @Test
     fun `일본어와 영어 프로필 숙련도 신호 근거를 각각 보존하고 늦은 평가도 원래 언어에 반영한다`() {
         // 준비
@@ -110,6 +111,7 @@ class GrowthPersistenceIntegrationTestLanguageScope {
         }
     }
 
+    /** V039 적용 시 완료 원본으로 귀속을 판단할 수 있는 프로필만 새 언어에 연결하며 V038 원본·checksum·재시작 상태를 보존하는지 검증한다. */
     @Test
     fun `V038 자료와 checksum을 보존하고 원본이 증명하는 프로필만 새 언어 범위에 연결한다`() {
         // 준비: 이전 schema에 실제 완료 원본과 귀속 불명 숙련도를 넣는다.

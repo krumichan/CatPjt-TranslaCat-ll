@@ -20,6 +20,7 @@ internal object CuratedWritingActivity {
 
     private fun repository() = ExposedWritingSetUnitOfWork.currentGrowthRecords()
 
+    /** owner 잠금 안에서 계획의 제출 상태를 비점수 성장 활동에 반영한다. 최초 활동 추가는 요청한 경우에만 허용한다. */
     fun synchronize(set: ResultRow, now: LocalDateTime, allowCreate: Boolean = false) {
         val userId = set[CuratedSetsTable.userId]
         val setId = set[CuratedSetsTable.id]
@@ -27,6 +28,8 @@ internal object CuratedWritingActivity {
         val old = records.activity(userId, "WRITING", referenceId(setId))
         // 이전 QA/사용자 결과는 조회·중복 제출·목표 변경만으로 일괄 소급 생성하지 않는다.
         if (old == null && !allowCreate) return
+
+        // 활동을 갱신할 수 있는 경우에만 같은 계획의 문항과 답안을 조회해 제출된 슬롯 수를 계산한다.
         val items = CuratedItemsTable.selectAll().where {
             (CuratedItemsTable.userId eq userId) and (CuratedItemsTable.setId eq setId)
         }.map { it[CuratedItemsTable.id] }
@@ -54,9 +57,14 @@ internal object CuratedWritingActivity {
             put("durationStatus", "NOT_MEASURED")
         }.toString()
         val fact = GrowthActivity(
-            id = old?.id ?: 0L, userId = userId, source = "WRITING", referenceId = referenceId(setId),
-            learningDate = set[CuratedSetsTable.learningDate], title = "Writing ${set[CuratedSetsTable.writingType]}",
-            durationSeconds = 0, status = if (completed) "COMPLETED" else "IN_PROGRESS",
+            id = old?.id ?: 0L,
+            userId = userId,
+            source = "WRITING",
+            referenceId = referenceId(setId),
+            learningDate = set[CuratedSetsTable.learningDate],
+            title = "Writing ${set[CuratedSetsTable.writingType]}",
+            durationSeconds = 0,
+            status = if (completed) "COMPLETED" else "IN_PROGRESS",
             startedAt = old?.startedAt ?: answers.minOf { it[CuratedAnswersTable.submittedAt] },
             completedAt = if (completed) old?.completedAt ?: now else null,
             metadataJson = metadata, createdAt = old?.createdAt ?: now, updatedAt = old?.updatedAt ?: now,

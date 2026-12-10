@@ -16,6 +16,7 @@ internal class MemoryGrowthUnitOfWork : GrowthUnitOfWork {
         override fun scoped(originLanguage: String?, learningLanguage: String?): GrowthRepository = this
 
         val learningEvidenceRows = linkedMapOf<Long, List<LearningEvidenceRecord>>()
+        /** 사용자와 조회 필터에 맞는 근거를 커서 이후부터 반환한다. 날짜 내림차순·출처 오름차순·ID 내림차순을 유지한다. */
         override fun learningEvidence(filter: LearningEvidenceFilter): List<LearningEvidenceRecord> =
             learningEvidenceRows[filter.userId].orEmpty().filter { row ->
                 row.learningDate in filter.from..filter.to &&
@@ -23,8 +24,11 @@ internal class MemoryGrowthUnitOfWork : GrowthUnitOfWork {
                     (filter.learningLanguage == null || row.learningLanguage == filter.learningLanguage) &&
                     (filter.resultKind == null || row.resultKind == filter.resultKind) &&
                     (filter.policyVersion == null || row.policyVersion == filter.policyVersion) &&
-                    (filter.after == null || row.learningDate < filter.after.date ||
-                        row.learningDate == filter.after.date && (row.source > filter.after.source ||
+                    // 전체 정렬과 같은 키 순서를 사용해야 페이지 경계에서 다음 근거를 건너뛰지 않는다.
+                    (filter.after == null ||
+                        row.learningDate < filter.after.date ||
+                        row.learningDate == filter.after.date &&
+                        (row.source > filter.after.source ||
                             row.source == filter.after.source && row.id < filter.after.id))
             }.sortedWith(compareByDescending<LearningEvidenceRecord> { it.learningDate }
                 .thenBy { it.source }.thenByDescending { it.id }).take(filter.limit)
