@@ -143,12 +143,16 @@ jobs:
           repository="ghcr.io/${GITHUB_REPOSITORY,,}"
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker build --platform linux/amd64 --target runtime -f deploy/oci/Dockerfile \
+          # GHCR へ直接発行し、同じ不変のイメージを取得してリビジョンを照合する。
+          builder="ll-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx create --name "$builder" --driver docker-container
+          trap 'docker buildx rm "$builder" >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
+          docker buildx build --builder "$builder" --platform linux/amd64 --target runtime -f deploy/oci/Dockerfile \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-            -t "$repository:$GITHUB_SHA" .
-          docker push "$repository:$GITHUB_SHA"
+            --tag "$repository:$GITHUB_SHA" --push .
           docker pull "$repository:$GITHUB_SHA"
+          [[ "$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$repository:$GITHUB_SHA")" == "$GITHUB_SHA" ]]
           immutable="$(docker inspect --format '{{index .RepoDigests 0}}' "$repository:$GITHUB_SHA")"
           digest="${immutable#"$repository@sha256:"}"
           [[ "$immutable" == "$repository@sha256:$digest" && "$digest" =~ ^[0-9a-f]{64}$ ]]
