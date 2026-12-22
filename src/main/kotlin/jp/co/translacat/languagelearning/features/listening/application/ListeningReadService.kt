@@ -5,6 +5,7 @@ import jp.co.translacat.languagelearning.features.autopractice.application.autoP
 import jp.co.translacat.languagelearning.features.listening.domain.model.*
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.features.settings.domain.model.ConfiguredLanguagePair
+import jp.co.translacat.languagelearning.features.settings.domain.policy.UserSettingsPolicy
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
 import jp.co.translacat.languagelearning.shared.identity.LearningPublicId
 import kotlinx.serialization.json.*
@@ -306,9 +307,14 @@ internal class ListeningReadService(
         }
     }
 
-    /** 사용자의 지정 기간 세트, 현재 언어의 평가, 활동 이력을 반환한다. 과제 유형 필터는 활동 이력에 적용한다. */
-    suspend fun report(userId: Long, from: LocalDate, to: LocalDate, task: ListeningTaskType?): JsonObject {
-        val language = settings.userSnapshot(userId).result.settings.learningLanguage
+    /**
+     * 사용자의 지정 기간 세트, 현재 언어의 평가, 활동 이력을 반환한다. 과제 유형 필터는 활동 이력에 적용한다.
+     * 통합 개요에서만 집계에 사용한 현지 날짜를 전달하고 기존 HTTP 응답의 UTC 평가 시각은 그대로 유지한다.
+     */
+    suspend fun report(
+        userId: Long, from: LocalDate, to: LocalDate, task: ListeningTaskType?, includeEvaluationDate: Boolean = false,
+    ): JsonObject {
+        val active = settings.userSnapshot(userId).result.settings
         return work.read {
             val sets = sets(userId).associateBy { it.id }
             val sessions = sessions(userId)
@@ -332,13 +338,16 @@ internal class ListeningReadService(
                 put(
                     "evaluations",
                     JsonArray(
-                        evaluations(sessions, sets, language, from, to, null).map { fact ->
+                        evaluations(
+                            sessions, sets, active.learningLanguage, from, to, null, active.timezone,
+                        ).map { fact ->
                             buildJsonObject {
                                 putId("attemptId", fact.attemptId)
                                 put("taskType", fact.task.name)
                                 put("confidence", fact.record.result.confidence)
                                 put("score", fact.record.result.score)
                                 put("evaluatedAt", fact.record.evaluatedAt)
+                                if (includeEvaluationDate) put("evaluationDate", fact.date.toString())
                                 put("metrics", json.encodeToJsonElement(fact.record.result.metrics))
                             }
                         },
@@ -387,7 +396,11 @@ internal class ListeningReadService(
         val start = from ?: end.minusDays(29)
         val language = snapshot.result.settings.learningLanguage ?: missing("LISTENING_SETTING_REQUIRED")
         return work.read {
-            val facts = evaluations(sessions(userId), sets(userId).associateBy { it.id }, language, start, end, task)
+            val facts = evaluations(
+                sessions(userId), sets(userId).associateBy { it.id }, language, start, end, task,
+                snapshot.result.settings.timezone,
+            )
+
             // 채점값이 있는 평가만 날짜와 과제별 표본으로 묶어 평균을 계산한다.
             val grouped = facts.filter { it.record.result.score != null }.groupBy { it.date to it.task }
 
@@ -456,8 +469,12 @@ internal class ListeningReadService(
     /** 지정 언어와 기간의 평가 지표를 일자·과제·지표별 평균과 표본 수로 반환한다. 점수가 없는 지표는 집계에서 빠진다. */
     suspend fun metricTrends(
         userId: Long, language: String, from: LocalDate, to: LocalDate, task: ListeningTaskType?,
-    ): JsonArray = work.read {
-        val facts = evaluations(sessions(userId), sets(userId).associateBy { it.id }, language, from, to, task)
+    ): JsonArray {
+        // 설정 승격은 조회 트랜잭션 밖에서 끝내고 요청에서 지정한 언어는 그대로 사용한다.
+        val timezone = settings.userSnapshot(userId).result.settings.timezone
+        val facts = work.read {
+            evaluations(sessions(userId), sets(userId).associateBy { it.id }, language, from, to, task, timezone)
+        }
 
         // 표기만 다른 지표가 여러 계열로 나뉘지 않게 그룹을 만들기 전에 이름을 통일한다.
         val grouped = facts.flatMap { fact ->
@@ -466,7 +483,7 @@ internal class ListeningReadService(
             }
         }.groupBy({ it.first }, { it.second })
 
-        JsonArray(
+        return JsonArray(
             grouped.entries.sortedWith(compareBy({ it.key.first }, { it.key.second.ordinal }, { it.key.third }))
                 .map { (key, scores) ->
                     buildJsonObject {
@@ -488,10 +505,10 @@ internal class ListeningReadService(
         }
     }
 
-    /** 공식 미공개 시도의 실제 평가 시각을 기준으로 기간 내 평가를 읽는다. 구형 응답의 단일 평가 기록도 복원한다. */
+    /** 공식 미공개 시도의 UTC 평가 시각을 활성 시간대로 환산해 양 끝 날짜를 포함한 평가만 반환한다. */
     private fun evaluations(
         sessions: List<ListeningSessionState>, sets: Map<Long, ListeningSetState>, language: String?,
-        from: LocalDate, to: LocalDate, task: ListeningTaskType?,
+        from: LocalDate, to: LocalDate, task: ListeningTaskType?, timezone: String,
     ): List<EvaluationFact> = sessions.flatMap { session ->
         if (sets.getValue(session.setId).learningLanguage != language) return@flatMap emptyList()
         session.attempts.filter { it.purpose == "OFFICIAL" && !it.answerRevealed }.flatMap { attempt ->
@@ -506,17 +523,20 @@ internal class ListeningReadService(
                         }
                     }.orEmpty()
                 }
-                records.filter { it.result.evaluable && LocalDateTime.parse(it.evaluatedAt).toLocalDate() in from..to }
-                    .map { EvaluationFact(attempt.id, response.taskType, it) }
+
+                // 학습일과 같은 정책으로 한 번만 환산해 조회 경계와 차트의 날짜가 달라지지 않게 한다.
+                records.mapNotNull { record ->
+                    if (!record.result.evaluable) return@mapNotNull null
+                    val date = UserSettingsPolicy.today(timezone, LocalDateTime.parse(record.evaluatedAt))
+                    if (date in from..to) EvaluationFact(attempt.id, response.taskType, record, date) else null
+                }
             }
         }
     }.sortedBy { it.record.evaluatedAt }
 
     private data class EvaluationFact(
-        val attemptId: Long, val task: ListeningTaskType, val record: ListeningEvaluationRecord,
-    ) {
-        val date: LocalDate get() = LocalDateTime.parse(record.evaluatedAt).toLocalDate()
-    }
+        val attemptId: Long, val task: ListeningTaskType, val record: ListeningEvaluationRecord, val date: LocalDate,
+    )
 
     /** 듣기 기능과 생성·재시도·음성 보관에 적용되는 현재 정책을 외부 응답으로 반환한다. */
     suspend fun policy(): JsonObject {
