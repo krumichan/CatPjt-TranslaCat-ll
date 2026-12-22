@@ -71,11 +71,14 @@ internal object SourceTrendProjection {
             samples += values.map { it.text("attemptId") }.distinct().size
             values.forEachIndexed { index, row ->
                 row.number("confidence")?.let { confidences += it.coerceIn(0.0, 1.0) }
+
+                // 최신순 정렬은 실제 시각을 따르고, 날짜는 듣기 조회에서 확정한 값을 쓴다. 구형 자료만 UTC를 유지한다.
+                val date = row.text("evaluationDate")?.let(LocalDate::parse) ?: row.time("evaluatedAt").toLocalDate()
                 for (metric in row.rows("metrics")) {
                     val type = metric.text("type")?.trim()?.takeUnless(String::isBlank) ?: continue
                     val weight = recency(index, values.size) * (metric.number("confidence") ?: 0.0).coerceIn(0.0, 1.0) *
                         (metric.number("weight") ?: 0.0).coerceAtLeast(0.0)
-                    add(type.uppercase(), row.time("evaluatedAt").toLocalDate(), metric.number("score"), weight)
+                    add(type.uppercase(), date, metric.number("score"), weight)
                 }
             }
         }

@@ -327,7 +327,8 @@ internal class OverviewService(
         // 조회한 Growth 근거와 기능별 읽기 결과를 함께 정책에 전달한다.
         return OverviewFacts(
             writing.report(userId, today, from, to, languagePair), speakingFacts, activities,
-            listening.report(userId, from, to, null), practice.report(userId, from, to, languagePair),
+            listening.report(userId, from, to, null, includeEvaluationDate = true),
+            practice.report(userId, from, to, languagePair),
             WebAiOverviewProjection.facts(webAiResults ?: compatibleResults(userId, languagePair), from, to),
         )
     }
