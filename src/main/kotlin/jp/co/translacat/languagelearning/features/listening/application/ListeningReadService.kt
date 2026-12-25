@@ -316,15 +316,15 @@ internal class ListeningReadService(
     ): JsonObject {
         val active = settings.userSnapshot(userId).result.settings
         return work.read {
-            val sets = sets(userId).associateBy { it.id }
-            val sessions = sessions(userId)
+            val sets = reportSets(userId, from, to).associateBy { it.id }
+            val sessions = reportSessions(userId, from, to)
 
             // 이력은 모든 언어의 학습일을, 추세는 현재 언어의 실제 평가일을 기준으로 조회한다.
             buildJsonObject {
                 put(
                     "sets",
                     JsonArray(
-                        sets.values.filter { LocalDate.parse(it.learningDate) in from..to }.map { set ->
+                        sets.values.map { set ->
                             buildJsonObject {
                                 putId("setId", set.id)
                                 put("learningLanguage", set.learningLanguage)
@@ -339,7 +339,8 @@ internal class ListeningReadService(
                     "evaluations",
                     JsonArray(
                         evaluations(
-                            sessions, sets, active.learningLanguage, from, to, null, active.timezone,
+                            evaluationCandidates(userId, active.learningLanguage, from, to),
+                            from, to, null, active.timezone,
                         ).map { fact ->
                             buildJsonObject {
                                 putId("attemptId", fact.attemptId)
@@ -357,10 +358,9 @@ internal class ListeningReadService(
                     "history",
                     JsonArray(
                         sessions.filter { session ->
-                            LocalDate.parse(sets.getValue(session.setId).learningDate) in from..to &&
-                                (task == null || session.attempts.any { attempt ->
-                                    attempt.tasks.any { it.taskType == task && it.status != "NOT_SELECTED" }
-                                })
+                            task == null || session.attempts.any { attempt ->
+                                attempt.tasks.any { it.taskType == task && it.status != "NOT_SELECTED" }
+                            }
                         }.sortedByDescending { it.startedAt }.map { session ->
                             val official = session.attempts.filter { it.purpose == "OFFICIAL" }
                             buildJsonObject {
@@ -397,7 +397,7 @@ internal class ListeningReadService(
         val language = snapshot.result.settings.learningLanguage ?: missing("LISTENING_SETTING_REQUIRED")
         return work.read {
             val facts = evaluations(
-                sessions(userId), sets(userId).associateBy { it.id }, language, start, end, task,
+                evaluationCandidates(userId, language, start, end), start, end, task,
                 snapshot.result.settings.timezone,
             )
 
@@ -473,7 +473,7 @@ internal class ListeningReadService(
         // 설정 승격은 조회 트랜잭션 밖에서 끝내고 요청에서 지정한 언어는 그대로 사용한다.
         val timezone = settings.userSnapshot(userId).result.settings.timezone
         val facts = work.read {
-            evaluations(sessions(userId), sets(userId).associateBy { it.id }, language, from, to, task, timezone)
+            evaluations(evaluationCandidates(userId, language, from, to), from, to, task, timezone)
         }
 
         // 표기만 다른 지표가 여러 계열로 나뉘지 않게 그룹을 만들기 전에 이름을 통일한다.
@@ -507,10 +507,9 @@ internal class ListeningReadService(
 
     /** 공식 미공개 시도의 UTC 평가 시각을 활성 시간대로 환산해 양 끝 날짜를 포함한 평가만 반환한다. */
     private fun evaluations(
-        sessions: List<ListeningSessionState>, sets: Map<Long, ListeningSetState>, language: String?,
+        sessions: List<ListeningSessionState>,
         from: LocalDate, to: LocalDate, task: ListeningTaskType?, timezone: String,
     ): List<EvaluationFact> = sessions.flatMap { session ->
-        if (sets.getValue(session.setId).learningLanguage != language) return@flatMap emptyList()
         session.attempts.filter { it.purpose == "OFFICIAL" && !it.answerRevealed }.flatMap { attempt ->
             attempt.tasks.filter { task == null || it.taskType == task }.flatMap { response ->
                 // 체크포인트 이전 JSON에는 마지막 평가 시각만 존재한다. 기록된 시각만 사용한다.

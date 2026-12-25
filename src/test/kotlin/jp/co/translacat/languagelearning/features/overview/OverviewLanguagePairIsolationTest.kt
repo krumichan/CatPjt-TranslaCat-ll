@@ -195,7 +195,8 @@ class OverviewLanguagePairIsolationTest {
         private val listening = ListeningReadService(object : ListeningUnitOfWork {
             private val transaction = port<ListeningTransaction> { name, _ ->
                 when (name) {
-                    "sets", "sessions", "metricHistory", "recommendations" -> emptyList<Any>()
+                    "reportSets", "reportSessions", "evaluationCandidates",
+                    "metricHistory", "recommendations" -> emptyList<Any>()
                     else -> error("Unexpected Listening operation: $name")
                 }
             }
