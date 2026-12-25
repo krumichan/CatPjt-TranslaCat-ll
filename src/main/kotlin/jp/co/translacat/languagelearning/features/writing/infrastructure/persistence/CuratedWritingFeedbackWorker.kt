@@ -400,8 +400,11 @@ internal class CuratedWritingFeedbackWorker(
                     CuratedWritingOptionalSuggestionsV14.Status.FAILED, JsonArray(emptyList()), "OPTIONAL_VALIDATION_FAILED")
             }
         }
-        return CuratedWritingFeedbackV14Policy.withOptionalResult(plan, verified, repairs, core,
-            optional.rows, optional.status.name, optional.failureCode)
+        // 교정 정책이 바뀌어도 같은 공개 구조를 조립하는 동안은 이 응답 버전을 재사용할 수 있다.
+        val feedback = CuratedWritingFeedbackV14Policy.withOptionalResult(
+            plan, verified, repairs, core, optional.rows, optional.status.name, optional.failureCode,
+        )
+        return JsonObject(feedback + ("responseVersion" to JsonPrimitive("curated-writing-feedback-response-v1")))
     }
 
     private suspend fun semanticFeedback(
