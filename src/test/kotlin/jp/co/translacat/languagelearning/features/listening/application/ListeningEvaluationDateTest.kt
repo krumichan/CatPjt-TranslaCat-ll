@@ -111,8 +111,8 @@ class ListeningEvaluationDateTest {
         )
         val transaction = port<ListeningTransaction> { name ->
             when (name) {
-                "sets" -> listOf(set)
-                "sessions" -> listOf(session)
+                "reportSets", "reportSessions" -> emptyList<Any>()
+                "evaluationCandidates" -> listOf(session)
                 "metricHistory", "recommendations" -> emptyList<Any>()
                 else -> error("Unexpected listening read: $name")
             }

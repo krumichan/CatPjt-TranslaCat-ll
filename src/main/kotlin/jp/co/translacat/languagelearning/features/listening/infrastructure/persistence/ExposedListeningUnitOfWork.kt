@@ -86,6 +86,14 @@ private class ListeningJdbcScope(
             .map { json.decodeFromString<ListeningSetState>(it[ListeningSets.state]) }
     }
 
+    /** 이력에 필요한 날짜 범위의 세트만 읽으며 기존 ID 내림차순을 유지한다. */
+    override fun reportSets(userId: Long, from: LocalDate, to: LocalDate): List<ListeningSetState> {
+        guard()
+        return ListeningSets.select(ListeningSets.state).where {
+            (ListeningSets.userId eq userId) and ListeningSets.learningDate.between(from, to)
+        }.orderBy(ListeningSets.id, SortOrder.DESC).map { json.decodeFromString(it[ListeningSets.state]) }
+    }
+
     override fun insertSet(value: ListeningSetState) {
         write(value.userId)
         ListeningSets.insert {
@@ -132,6 +140,26 @@ private class ListeningJdbcScope(
             .where { ListeningSessions.userId eq userId }
             .orderBy(ListeningSessions.id, SortOrder.DESC)
             .map { json.decodeFromString<ListeningSessionState>(it[ListeningSessions.state]) }
+    }
+
+    /** 학습일로 좁힌 세트와 소유자가 같은 세션을 읽는다. 동률 정렬은 기존 ID 순서가 기준이다. */
+    override fun reportSessions(userId: Long, from: LocalDate, to: LocalDate): List<ListeningSessionState> {
+        guard()
+        return ListeningSets.join(ListeningSessions, JoinType.INNER, ListeningSets.id, ListeningSessions.setId)
+            .select(ListeningSessions.state).where {
+                (ListeningSets.userId eq userId) and (ListeningSessions.userId eq userId) and
+                    ListeningSets.learningDate.between(from, to)
+            }.orderBy(ListeningSessions.id, SortOrder.DESC)
+            .map { json.decodeFromString(it[ListeningSessions.state]) }
+    }
+
+    /** 현지 날짜의 정확한 판정은 서비스가 맡고 DB는 UTC 평가일 후보만 좁힌다. */
+    override fun evaluationCandidates(
+        userId: Long, language: String?, from: LocalDate, to: LocalDate,
+    ): List<ListeningSessionState> {
+        guard()
+        if (language == null || from.isAfter(to)) return emptyList()
+        return ListeningEvaluationCandidates.read(json, userId, language, from, to)
     }
 
     override fun insertSession(value: ListeningSessionState) {

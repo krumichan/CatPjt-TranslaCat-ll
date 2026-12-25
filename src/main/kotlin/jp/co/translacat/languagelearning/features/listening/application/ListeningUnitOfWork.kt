@@ -24,6 +24,16 @@ internal interface ListeningTransaction {
     fun updateSet(value: ListeningSetState): ListeningSetState
     fun session(userId: Long, id: Long): ListeningSessionState?
     fun sessions(userId: Long): List<ListeningSessionState>
+    /** 학습일 범위의 사용자 세트만 기존 세트 순서로 반환한다. */
+    fun reportSets(userId: Long, from: LocalDate, to: LocalDate): List<ListeningSetState>
+
+    /** 학습일 범위의 세션을 소유자가 일치하는 세트와 연결해 기존 순서로 반환한다. */
+    fun reportSessions(userId: Long, from: LocalDate, to: LocalDate): List<ListeningSessionState>
+
+    /** 지정 언어에서 현지 날짜에 해당할 수 있는 UTC 평가 세션을 기존 순서로 반환한다. */
+    fun evaluationCandidates(
+        userId: Long, language: String?, from: LocalDate, to: LocalDate,
+    ): List<ListeningSessionState>
     fun insertSession(value: ListeningSessionState)
     fun updateSession(value: ListeningSessionState): ListeningSessionState
     fun rememberSelection(userId: Long, expectedRevision: LocalDateTime, tasks: List<ListeningTaskType>)

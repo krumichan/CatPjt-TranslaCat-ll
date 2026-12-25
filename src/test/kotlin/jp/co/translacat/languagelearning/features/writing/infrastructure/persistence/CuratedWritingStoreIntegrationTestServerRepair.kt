@@ -37,6 +37,7 @@ class CuratedWritingStoreIntegrationTestServerRepair {
             assertEquals("SUCCEEDED", result.string("optionalSuggestionsStatus"))
             assertEquals(1, result.getValue("optionalAlternatives").jsonArray.size)
             assertEquals("curated-writing-feedback-v14", result.string("policyVersion"))
+            assertEquals("curated-writing-feedback-response-v1", result.string("responseVersion"))
             assertEquals("server-repair-plan-v1", result.string("repairPlanVersion"))
             assertEquals(64, result.string("repairPlanHash").length)
             assertEquals(saved, scope.submit())

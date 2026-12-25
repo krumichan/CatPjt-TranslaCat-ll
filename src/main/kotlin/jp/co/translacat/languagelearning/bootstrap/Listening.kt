@@ -16,7 +16,7 @@ import jp.co.translacat.languagelearning.shared.ai.HttpListeningTts
 import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechTranscription
-import jp.co.translacat.languagelearning.shared.ai.SpeechExecutionPort
+import jp.co.translacat.languagelearning.shared.ai.listeningSpeechExecution
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
@@ -48,10 +48,7 @@ internal suspend fun Application.configureListening() {
             ),
         )
     }
-    val speech = SpeechExecutionPort { command ->
-        val adapter = if (command.useListeningPreset) commonTts ?: aiSpeech else aiSpeech
-        adapter.synthesize(command)
-    }
+    val speech = listeningSpeechExecution(legacy = aiSpeech, dedicated = commonTts)
     val transcription = HttpSpeechTranscription(aiUrl, aiKey)
     monitor.subscribe(ApplicationStopped) {
         commonTts?.close()
