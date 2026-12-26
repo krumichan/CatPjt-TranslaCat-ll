@@ -1,6 +1,7 @@
 package jp.co.translacat.languagelearning.bootstrap
 
 import io.ktor.server.application.*
+import io.ktor.server.config.ApplicationConfig
 import io.ktor.server.plugins.di.*
 import io.ktor.server.routing.*
 import jp.co.translacat.languagelearning.features.autopractice.application.AutoPracticeAccess
@@ -13,9 +14,10 @@ import jp.co.translacat.languagelearning.features.listening.domain.model.Listeni
 import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedListeningUnitOfWork
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.shared.ai.HttpListeningTts
-import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechTranscription
+import jp.co.translacat.languagelearning.shared.ai.SpeechExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.listeningSpeechExecution
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
@@ -34,26 +36,17 @@ internal suspend fun Application.configureListening() {
     val runner = dependencies.resolve<JdbcTransactionRunner>()
     val work = ExposedListeningUnitOfWork(runner)
     val settings = dependencies.resolve<SettingsServiceOperations>()
-    val model = dependencies.resolve<HttpModelExecution>()
-    // 기존 세트의 OpenAI 음성과 대체 어댑터 설정이 없는 실행은 현재 AI 경로를 사용한다.
-    val aiUrl = checkNotNull(value("aiServer.url"))
-    val aiKey = checkNotNull(value("aiServer.apiKey"))
-    val aiSpeech = HttpSpeechExecution(aiUrl, aiKey)
-    val commonTts = value("listening.tts.url")?.takeIf(String::isNotBlank)?.let { url ->
-        HttpListeningTts(
-            url, checkNotNull(value("listening.tts.token")),
-            mapOf(
-                ListeningVoice.VOICE_1.id to checkNotNull(value("listening.tts.voice1")),
-                ListeningVoice.VOICE_2.id to checkNotNull(value("listening.tts.voice2")),
-            ),
-        )
-    }
-    val speech = listeningSpeechExecution(legacy = aiSpeech, dedicated = commonTts)
-    val transcription = HttpSpeechTranscription(aiUrl, aiKey)
+    val model = dependencies.resolve<ModelExecutionPort>()
+    // 전용 TTS와 기존 AI 음성은 각자의 구성과 포트를 사용한다.
+    val connection = environment.config.aiConnection()
+    val aiSpeech = connection?.let { HttpSpeechExecution(it.url, it.key) }
+    val transcription = connection?.let { HttpSpeechTranscription(it.url, it.key) }
+    val dedicated = loadListeningTts(environment.config)
+    val speech = listeningSpeechExecution(aiSpeech ?: unconfiguredSpeech(), dedicated)
     monitor.subscribe(ApplicationStopped) {
-        commonTts?.close()
-        aiSpeech.close()
-        transcription.close()
+        (dedicated as? AutoCloseable)?.close()
+        aiSpeech?.close()
+        transcription?.close()
     }
 
     // 기존 읽기·세션·채점 정책은 LL의 포트와 저장소에 연결한다.
@@ -61,14 +54,14 @@ internal suspend fun Application.configureListening() {
         settings, dependencies.resolve<KeywordOperations>(), work,
         dependencies.resolve<KeywordLearningFacts>(),
         dependencies.resolve<AutoPracticeAccess>(),
-        defaultVoice = commonTts?.let { ListeningVoice.DEFAULT },
+        defaultVoice = dedicated?.let { ListeningVoice.DEFAULT },
     )
     val publication = dependencies.resolve<AutoPracticePublication>()
     val reads = ListeningReadService(work, settings, publication)
     val sessions = ListeningSessionService(work, settings, publication)
     val generation = ListeningGenerationWorker(work, settings, ListeningGenerationExecution(model), speech, publication = publication)
     val evaluation = ListeningEvaluationWorker(
-        work, settings, ListeningEvaluationExecution(model), ListeningRepeatExecution(transcription),
+        work, settings, ListeningEvaluationExecution(model), ListeningRepeatExecution(transcription ?: UnconfiguredTranscription),
     )
     val profile = ListeningProfileWorker(work)
     val explanation = ListeningExplanationWorker(work, settings, model)
@@ -134,5 +127,21 @@ internal suspend fun Application.configureListening() {
                 environment.log.warn("Listening audio retention failed. type={}", failure.javaClass.simpleName)
             }
         }
+    }
+}
+
+/** 전용 주소가 없으면 기존 경로를 사용한다. 전용 주소가 설정된 요청은 구성 실패를 해당 포트에서 알린다. */
+internal fun loadListeningTts(config: ApplicationConfig): SpeechExecutionPort? {
+    fun configured(key: String) = config.propertyOrNull("listening.tts.$key")?.getString()?.takeIf(String::isNotBlank)
+    val url = configured("url") ?: return null
+    val token = configured("token") ?: return unconfiguredSpeech("LISTENING_TTS_NOT_CONFIGURED")
+    val voices = listOfNotNull(
+        configured("voice1")?.let { ListeningVoice.VOICE_1.id to it },
+        configured("voice2")?.let { ListeningVoice.VOICE_2.id to it },
+    ).toMap()
+    return try {
+        HttpListeningTts(url, token, voices)
+    } catch (_: IllegalArgumentException) {
+        unconfiguredSpeech("LISTENING_TTS_NOT_CONFIGURED")
     }
 }

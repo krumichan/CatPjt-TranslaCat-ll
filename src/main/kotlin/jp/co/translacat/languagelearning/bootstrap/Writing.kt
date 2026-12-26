@@ -15,7 +15,7 @@ import jp.co.translacat.languagelearning.features.writing.api.writingReportRoute
 import jp.co.translacat.languagelearning.features.writing.application.*
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.ExposedWritingReportQueries
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.ExposedWritingSetUnitOfWork
-import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
@@ -29,7 +29,7 @@ internal suspend fun Application.configureWriting() {
         "Writing 실행에는 내부 인증과 LL DB가 필요합니다."
     }
     // 모델 호출 전후의 저장은 공유 트랜잭션 runner를 쓰며 HTTP client의 수명은 Ktor가 소유한다.
-    val model = dependencies.resolve<HttpModelExecution>()
+    val model = dependencies.resolve<ModelExecutionPort>()
     val work = ExposedWritingSetUnitOfWork(dependencies.resolve<JdbcTransactionRunner>())
     val publication = dependencies.resolve<AutoPracticePublication>()
     val generationState = WritingGenerationState(work, publication)

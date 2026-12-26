@@ -15,7 +15,7 @@ import jp.co.translacat.languagelearning.features.writing.domain.policy.CuratedW
 import jp.co.translacat.languagelearning.features.writing.domain.policy.CuratedWritingApprovalCodec
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.CuratedWritingStore
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.CuratedWritingFeedbackWorker
-import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 
@@ -57,11 +57,11 @@ internal suspend fun Application.configureCuratedWriting() {
         "개인화 피드백은 QA 전용 가변 계획에서만 허용합니다."
     }
     val feedback = if (feedbackEnabled) CuratedWritingFeedbackWorker(
-        transactions, store, manifest.releaseId, dependencies.resolve<HttpModelExecution>(),
+        transactions, store, manifest.releaseId, dependencies.resolve<ModelExecutionPort>(),
     ) else null
     if (feedback != null) dependencies { provide<CuratedWritingFeedbackWorker> { feedback } }
     val generation = if (qaOnly) CuratedWritingGenerationService(
-        CuratedWritingGenerationStore(transactions, store, manifest.releaseId), dependencies.resolve<HttpModelExecution>(),
+        CuratedWritingGenerationStore(transactions, store, manifest.releaseId), dependencies.resolve<ModelExecutionPort>(),
     ) else null
     routing {
         curatedWritingRoutes(store, settings, qaOnly)

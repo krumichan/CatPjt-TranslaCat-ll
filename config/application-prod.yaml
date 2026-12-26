@@ -25,8 +25,8 @@ internalApi:
   clockSkewSeconds: ${LL_INTERNAL_JWT_CLOCK_SKEW_SECONDS:5}
 
 aiServer:
-  url: ${AI_SERVER_URL}
-  apiKey: ${AI_SERVER_API_KEY}
+  url: ${AI_SERVER_URL:}
+  apiKey: ${AI_SERVER_API_KEY:}
 
 levelTest:
   # 제공 중인 레벨 테스트는 운영 설정에서 항상 연결한다.
@@ -61,7 +61,7 @@ listening:
     voice2: ${LL_TTS_VOICE_2:}
 speaking:
   enabled: true
-  ttsModel: ${LL_SPEAKING_TTS_MODEL}
+  ttsModel: ${LL_SPEAKING_TTS_MODEL:}
   audio:
     storage: local
     directory: /app/data/speaking

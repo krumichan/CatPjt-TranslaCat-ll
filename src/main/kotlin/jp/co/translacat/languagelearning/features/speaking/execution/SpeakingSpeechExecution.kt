@@ -18,7 +18,7 @@ internal data class SpeakingSynthesizedAudio(
 internal class SpeakingSpeechExecution(
     private val transcription: SpeechTranscriptionPort,
     private val synthesis: SpeechExecutionPort,
-    private val ttsModel: String,
+    private val ttsModel: String?,
     private val clock: Clock = Clock.systemUTC(),
     private val nanoTime: () -> Long = System::nanoTime,
     private val beamSize: Int = 5,
@@ -30,7 +30,7 @@ internal class SpeakingSpeechExecution(
     private val ttsCache = mutableMapOf<String, CachedAudio>()
 
     init {
-        require(ttsModel.isNotBlank() && beamSize in 1..5)
+        require(ttsModel?.isNotBlank() != false && beamSize in 1..5)
     }
 
     suspend fun normalize(
@@ -132,8 +132,9 @@ internal class SpeakingSpeechExecution(
         manualRetryAttempt: Int = 0,
     ): SpeakingSynthesizedAudio {
         if (manualRetryAttempt > 1) throw SpeakingStageFailure("MANUAL_RETRY_LIMIT_EXCEEDED", "TTS", false)
+        val model = ttsModel ?: throw ProviderNotConfigured("SPEECH_EXECUTION_NOT_CONFIGURED")
         val key = listOf(
-            learningLanguage, voice, playbackSpeed, text, "openai", ttsModel, "openai-speech-v1", "speaking-tts",
+            learningLanguage, voice, playbackSpeed, text, "openai", model, "openai-speech-v1", "speaking-tts",
         ).joinToString("|")
         val cached = synchronized(ttsCache) {
             purgeAudio()

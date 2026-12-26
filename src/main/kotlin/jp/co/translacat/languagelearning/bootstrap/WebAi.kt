@@ -30,8 +30,11 @@ internal suspend fun Application.configureWebAi() {
     val modelEnabled = listOf("writing", "practice", "listening", "speaking", "levelTest").any {
         environment.config.propertyOrNull("$it.enabled")?.getString()?.toBooleanStrictOrNull() == true
     }
-    val model: ModelExecutionPort = if (modelEnabled) dependencies.resolve<HttpModelExecution>() else
+    val model: ModelExecutionPort = if (modelEnabled && environment.config.aiConnection() != null) {
+        dependencies.resolve<ModelExecutionPort>()
+    } else {
         ModelExecutionPort { throw ModelExecutionFailure("WEB_AI_VERIFICATION_UNAVAILABLE", 503, false) }
+    }
     val verification = WebAiVerificationExecution(model)
     val service = WebAiPlanService(store, context, { input ->
         verification.verify(input)

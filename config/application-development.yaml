@@ -25,8 +25,8 @@ internalApi:
   clockSkewSeconds: 5
 
 aiServer:
-  url: ${AI_SERVER_URL}
-  apiKey: ${AI_SERVER_API_KEY}
+  url: ${AI_SERVER_URL:}
+  apiKey: ${AI_SERVER_API_KEY:}
 
 levelTest:
   enabled: true
@@ -52,7 +52,7 @@ listening:
     voice2: ${LL_TTS_VOICE_2:}
 speaking:
   enabled: true
-  ttsModel: ${LL_SPEAKING_TTS_MODEL}
+  ttsModel: ${LL_SPEAKING_TTS_MODEL:}
   audio:
     storage: local
     directory: .local/speaking-audio
