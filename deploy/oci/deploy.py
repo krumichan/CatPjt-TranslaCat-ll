@@ -58,6 +58,13 @@ def signing(value, name):
     need(len(raw)>=32,'SHORT_SIGNING_KEY:' + name)
     return value
 
+def ll_ai_enabled(c):
+    """LL AI 연동은 기본 활성화하고, JSON 불리언 false로만 해제한다."""
+    enabled = c.get('ll_ai_enabled', True)
+    need(isinstance(enabled, bool), 'LL_AI_ENABLED_BOOLEAN_REQUIRED')
+    return enabled
+
+
 # 서비스 식별자·권한·공개 주소·CA 및 서비스별 설정을 사전 검사한다. 실패한 설정은 실제 배포까지 전달하지 않는다.
 def validate(c, service):
     need(c.get('service')==service,'SERVICE_MISMATCH')
@@ -78,8 +85,10 @@ def validate(c, service):
     origin(c['public_url'],'public_url')
     need(urlparse(c['public_url']).port==8443,'PUBLIC_HTTPS_PORT_MUST_BE_8443')
     need(Path('/usr/share/zoneinfo',c['timezone']).is_file() and '..' not in c['timezone'],'TIMEZONE_INVALID')
-    origin(c['ai_url'],'ai_url'); one_line(c['ai_api_key'],'ai_api_key')
-    need(c['ai_api_key'].isascii() and not any(c.isspace() for c in c['ai_api_key']),'AI_KEY_HEADER_FORMAT')
+    if service != 'll' or ll_ai_enabled(c):
+        origin(c['ai_url'], 'ai_url')
+        api_key = one_line(c['ai_api_key'], 'ai_api_key')
+        need(api_key.isascii() and not any(ch.isspace() for ch in api_key), 'AI_KEY_HEADER_FORMAT')
     need(isinstance(c['allow_app_rollback_after_migration'],bool),'ROLLBACK_POLICY_REQUIRED')
     for k in ('mysql_ca_pem','service_ca_pem'):
         need(isinstance(c[k],str) and c[k].count('-----BEGIN CERTIFICATE-----')==1 and
@@ -102,7 +111,9 @@ def validate(c, service):
     else:
         need('redis' not in c,'LL_DOES_NOT_USE_REDIS')
         signing(c['internal_jwt_key_base64'],'internal_jwt_key_base64')
-        one_line(c['tts_model'],'tts_model'); origin(c['audio_base_url'],'audio_base_url')
+        if ll_ai_enabled(c):
+            one_line(c['tts_model'], 'tts_model')
+        origin(c['audio_base_url'], 'audio_base_url')
     return c
 
 # 새 파일을 UTF-8과 LF로 배타 생성하고 접근 권한을 제한한다. root로 실행할 때만 컨테이너 UID로 소유권을 넘긴다.
@@ -181,9 +192,17 @@ def materialize(c, release, migrate=False):
             DB_MIGRATION_MODE='migrate' if migrate else 'validate',DB_MAX_POOL_SIZE='4',DB_MIN_IDLE='0')
         if migrate: env['LL_ALLOW_MIGRATIONS']='true'
         else:
-            env.update(LL_INTERNAL_JWT_SECRET_BASE64=c['internal_jwt_key_base64'],AI_SERVER_URL=c['ai_url'],AI_SERVER_API_KEY=c['ai_api_key'],
-                LL_LEVEL_TEST_AUDIO_UPLOAD_BASE_URL=c['audio_base_url'],LL_LEVEL_TEST_AUDIO_ROOT='/app/data/level-test-audio',
-                LL_SPEAKING_TTS_MODEL=c['tts_model'])
+            # LL 내부 인증과 오디오 보존 설정을 유지하고, AI 런타임 값만 선택해 전달한다.
+            ai_enabled = ll_ai_enabled(c)
+            env['LL_INTERNAL_JWT_SECRET_BASE64'] = c['internal_jwt_key_base64']
+            if ai_enabled:
+                env.update(AI_SERVER_URL=c['ai_url'], AI_SERVER_API_KEY=c['ai_api_key'])
+            env.update(
+                LL_LEVEL_TEST_AUDIO_UPLOAD_BASE_URL=c['audio_base_url'],
+                LL_LEVEL_TEST_AUDIO_ROOT='/app/data/level-test-audio',
+            )
+            if ai_enabled:
+                env['LL_SPEAKING_TTS_MODEL'] = c['tts_model']
             env.update(shared_tts_env())
     else:
         write(dst/'db_connection',connection(c,migrate))
@@ -509,7 +528,10 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
         try:
             materialize(c,release);materialize(c,release,True)
             docker_config.mkdir(mode=0o700)
-            assert_vm_role(c);external_preflight(c,cfg)
+            assert_vm_role(c)
+            # LL의 외부 사전 검사는 AI 연동을 명시적으로 해제했을 때만 생략한다.
+            if c['service'] != 'll' or ll_ai_enabled(c):
+                external_preflight(c, cfg)
             token=token_path.read_text();need(token.strip(),'REGISTRY_TOKEN_MISSING')
             run(['docker','login','ghcr.io','-u',c['registry_user'],'--password-stdin'],data=token,env=env)
             token=''
