@@ -29,8 +29,6 @@ internal suspend fun Application.configureLevelTest() {
             "http", "https",
         ) && uri.host != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null,
     ) { "음성 업로드 서버 URL을 확인해 주세요." }
-    val aiUrl = value("aiServer.url") ?: error("aiServer.url을 설정해 주세요.")
-    val apiKey = value("aiServer.apiKey") ?: error("aiServer.apiKey를 설정해 주세요.")
     val timeout = value("levelTest.aiTimeoutSeconds")?.toLong() ?: 180L
     val concurrency = value("levelTest.aiConcurrency")?.toInt() ?: 2
     require(timeout in 10..300 && concurrency in 1..8) { "레벨 테스트 AI 제한 설정을 확인해 주세요." }
@@ -42,16 +40,12 @@ internal suspend fun Application.configureLevelTest() {
     val store = LocalLevelTestAudioStore(Path.of(value("levelTest.audioRoot") ?: "data/level-test-audio"))
     dependencies { provide<LevelTestAudioStore> { store } }
     val audio = LevelAudioService(work, store, callback, dependencies.resolve<AccountAudioWrites>())
-    dependencies {
-        provide<HttpLevelTestAi> {
-            HttpLevelTestAi(
-                aiUrl, apiKey, timeout, concurrency, audio::publishReference,
-            )
+    // 음성 게시와 DB 조회는 보존하고, 연결이 없는 AI 작업만 명시적으로 거절한다.
+    val ai = environment.config.aiConnection()?.let { connection ->
+        HttpLevelTestAi(connection.url, connection.key, timeout, concurrency, audio::publishReference).also { remote ->
+            monitor.subscribe(ApplicationStopped) { remote.close() }
         }
-    }
-
-    // 음성 게시 콜백을 연결한 다음 같은 모델과 저장소로 문항·답변·조회 서비스를 준비한다.
-    val ai = dependencies.resolve<HttpLevelTestAi>()
+    } ?: UnconfiguredLevelAi
     val sessions = LevelSessionService(work, context)
     val questions =
         LevelQuestionService(work, context, ai, audio, timeout + 30, flag("levelTest.prefetchEnabled", true))

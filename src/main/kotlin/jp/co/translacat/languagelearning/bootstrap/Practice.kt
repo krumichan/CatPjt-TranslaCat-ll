@@ -11,7 +11,7 @@ import jp.co.translacat.languagelearning.features.practice.api.practiceRoutes
 import jp.co.translacat.languagelearning.features.practice.application.*
 import jp.co.translacat.languagelearning.features.practice.infrastructure.ExposedPracticeUnitOfWork
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
-import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.ModelTier
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
@@ -24,7 +24,7 @@ internal suspend fun Application.configurePractice() {
     check(loadInternalApiSettings().enabled && dependencies.resolve<DatabaseSettings>().enabled)
 
     // 현재 AI 설정에 맞는 모델 tier와 공유 HTTP 실행 객체를 연결한다. SDK나 업무 Python 함수는 호출하지 않는다.
-    val model = dependencies.resolve<HttpModelExecution>()
+    val model = dependencies.resolve<ModelExecutionPort>()
     val runner = dependencies.resolve<JdbcTransactionRunner>()
     val work = ExposedPracticeUnitOfWork(runner)
     val settings = dependencies.resolve<SettingsServiceOperations>()

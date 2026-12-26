@@ -44,7 +44,7 @@ internal data class ModelExecutionResult(
     val model: String,
 )
 
-internal class ModelExecutionFailure(
+internal open class ModelExecutionFailure(
     val code: String,
     val status: Int,
     val retryable: Boolean,
@@ -53,6 +53,9 @@ internal class ModelExecutionFailure(
     val providerStatus: Int? = null,
     val failureSignal: String? = null,
 ) : RuntimeException(code)
+
+/** 기동 중 등록된 미연결 포트가 실제 요청을 받았음을 나타낸다. */
+internal class ProviderNotConfigured(code: String) : ModelExecutionFailure(code, 503, false)
 
 internal fun interface ModelExecutionPort {
     suspend fun execute(command: ModelExecutionCommand): ModelExecutionResult

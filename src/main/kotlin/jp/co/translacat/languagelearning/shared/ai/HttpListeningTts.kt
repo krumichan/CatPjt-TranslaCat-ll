@@ -39,11 +39,6 @@ internal class HttpListeningTts(
     private val clock: Clock = Clock.systemUTC(),
 ) : SpeechExecutionPort, AutoCloseable {
     private val jobs: URI
-    private val http = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(3))
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .build()
-
     init {
         val base = URI.create(baseUrl)
         require(base.scheme in setOf("http", "https") && base.host != null && base.rawPath in setOf("", "/"))
@@ -52,6 +47,11 @@ internal class HttpListeningTts(
         require(voices.isNotEmpty() && voices.values.all { VOICE_NAME.matches(it) })
         jobs = base.resolve("/internal/v1/tts/jobs")
     }
+
+    private val http = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(3))
+        .followRedirects(HttpClient.Redirect.NEVER)
+        .build()
 
     /**
      * 같은 요청 ID로 제출한 구간을 재사용하고 성공 PCM을 하나의 WAV로 반환한다.

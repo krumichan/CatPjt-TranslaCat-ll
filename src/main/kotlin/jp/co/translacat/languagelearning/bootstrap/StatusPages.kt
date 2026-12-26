@@ -9,6 +9,7 @@ import jp.co.translacat.languagelearning.features.learner.domain.exception.Learn
 import jp.co.translacat.languagelearning.features.leveltest.domain.exception.LevelTestException
 import jp.co.translacat.languagelearning.features.settings.domain.exception.SettingsPolicyNotInitializedException
 import jp.co.translacat.languagelearning.shared.error.LearningBusinessException
+import jp.co.translacat.languagelearning.shared.ai.ProviderNotConfigured
 import jp.co.translacat.languagelearning.shared.http.InternalApiError
 import jp.co.translacat.languagelearning.shared.identity.InvalidLearningPublicId
 import jp.co.translacat.languagelearning.shared.security.InternalAuthorizationException
@@ -22,6 +23,10 @@ fun Application.configureStatusPages() {
 
     // 보존할 상태가 있는 예외부터 매핑한다. 마지막 공통 처리는 취소를 전파하고 처리하지 못한 오류만 일반 실패로 응답한다.
     install(StatusPages) {
+        exception<ProviderNotConfigured> { call, cause ->
+            call.respond(HttpStatusCode.ServiceUnavailable, InternalApiError(cause.code, "외부 실행 설정을 확인해 주세요."))
+        }
+
         exception<WebAiException> { call, cause ->
             call.respond(HttpStatusCode.fromValue(cause.status), InternalApiError(cause.code, cause.message))
         }

@@ -14,7 +14,7 @@ import jp.co.translacat.languagelearning.features.speaking.infrastructure.Expose
 import jp.co.translacat.languagelearning.features.speaking.infrastructure.LocalSpeakingAudioStore
 import jp.co.translacat.languagelearning.features.speaking.infrastructure.S3SpeakingAudioStore
 import jp.co.translacat.languagelearning.features.writing.infrastructure.persistence.ExposedWritingReportQueries
-import jp.co.translacat.languagelearning.shared.ai.HttpModelExecution
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechTranscription
 import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
@@ -51,19 +51,21 @@ internal suspend fun Application.configureSpeaking(): AutoPracticePublisher? {
 
         else -> error("Unsupported Speaking audio storage")
     }
-    val synthesis = HttpSpeechExecution(required("aiServer.url"), required("aiServer.apiKey"))
+    // 음성 파일 저장과 조회는 외부 합성·전사 연결 없이도 조립한다.
+    val connection = environment.config.aiConnection()
+    val synthesis = connection?.let { HttpSpeechExecution(it.url, it.key) }
     dependencies { provide<SpeakingAudioStore> { audioStore } }
     val accountWrites = dependencies.resolve<AccountAudioWrites>()
     val sessionOwnerCheck = dependencies.resolve<AccountDeletionStore>()::isSessionActive
-    val transcription = HttpSpeechTranscription(required("aiServer.url"), required("aiServer.apiKey"))
+    val transcription = connection?.let { HttpSpeechTranscription(it.url, it.key) }
     monitor.subscribe(ApplicationStopped) {
-        synthesis.close()
-        transcription.close()
+        synthesis?.close()
+        transcription?.close()
         (audioStore as? AutoCloseable)?.close()
     }
 
     // 사용자별 상태와 원본 결과 조회를 같은 LL 저장소에 연결하고 기존 문맥 준비 순서를 유지한다.
-    val model = dependencies.resolve<HttpModelExecution>()
+    val model = dependencies.resolve<ModelExecutionPort>()
     val runner = dependencies.resolve<JdbcTransactionRunner>()
     val work = ExposedSpeakingUnitOfWork(runner)
     val settings = dependencies.resolve<SettingsServiceOperations>()
@@ -77,7 +79,11 @@ internal suspend fun Application.configureSpeaking(): AutoPracticePublisher? {
         settings, dependencies.resolve<KeywordOperations>(), work,
         dependencies.resolve<KeywordLearningFacts>(), { reports.recommendedFocus(it) },
     )
-    val speech = SpeakingSpeechExecution(transcription, synthesis, required("speaking.ttsModel"))
+    val speech = SpeakingSpeechExecution(
+        transcription ?: UnconfiguredTranscription,
+        synthesis ?: unconfiguredSpeech(),
+        value("speaking.ttsModel")?.takeIf(String::isNotBlank),
+    )
     val conversation = SpeakingConversationExecution(model, sessionOwnerCheck = sessionOwnerCheck)
     val sessions = SpeakingSessionState(work)
     val turns = SpeakingTurnState(work)
