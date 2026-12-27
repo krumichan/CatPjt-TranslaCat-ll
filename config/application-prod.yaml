@@ -59,6 +59,11 @@ listening:
     token: ${LL_TTS_TOKEN:}
     voice1: ${LL_TTS_VOICE_1:}
     voice2: ${LL_TTS_VOICE_2:}
+    privateJobsSinceUtc: ${LL_TTS_PRIVATE_JOBS_SINCE_UTC:}
+    privateJobsPaused: ${LL_TTS_PRIVATE_JOBS_PAUSED:false}
+    privateCacheProfile: ${LL_TTS_PRIVATE_CACHE_PROFILE:}
+    privateCacheGeneration: ${LL_TTS_PRIVATE_CACHE_GENERATION:}
+    privateCachePaused: ${LL_TTS_PRIVATE_CACHE_PAUSED:true}
 speaking:
   enabled: true
   ttsModel: ${LL_SPEAKING_TTS_MODEL:}

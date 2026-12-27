@@ -3,6 +3,7 @@ package jp.co.translacat.languagelearning.features.accountdeletion.infrastructur
 import jp.co.translacat.languagelearning.features.accountdeletion.application.*
 import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
+import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionSql
 import java.sql.Timestamp
 import java.time.Clock
 import java.time.Instant
@@ -13,7 +14,7 @@ internal class ExposedAccountDeletionStore(
     private val transactions: JdbcTransactionRunner,
     private val clock: Clock = Clock.systemUTC(),
 ) : AccountDeletionStore {
-    private val sql = AccountDeletionSql
+    private val sql = JdbcTransactionSql
     private fun now() = Timestamp.from(clock.instant())
     private fun lock(user: Long) = ExposedLearnerRepository {}.ensureAndLock(
         user, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC),
@@ -24,6 +25,8 @@ internal class ExposedAccountDeletionStore(
         sql.count("SELECT COUNT(*) FROM language_learning_account_deletion WHERE 1=0")
         sql.count("SELECT COUNT(*) FROM language_learning_account_deletion_object WHERE 1=0")
         sql.count("SELECT COUNT(*) FROM language_learning_audio_write WHERE 1=0")
+        sql.count("SELECT COUNT(*) FROM language_learning_private_listening_tts WHERE 1=0")
+        sql.count("SELECT COUNT(*) FROM language_learning_private_listening_cache WHERE 1=0")
         true
     }
 
@@ -100,13 +103,18 @@ internal class ExposedAccountDeletionStore(
             ?: throw AccountDeletionFailure("ACCOUNT_DELETION_CONFLICT", 409)
 
         // 작업을 잠근 뒤 미완료 객체와 쓰기 의도를 함께 확인한다. 외부 저장소 검증이 끝나지 않은 상태에서 SQL 데이터를 지우지 않는다.
-        val pending = maxOf(sql.count("SELECT COUNT(*) FROM language_learning_account_deletion_object WHERE operation_id=? AND completed=FALSE",
-            operationId), activeCount(userId))
+        val pending = maxOf(
+            sql.count("SELECT COUNT(*) FROM language_learning_account_deletion_object WHERE operation_id=? AND completed=FALSE", operationId),
+            activeCount(userId),
+            sql.count("SELECT COUNT(*) FROM language_learning_private_listening_tts WHERE user_id=? AND confirmed=FALSE", userId),
+        )
         if (status == "COMPLETED") return@write AccountDeletionResponse(operationId, userId, status, 0)
         if (pending != 0) return@write AccountDeletionResponse(operationId, userId, "PENDING", pending)
 
         // 외부 객체가 모두 정리된 뒤 같은 잠금/트랜잭션에서 개인 자식→부모를 지운다.
+        sql.update("DELETE FROM language_learning_private_listening_cache WHERE user_id=?", userId)
         purgeAccountLearningData(userId)
+        sql.update("DELETE FROM language_learning_private_listening_tts WHERE user_id=?", userId)
         sql.update("DELETE FROM language_learning_audio_write WHERE user_id=?", userId)
         sql.update("DELETE FROM language_learning_account_deletion_object WHERE operation_id=?", operationId)
 

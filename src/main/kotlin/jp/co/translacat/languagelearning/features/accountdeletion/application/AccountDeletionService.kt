@@ -69,6 +69,7 @@ internal class AccountDeletionService(
     private val deleteObject: suspend (AccountDeletionObject) -> Unit,
     private val clearMemory: (Long, List<String>) -> Unit = { _, _ -> },
     private val clock: Clock = Clock.systemUTC(),
+    private val deletePrivateSpeech: suspend (Long, String) -> Unit = { _, _ -> },
 ) {
     suspend fun ready(): Boolean = try {
         store.ready()
@@ -86,6 +87,8 @@ internal class AccountDeletionService(
         if (requested.isBefore(Instant.EPOCH) || requested.isAfter(clock.instant().plusSeconds(5))) invalid()
         val sessions = store.prepare(userId, request.operationId, requested)
         clearMemory(userId, sessions)
+        // 공급자 확인이 중단되거나 기한이 지나도 finish의 원장 검사가 완료를 차단한다.
+        withTimeoutOrNull(5_000) { deletePrivateSpeech(userId, request.operationId) }
 
         // freeze 전에 시작한 파일 쓰기가 끝나기 전에는 객체를 지우거나 완료를 반환하지 않는다.
         if (store.activeWrites(userId) == 0) {

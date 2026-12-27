@@ -2,6 +2,19 @@ package jp.co.translacat.languagelearning.features.accountdeletion
 
 import jp.co.translacat.languagelearning.features.accountdeletion.application.*
 import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedAccountDeletionStore
+import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedPrivateListeningTtsJournal
+import jp.co.translacat.languagelearning.shared.ai.ListeningTtsOwner
+import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
+import jp.co.translacat.languagelearning.shared.ai.PrivateListeningDeletion
+import jp.co.translacat.languagelearning.features.listening.application.PrivateListeningAudioKey
+import jp.co.translacat.languagelearning.features.listening.application.PrivateListeningCacheDecision
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningAudioState
+import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningJob
+import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedListeningUnitOfWork
+import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedPrivateListeningAudioCache
+import kotlinx.serialization.json.buildJsonObject
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicReference
 import jp.co.translacat.languagelearning.features.learner.domain.exception.LearnerUnavailableException
 import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
 import jp.co.translacat.languagelearning.features.leveltest.infrastructure.storage.LocalLevelTestAudioStore
@@ -19,6 +32,8 @@ import kotlin.test.*
 
 /** 운영 catalog를 입력받지 않는 기존 LocalScratchMysql의 무작위 신규 DB만 사용한다. */
 class AccountDeletionPersistenceIntegrationTest {
+    private val learnerRepository = ExposedLearnerRepository {}
+
     private val now = Instant.parse("2026-10-23T03:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
 
@@ -67,6 +82,307 @@ class AccountDeletionPersistenceIntegrationTest {
                 assertFailsWith<AccountDeletionFailure> { service.delete(73001, request.copy(operationId = UUID.randomUUID().toString())) }
             }
         }
+    }
+
+    /** 실제 MySQL에서 선택 설정, 재기동 후 구간 복구, 계정 동결과 완료 확인을 함께 검증한다. */
+    @Test
+    fun privateListeningJournalBlocksCompletionAndPreservesOtherOwner() = LocalScratchMysql.use { scratch ->
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val transactions = JdbcTransactionRunner(factory.database, 2)
+            val firstJournal = ExposedPrivateListeningTtsJournal(transactions, learnerRepository, clock)
+            val owner = ListeningTtsOwner(77401, 91, now)
+            val other = ListeningTtsOwner(77402, 92, now)
+            val deadline = now.plusSeconds(40)
+            val operation = AccountDeletionRequest(UUID.randomUUID().toString(), now.toString())
+
+            // 전환 이전과 비활성에서는 일반 경로를 유지한다. 활성 대상은 모든 구간을 미리 저장한다.
+            assertNull(firstJournal.reserve(owner, 2, deadline, null, false))
+            assertNull(firstJournal.reserve(owner, 2, deadline, now.plusSeconds(1), false))
+            assertFailsWith<ModelExecutionFailure> { firstJournal.reserve(owner, 2, deadline, now, true) }
+            val reserved = assertNotNull(firstJournal.reserve(owner, 2, deadline, now, false))
+            val otherSegments = assertNotNull(firstJournal.reserve(other, 1, deadline, now, false))
+            assertEquals(2, reserved.map { it.handle }.toSet().size)
+            assertTrue(reserved.all { it.handle.matches(Regex("p1\\.ll\\.[0-9]{13}\\.[0-9a-f]{32}")) })
+            firstJournal.remember(owner, reserved.first().handle, "a".repeat(32))
+
+            // 새 원장에서 동일 핸들과 기한을 되찾는다. 타인과 길이 불일치를 거부한다.
+            val restarted = ExposedPrivateListeningTtsJournal(transactions, learnerRepository, clock)
+            val restored = assertNotNull(restarted.reserve(owner, 2, deadline.plusSeconds(20), null, true))
+            assertEquals(reserved.map { it.handle }, restored.map { it.handle })
+            assertEquals(reserved.map { it.deadline }, restored.map { it.deadline })
+            assertEquals("a".repeat(32), restored.first().providerJobId)
+            assertFailsWith<ModelExecutionFailure> {
+                restarted.reserve(other.copy(jobId = owner.jobId), 2, deadline, now, false)
+            }
+            assertFailsWith<ModelExecutionFailure> { restarted.reserve(owner, 1, deadline, now, false) }
+
+            // Core가 쓰는 서비스 진입점에서 영수증 전에는 PENDING이며 실행·저장을 동결한다.
+            val store = ExposedAccountDeletionStore(transactions, clock)
+            var attest = false
+            val sent = mutableListOf<String>()
+            val service = AccountDeletionService(store, {}, clock = clock, deletePrivateSpeech = { user, id ->
+                restarted.clearPending(user, id) { entry ->
+                    sent += entry.segment.handle
+                    attest
+                }
+            })
+            assertEquals("PENDING", service.delete(owner.userId, operation).status)
+            assertEquals(reserved.map { it.handle }, sent)
+            assertFailsWith<LearnerUnavailableException> { restarted.requireActive(owner, reserved.first().handle) }
+            restarted.clearPending(other.userId, operation.operationId) { error("foreign deletion dispatched") }
+            assertEquals("PENDING", service.delete(owner.userId, operation).status)
+            assertEquals(reserved.map { it.handle } + reserved.map { it.handle }, sent)
+
+            attest = true
+            val finished = service.delete(owner.userId, operation)
+            assertEquals("COMPLETED", finished.status)
+            assertEquals(finished, service.delete(owner.userId, operation))
+            assertEquals(otherSegments, restarted.reserve(other, 1, deadline, now, false))
+            scratch.connect().use { connection ->
+                assertEquals(listOf(listOf("0")), connection.query(
+                    "SELECT COUNT(*) FROM language_learning_private_listening_tts WHERE user_id=?", owner.userId,
+                ))
+            }
+        } }
+    }
+
+    /** DB 재시작·만료를 가로질러 같은 사용자만 한 WAV를 공유하고 취소 시 예전 작업자가 결과를 등록하지 못한다. */
+    @Test
+    fun privateListeningCacheConvergesAndIsRemovedWithTheOwningAccount() = LocalScratchMysql.use { scratch ->
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val instant = AtomicReference(now)
+            val ticker = object : Clock() {
+                override fun instant(): Instant = instant.get()
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+                override fun withZone(zone: ZoneId): Clock = Clock.fixed(instant(), zone)
+            }
+            val runner = JdbcTransactionRunner(factory.database, 4)
+            val work = ExposedListeningUnitOfWork(runner, ticker)
+            val cache = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, ticker)
+            val key = PrivateListeningAudioKey("a".repeat(64), "profile-a")
+            val first = ListeningTtsOwner(77701, 121, now)
+            val second = first.copy(jobId = 122)
+            val other = ListeningTtsOwner(77702, 123, now)
+            fun job(value: ListeningTtsOwner) = ListeningJob(
+                value.jobId, value.userId, 1, "TTS", "job-" + value.jobId, buildJsonObject {},
+                UUID.randomUUID().toString(), status = "RUNNING",
+            )
+            val firstJob = job(first)
+            val secondJob = job(second)
+
+            // 서로 다른 작업이 동시에 들어와도 같은 소유자와 입력에서는 하나만 합성을 확보한다.
+            val choices = awaitAll(
+                async { cache.reserve(firstJob, first, key) },
+                async { cache.reserve(secondJob, second, key) },
+            )
+            assertEquals(1, choices.count { it is PrivateListeningCacheDecision.Synthesize })
+            assertEquals(1, choices.count { it is PrivateListeningCacheDecision.Wait })
+            val original = choices.filterIsInstance<PrivateListeningCacheDecision.Synthesize>().single().lease
+            val firstHandles = assertNotNull(journal.reserve(original.owner, 1, now.plusSeconds(40), now, false))
+            instant.set(now.plusSeconds(66))
+            val restarted = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
+            val retryJob = if (original.token == firstJob.token) secondJob else firstJob
+            val retryOwner = if (retryJob.id == secondJob.id) second else first
+            val retried = assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(retryJob, retryOwner, key))
+            assertEquals(original.owner.jobId, retried.lease.owner.jobId)
+            assertFalse(restarted.renew(original))
+            assertEquals(firstHandles, journal.reserve(retried.lease.owner, 1, now.plusSeconds(100), now, false))
+
+            // 실제 WAV 행과 포인터를 같이 확정한다. 다른 계정과 다른 프로필 키의 합성은 독립이다.
+            val blob = byteArrayOf(1, 2, 3)
+            val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(blob))
+            val id = work.write(first.userId) {
+                assertFalse(restarted.canPublish(original, nowUtc))
+                assertTrue(restarted.canPublish(retried.lease, nowUtc))
+                val id = allocateId()
+                val retention = nowUtc.plusSeconds(40)
+                insertAudio(ListeningAudioState(id, first.userId, 501, 0, "audio/wav", digest, blob, retention, null))
+                restarted.publish(retried.lease, id, retention)
+                id
+            }
+            val reusable = assertIs<PrivateListeningCacheDecision.Reuse>(restarted.reserve(firstJob, first, key))
+            assertEquals(id, reusable.audioId)
+            work.write(first.userId) {
+                val aliasRetention = nowUtc.plusSeconds(70)
+                extendAudio(first.userId, id, aliasRetention)
+                restarted.retainReuse(first.userId, reusable, aliasRetention)
+            }
+            work.write(other.userId) { assertFalse(restarted.canReuse(other.userId, reusable, nowUtc)) }
+            assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(job(other), other, key))
+            val changed = key.copy(digest = "b".repeat(64), profile = "profile-b")
+            assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(secondJob, second, changed))
+
+            // 만료된 WAV는 빌려주지 않는다. 발행 정지에서도 미확인 원래 TTS 구간은 탈퇴 완료를 막는다.
+            instant.set(now.plusSeconds(110))
+            work.write(first.userId) { expireAudio(first.userId) }
+            assertEquals(reusable, restarted.reserve(firstJob, first, key))
+            instant.set(now.plusSeconds(140))
+            val replacement = assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(firstJob, first, key))
+            assertNotEquals(original.entryId, replacement.lease.entryId)
+            val paused = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, true, ticker)
+            assertEquals(PrivateListeningCacheDecision.Uncached, paused.reserve(firstJob, first, key.copy(digest = "c".repeat(64))))
+            val store = ExposedAccountDeletionStore(runner, ticker)
+            val operation = UUID.randomUUID().toString()
+            store.prepare(first.userId, operation, ticker.instant())
+            assertFailsWith<LearnerUnavailableException> { restarted.renew(replacement.lease) }
+            assertEquals("PENDING", store.finish(first.userId, operation).status)
+            journal.clearPending(first.userId, operation) { true }
+            assertEquals("COMPLETED", store.finish(first.userId, operation).status)
+            scratch.connect().use { db ->
+                assertEquals(listOf(listOf("0")), db.query("SELECT COUNT(*) FROM language_learning_private_listening_cache WHERE user_id=?", first.userId))
+                assertEquals(listOf(listOf("1")), db.query("SELECT COUNT(*) FROM language_learning_private_listening_cache WHERE user_id=?", other.userId))
+            }
+        } }
+    }
+
+    /** 복구 기한이 지난 대기 항목이 쌓여도 새 합성이 시작되고, 탈퇴 시 기존 원격 핸들을 확인한다. */
+    @Test
+    fun privateListeningCacheExpiresBacklogAndKeepsRemoteDeletionHandles() = LocalScratchMysql.use { scratch ->
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val instant = AtomicReference(now)
+            val ticker = object : Clock() {
+                override fun instant(): Instant = instant.get()
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+                override fun withZone(zone: ZoneId): Clock = Clock.fixed(instant(), zone)
+            }
+            val runner = JdbcTransactionRunner(factory.database, 4)
+            val cache = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, ticker)
+            val owner = ListeningTtsOwner(77711, 171, now)
+            val key = PrivateListeningAudioKey("b".repeat(64), "profile-a")
+            val job = ListeningJob(owner.jobId, owner.userId, 1, "TTS", "expired-cache", buildJsonObject {},
+                UUID.randomUUID().toString(), status = "RUNNING")
+            val first = assertIs<PrivateListeningCacheDecision.Synthesize>(cache.reserve(job, owner, key)).lease
+            val previous = assertNotNull(journal.reserve(first.owner, 1, now.plusSeconds(40), now, false)).single()
+
+            // 재생 WAV가 전혀 없는 장애 적체를 실제 DB에 저장한다. 원래 개인 음성 원장은 한 건만 존재한다.
+            scratch.connect().use { db ->
+                db.prepareStatement("INSERT INTO language_learning_private_listening_cache " +
+                    "(user_id,identity_version,input_digest,resume_until) VALUES(?,0,?,?)").use { st ->
+                    for (index in 1..130) {
+                        st.setLong(1, owner.userId)
+                        st.setString(2, index.toString(16).padStart(64, '0'))
+                        st.setObject(3, LocalDateTime.ofInstant(now.plusSeconds(600), ZoneOffset.UTC))
+                        st.addBatch()
+                    }
+                    st.executeBatch()
+                }
+            }
+            instant.set(now.plusSeconds(601))
+            val retryJob = job.copy(token = UUID.randomUUID().toString())
+            val next = assertIs<PrivateListeningCacheDecision.Synthesize>(cache.reserve(retryJob, owner, key)).lease
+            assertNotEquals(first.entryId, next.entryId)
+            assertFalse(cache.renew(first))
+            cache.expire()
+            cache.expire()
+            scratch.connect().use { db ->
+                assertEquals(listOf(listOf("1")), db.query(
+                    "SELECT COUNT(*) FROM language_learning_private_listening_cache WHERE user_id=?", owner.userId,
+                ))
+            }
+
+            // 오래된 인덱스만 지워진다. 기존 난수 핸들은 같은 사용자 탈퇴에서 조회·확인할 수 있다.
+            val store = ExposedAccountDeletionStore(runner, ticker)
+            val operation = UUID.randomUUID().toString()
+            store.prepare(owner.userId, operation, ticker.instant())
+            assertEquals("PENDING", store.finish(owner.userId, operation).status)
+            val remote = mutableListOf<String>()
+            journal.clearPending(owner.userId, operation) { remote += it.segment.handle; true }
+            assertEquals(listOf(previous.handle), remote)
+            assertEquals("COMPLETED", store.finish(owner.userId, operation).status)
+        } }
+    }
+
+    /** 앞선 20개가 실패해도 다음 호출에는 새 구간부터 보내고, 남은 구간이 있을 때는 탈퇴를 보류한다. */
+    @Test
+    fun privateListeningSweepReachesLaterHandleDespiteRepeatedFailures() = LocalScratchMysql.use { scratch ->
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val runner = JdbcTransactionRunner(factory.database, 2)
+            val store = ExposedAccountDeletionStore(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
+            val owner = ListeningTtsOwner(77501, 101, now)
+            val other = ListeningTtsOwner(77502, 102, now)
+            val segments = assertNotNull(journal.reserve(owner, 21, now.plusSeconds(40), now, false))
+            val otherSegment = assertNotNull(journal.reserve(other, 1, now.plusSeconds(40), now, false)).single()
+            val operation = AccountDeletionRequest(UUID.randomUUID().toString(), now.toString())
+            val otherOperation = UUID.randomUUID().toString()
+            store.prepare(other.userId, otherOperation, now)
+            val seen = mutableListOf<String>()
+            val healthy = segments.last().handle
+            val service = AccountDeletionService(store, {}, clock = clock, deletePrivateSpeech = { user, op ->
+                journal.clearPending(user, op) { target ->
+                    // 서비스의 DB 진입이 가능해야 하므로 이 콜백에는 기존 트랜잭션이 남아 있으면 안 된다.
+                    assertEquals(0, store.activeWrites(user))
+                    seen += target.segment.handle
+                    if (target.segment.handle != healthy) throw IllegalStateException("synthetic provider unavailable")
+                    true
+                }
+            })
+
+            // 첫 호출은 실패 20개만 처리한다. 같은 작업의 두 번째 호출에는 마지막 구간이 우선 처리된다.
+            assertEquals("PENDING", service.delete(owner.userId, operation).status)
+            assertEquals(segments.dropLast(1).map { it.handle }, seen)
+            seen.clear()
+            val partial = service.delete(owner.userId, operation)
+            assertEquals("PENDING", partial.status)
+            assertEquals(20, partial.pendingObjects)
+            assertEquals(healthy, seen.first())
+            assertEquals(20, seen.distinct().size)
+
+            // 다른 사용자가 실제로 삭제 중이어도 틀린 operation으로는 구간을 고르지 않는다.
+            journal.clearPending(other.userId, operation.operationId) { error("foreign deletion dispatched") }
+            val otherSeen = mutableListOf<String>()
+            journal.clearPending(other.userId, otherOperation) { target ->
+                otherSeen += target.segment.handle
+                false
+            }
+            assertEquals(listOf(otherSegment.handle), otherSeen)
+            journal.clearPending(owner.userId, operation.operationId) { true }
+            assertEquals("COMPLETED", store.finish(owner.userId, operation.operationId).status)
+            assertEquals("PENDING", store.finish(other.userId, otherOperation).status)
+        } }
+    }
+
+    /** 첫 HTTP가 취소되어도 새 DB 연결에서 뒤의 구간을 먼저 진행하고 원래 키를 다시 확인한다. */
+    @Test
+    fun privateListeningSweepRecoversAfterCancellationWithSameKey() = LocalScratchMysql.use { scratch ->
+        val owner = ListeningTtsOwner(77601, 111, now)
+        val operation = UUID.randomUUID().toString()
+        val sent = mutableListOf<PrivateListeningDeletion>()
+        val expected = mutableListOf<String>()
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val runner = JdbcTransactionRunner(factory.database, 2)
+            val store = ExposedAccountDeletionStore(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
+            expected += assertNotNull(journal.reserve(owner, 3, now.plusSeconds(40), now, false)).map { it.handle }
+            store.prepare(owner.userId, operation, now)
+
+            // 전체 호출 기한이 취소되는 경우처럼 첫 구간을 가져온 뒤 완료 확인 전에 강제로 중단한다.
+            assertFailsWith<CancellationException> {
+                journal.clearPending(owner.userId, operation) {
+                    sent += it
+                    throw CancellationException("synthetic interrupted HTTP")
+                }
+            }
+            assertEquals(listOf(expected.first()), sent.map { it.segment.handle })
+            assertEquals(3, store.finish(owner.userId, operation).pendingObjects)
+        } }
+
+        DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
+            val runner = JdbcTransactionRunner(factory.database, 2)
+            val store = ExposedAccountDeletionStore(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
+
+            // 재시작 뒤 미시도 구간을 처리하고, 중단된 구간은 동일 삭제 키를 사용해 다시 확인한다.
+            journal.clearPending(owner.userId, operation) {
+                sent += it
+                true
+            }
+            assertEquals(listOf(expected[0], expected[1], expected[2], expected[0]), sent.map { it.segment.handle })
+            assertEquals(sent.first().deletionId, sent.last().deletionId)
+            assertEquals("COMPLETED", store.finish(owner.userId, operation).status)
+        } }
     }
 
     @Test
@@ -176,9 +492,11 @@ private class LearningDeletionFixture(private val initial: Connection) {
     private val original = mutableMapOf<Pair<String, Long>, List<List<String?>>>()
 
     fun seed(user: Long) {
-        assertEquals(58, owned.size, "FK graph coverage changed; update the deletion contract and fixture deliberately")
+        assertEquals(60, owned.size, "FK graph coverage changed; update the deletion contract and fixture deliberately")
         assertTrue("language_learning_auto_practice_plan" in owned)
         assertTrue("language_learning_auto_practice_job" in owned)
+        assertTrue("language_learning_private_listening_tts" in owned)
+        assertTrue("language_learning_private_listening_cache" in owned)
         insert("language_learning_learner", user)
         owned.sorted().forEach { insert(it, user) }
         owned.forEach { table -> original[table to user] = select(initial, table, rows.getValue(table to user)) }
@@ -222,6 +540,12 @@ private class LearningDeletionFixture(private val initial: Connection) {
             row["status"] = "READY"
             row["target_item_count"] = 5
             row["planned_slots_json"] = null
+        }
+
+        // 기존 전체 그래프 시험에서는 외부 삭제 확인을 마친 원장만 심는다. 미확인 보류는 전용 시나리오가 검사한다.
+        if (table == "language_learning_private_listening_tts") {
+            row["job_id"] = user
+            row["confirmed"] = true
         }
 
         // nullable 소유자와 객체 키도 실제 삭제 대상으로 남긴다.

@@ -4,16 +4,20 @@ import io.ktor.server.application.*
 import io.ktor.server.config.ApplicationConfig
 import io.ktor.server.plugins.di.*
 import io.ktor.server.routing.*
+import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedPrivateListeningTtsJournal
 import jp.co.translacat.languagelearning.features.autopractice.application.AutoPracticeAccess
 import jp.co.translacat.languagelearning.features.autopractice.application.AutoPracticePublication
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordLearningFacts
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordOperations
 import jp.co.translacat.languagelearning.features.listening.api.listeningRoutes
 import jp.co.translacat.languagelearning.features.listening.application.*
+import jp.co.translacat.languagelearning.features.learner.domain.repository.LearnerRepository
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedListeningUnitOfWork
+import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedPrivateListeningAudioCache
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
 import jp.co.translacat.languagelearning.shared.ai.HttpListeningTts
+import jp.co.translacat.languagelearning.shared.ai.PrivateListeningTtsClient
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionPort
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechExecution
 import jp.co.translacat.languagelearning.shared.ai.HttpSpeechTranscription
@@ -23,7 +27,9 @@ import jp.co.translacat.languagelearning.shared.persistence.DatabaseSettings
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
+import java.net.URI
 import java.time.Duration
+import java.time.Instant
 import java.time.ZonedDateTime
 
 /** 리스닝의 작업·저장소·HTTP 경로를 준비하고 실제 선택한 음성 어댑터를 워커 수명과 함께 관리한다. */
@@ -41,8 +47,9 @@ internal suspend fun Application.configureListening() {
     val connection = environment.config.aiConnection()
     val aiSpeech = connection?.let { HttpSpeechExecution(it.url, it.key) }
     val transcription = connection?.let { HttpSpeechTranscription(it.url, it.key) }
-    val dedicated = loadListeningTts(environment.config)
+    val dedicated = loadListeningTts(environment.config, dependencies.resolve<ExposedPrivateListeningTtsJournal>())
     val speech = listeningSpeechExecution(aiSpeech ?: unconfiguredSpeech(), dedicated)
+    val privateCache = privateListeningCache(environment.config, runner, dependencies.resolve<LearnerRepository>(), dedicated)
     monitor.subscribe(ApplicationStopped) {
         (dedicated as? AutoCloseable)?.close()
         aiSpeech?.close()
@@ -59,7 +66,9 @@ internal suspend fun Application.configureListening() {
     val publication = dependencies.resolve<AutoPracticePublication>()
     val reads = ListeningReadService(work, settings, publication)
     val sessions = ListeningSessionService(work, settings, publication)
-    val generation = ListeningGenerationWorker(work, settings, ListeningGenerationExecution(model), speech, publication = publication)
+    val generation = ListeningGenerationWorker(
+        work, settings, ListeningGenerationExecution(model), speech, publication = publication, privateAudioCache = privateCache,
+    )
     val evaluation = ListeningEvaluationWorker(
         work, settings, ListeningEvaluationExecution(model), ListeningRepeatExecution(transcription ?: UnconfiguredTranscription),
     )
@@ -108,6 +117,20 @@ internal suspend fun Application.configureListening() {
         }
     }
 
+    // 음성 만료 여부에 관계없이 재개 기한이 지난 캐시 예약을 매분 정리한다.
+    if (privateCache != null) launch(CoroutineName("listening-private-cache-retention")) {
+        while (isActive) {
+            try {
+                privateCache.expire()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                environment.log.warn("Private listening cache expiry failed. type={}", failure.javaClass.simpleName)
+            }
+            delay(60_000)
+        }
+    }
+
     // 기존 서버 현지 시간 04:35에 LL이 소유하는 만료 음성만 정리한다.
     launch(CoroutineName("listening-audio-retention")) {
         while (isActive) {
@@ -130,8 +153,29 @@ internal suspend fun Application.configureListening() {
     }
 }
 
+/** 개인 모드에서 모델 프로필과 캐시 세대를 함께 지정한 경우에만 캐시를 조립한다. */
+private fun privateListeningCache(
+    config: ApplicationConfig,
+    runner: JdbcTransactionRunner,
+    learners: LearnerRepository,
+    dedicated: SpeechExecutionPort?,
+): PrivateListeningAudioCache? {
+    if (dedicated !is HttpListeningTts) return null
+    val profile = config.propertyOrNull("listening.tts.privateCacheProfile")?.getString()?.takeIf(String::isNotBlank)
+        ?: return null
+    val generation = config.propertyOrNull("listening.tts.privateCacheGeneration")?.getString()?.takeIf(String::isNotBlank)
+        ?: return null
+    val pauseSetting = config.propertyOrNull("listening.tts.privateCachePaused")?.getString()
+    val paused = pauseSetting?.toBooleanStrictOrNull() ?: (pauseSetting != null)
+    return ExposedPrivateListeningAudioCache(runner, learners, { command ->
+        dedicated.privateAudioDigest(command, profile, generation)?.let { PrivateListeningAudioKey(it, profile) }
+    }, paused)
+}
+
 /** 전용 주소가 없으면 기존 경로를 사용한다. 전용 주소가 설정된 요청은 구성 실패를 해당 포트에서 알린다. */
-internal fun loadListeningTts(config: ApplicationConfig): SpeechExecutionPort? {
+internal fun loadListeningTts(
+    config: ApplicationConfig, journal: ExposedPrivateListeningTtsJournal? = null,
+): SpeechExecutionPort? {
     fun configured(key: String) = config.propertyOrNull("listening.tts.$key")?.getString()?.takeIf(String::isNotBlank)
     val url = configured("url") ?: return null
     val token = configured("token") ?: return unconfiguredSpeech("LISTENING_TTS_NOT_CONFIGURED")
@@ -140,8 +184,28 @@ internal fun loadListeningTts(config: ApplicationConfig): SpeechExecutionPort? {
         configured("voice2")?.let { ListeningVoice.VOICE_2.id to it },
     ).toMap()
     return try {
-        HttpListeningTts(url, token, voices)
+        val cutover = configured("privateJobsSinceUtc")?.let { Instant.parse(it) }
+        val paused = configured("privateJobsPaused")?.toBooleanStrict() ?: false
+        require(cutover == null || journal != null)
+        HttpListeningTts(url, token, voices, journal = journal, privateCutoverAt = cutover, privatePublicationPaused = paused)
     } catch (_: IllegalArgumentException) {
         unconfiguredSpeech("LISTENING_TTS_NOT_CONFIGURED")
+    } catch (_: java.time.format.DateTimeParseException) {
+        unconfiguredSpeech("LISTENING_TTS_NOT_CONFIGURED")
+    }
+}
+
+/** 신규 발행 설정과 관계없이 기존 핸들의 정리를 위한 전용 음성 연결을 준비한다. */
+internal fun loadPrivateListeningTtsDeletionClient(config: ApplicationConfig): PrivateListeningTtsClient? {
+    val raw = config.propertyOrNull("listening.tts.url")?.getString()?.takeIf(String::isNotBlank) ?: return null
+    val token = config.propertyOrNull("listening.tts.token")?.getString()?.takeIf(String::isNotBlank) ?: return null
+    return try {
+        val base = URI.create(raw)
+        require(base.scheme in setOf("http", "https") && base.host != null && base.rawPath in setOf("", "/"))
+        require(base.rawUserInfo == null && base.rawQuery == null && base.rawFragment == null)
+        require(token.length in 20..256 && token.all { it in '!'..'~' })
+        PrivateListeningTtsClient(base, token)
+    } catch (_: IllegalArgumentException) {
+        null
     }
 }

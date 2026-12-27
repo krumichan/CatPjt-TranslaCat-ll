@@ -2,12 +2,14 @@
 """OCI LL/CHAT 릴리스. root에서 실행; SQL 원문/비밀번호를 로그에 쓰지 않는다."""
 from __future__ import annotations
 import argparse, base64, fcntl, signal, hashlib, ipaddress, json, os, re, shutil, ssl, stat, subprocess, sys, time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import urlopen, Request
 
 ROOT = Path('/srv/translacat')
 OWNER = 'translacat-oci-v1'
+LL_PRIVATE_TTS_CUTOVER_LABEL = 'io.translacat.ll.private-tts-cutover-sha256'
 REDIS_IMAGE = 'redis:7.4.10-alpine@sha256:e7723ff73d963f5cc6d9c4643ea3d989527a402a319239054e9472a7fb9219a2'
 class DeployError(Exception): pass
 
@@ -172,8 +174,140 @@ def shared_tts_env():
     }
 
 
+# 고정 Ktor 설정 키와 배포 환경변수의 대응을 유지한다.
+LL_PRIVATE_TTS_FIELDS = {
+    'since_utc': ('privateJobsSinceUtc', 'LL_TTS_PRIVATE_JOBS_SINCE_UTC', ''),
+    'jobs_paused': ('privateJobsPaused', 'LL_TTS_PRIVATE_JOBS_PAUSED', 'false'),
+    'profile': ('privateCacheProfile', 'LL_TTS_PRIVATE_CACHE_PROFILE', ''),
+    'generation': ('privateCacheGeneration', 'LL_TTS_PRIVATE_CACHE_GENERATION', ''),
+    'cache_paused': ('privateCachePaused', 'LL_TTS_PRIVATE_CACHE_PAUSED', 'true'),
+}
+
+
+def unique_private_tts_fields(pairs):
+    """중복 JSON 키가 있으면 마지막 값으로 덮어쓰지 않는다."""
+    values = dict(pairs)
+    need(len(values) == len(pairs), 'LL_PRIVATE_TTS_CONFIG_INVALID')
+    return values
+
+
+def parse_private_tts_env(raw):
+    """인증정보와 셸 구문을 받지 않는 다섯 설정만 환경변수 값으로 바꾼다."""
+    invalid = 'LL_PRIVATE_TTS_CONFIG_INVALID'
+    try:
+        values = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_private_tts_fields)
+    except (ValueError, RecursionError):
+        raise DeployError(invalid) from None
+    need(isinstance(values, dict) and set(values) == set(LL_PRIVATE_TTS_FIELDS), invalid)
+
+    since, profile, generation = (values[field] for field in ('since_utc', 'profile', 'generation'))
+    need(isinstance(since, str) and re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z', since,
+    ), invalid)
+    try:
+        datetime.fromisoformat(since[:19])
+    except ValueError:
+        raise DeployError(invalid) from None
+
+    # TTS가 반환하는 전체 공급자·리비전·PCM·Opus 프로필만 허용한다.
+    match = re.fullmatch(
+        r'(?:runpod|qwen)/[A-Za-z0-9._-]{1,128}/pcm([1-9][0-9]{3,4})-s16le-mono/opus24k-cbr-mono-v1',
+        profile,
+    ) if isinstance(profile, str) else None
+    need(match and 8000 <= int(match[1]) <= 48000, invalid)
+    need(isinstance(generation, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', generation), invalid)
+    need(all(type(values[field]) is bool for field in ('jobs_paused', 'cache_paused')), invalid)
+
+    return {
+        env: str(values[key]).lower() if type(values[key]) is bool else values[key]
+        for key, (_, env, _) in LL_PRIVATE_TTS_FIELDS.items()
+    }
+
+
+def private_tts_cutover_digest(private_tts):
+    """전환 시각의 자리수 표현만 정규화해 앱 이미지에 해시로 전달한다."""
+    if not private_tts:
+        return None
+    since = private_tts['LL_TTS_PRIVATE_JOBS_SINCE_UTC']
+    seconds, _, fractional = since[:-1].partition('.')
+    fractional = fractional.rstrip('0')
+    canonical = seconds + ('.' + fractional if fractional else '') + 'Z'
+    return hashlib.sha256(canonical.encode('ascii')).hexdigest()
+
+
+def require_same_private_tts_cutover(labels, current):
+    """기존 관리 앱에 기록된 개인 전환 경계가 다음 릴리스에서도 같아야 한다."""
+    if LL_PRIVATE_TTS_CUTOVER_LABEL not in labels:
+        return
+    recorded = labels[LL_PRIVATE_TTS_CUTOVER_LABEL]
+    need(isinstance(recorded, str) and re.fullmatch(r'[0-9a-f]{64}', recorded), 'LL_PRIVATE_TTS_CUTOVER_LABEL_INVALID')
+    need(current is not None, 'LL_PRIVATE_TTS_CUTOVER_REQUIRED')
+    need(recorded == current, 'LL_PRIVATE_TTS_CUTOVER_CHANGED')
+
+
+def ll_private_tts_env():
+    """고정 경로의 선택형 root 설정을 심볼릭 링크를 따라가지 않고 읽는다."""
+    try:
+        directory = os.open(ROOT / 'll', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        raise DeployError('LL_PRIVATE_TTS_DIRECTORY_UNSAFE') from None
+
+    try:
+        try:
+            file = os.open(
+                'private-listening-tts.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory,
+            )
+        except FileNotFoundError:
+            return {}
+        except OSError:
+            raise DeployError('LL_PRIVATE_TTS_FILE_UNSAFE') from None
+
+        # 권한과 실제 유형을 열린 파일에서 확인해 경로 바꿔치기와 FIFO 대기를 막는다.
+        with os.fdopen(file, 'rb') as stream:
+            parent = os.fstat(directory)
+            meta = os.fstat(file)
+            need(parent.st_uid == 0 and not stat.S_IMODE(parent.st_mode) & 0o022, 'LL_PRIVATE_TTS_DIRECTORY_UNSAFE')
+            need(
+                stat.S_ISREG(meta.st_mode) and meta.st_uid == 0 and meta.st_nlink == 1
+                and stat.S_IMODE(meta.st_mode) == 0o600 and meta.st_size <= 4096,
+                'LL_PRIVATE_TTS_FILE_UNSAFE',
+            )
+            raw = stream.read(4097)
+            need(len(raw) <= 4096, 'LL_PRIVATE_TTS_FILE_UNSAFE')
+    except OSError:
+        raise DeployError('LL_PRIVATE_TTS_FILE_UNSAFE') from None
+    finally:
+        os.close(directory)
+    return parse_private_tts_env(raw)
+
+
+def require_private_tts_image_config(image):
+    """개인 모드의 새 앱과 복구 이미지가 실제 환경값을 읽을 수 있는지 확인한다."""
+    # 임의 인자를 받는 셸 없이, 네트워크와 운영 마운트 없이 이미지의 고정 YAML만 읽는다.
+    error = 'LL_PRIVATE_TTS_IMAGE_CONFIG_UNSUPPORTED'
+    try:
+        raw = run([
+            'docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
+            '--security-opt', 'no-new-privileges:true', '--user', '10001:10001',
+            '--entrypoint', '/bin/cat', image, '/app/config/application-prod.yaml',
+        ], timeout=30)
+    except DeployError:
+        raise DeployError(error) from None
+    need(len(raw) <= 16384, error)
+    sections = re.findall(r'(?m)^listening:[ \t]*\n((?:^ +[^\n]*\n)+)', raw)
+    need(len(sections) == 1, error)
+    subtrees = re.findall(r'(?m)^  tts:[ \t]*\n((?:^    +[^\n]*\n)+)', sections[0])
+    need(len(subtrees) == 1, error)
+    for property_name, env, default in LL_PRIVATE_TTS_FIELDS.values():
+        line = '    ' + property_name + ': ' + '$' + '{' + env + ':' + default + '}'
+        config_lines = re.findall(r'(?m)^    ' + property_name + r':[^\n]*$', subtrees[0])
+        need(config_lines == [line], error)
+
+
 # 릴리스 안의 마이그레이션 또는 앱 실행용 설정 경로를 만들고 필요한 인증 자료만 제한된 파일에 기록한다.
-def materialize(c, release, migrate=False):
+def materialize(c, release, migrate=False, *, private_tts=None):
     service=c['service']; dst=release/('migration' if migrate else 'runtime')
     dst.mkdir(mode=0o700)
     if os.geteuid()==0: os.chown(dst,10001,10001)
@@ -203,7 +337,11 @@ def materialize(c, release, migrate=False):
             )
             if ai_enabled:
                 env['LL_SPEAKING_TTS_MODEL'] = c['tts_model']
-            env.update(shared_tts_env())
+            shared_tts = shared_tts_env()
+            need(not private_tts or bool(shared_tts), 'LL_PRIVATE_TTS_REQUIRES_SHARED_TTS')
+            env.update(shared_tts)
+            if private_tts:
+                env.update(private_tts)
     else:
         write(dst/'db_connection',connection(c,migrate))
         if not migrate:
@@ -286,7 +424,7 @@ def ensure_redis(c, base):
     raise DeployError('REDIS_PING_FAILED_EXISTING_REDIS_PRESERVED')
 
 # 앱·마이그레이션·읽기 전용 검증 중 한 모드의 컨테이너 생성 인자를 반환한다. 생성 자체는 호출자가 실행한다.
-def base_args(c, cfg, name, image, *, migration=False, validation=False):
+def base_args(c, cfg, name, image, *, migration=False, validation=False, private_tts_cutover=None):
     need(not (migration and validation),'CONFLICTING_DATABASE_MODES')
     need(not validation or c['service']=='ll','VALIDATION_ONLY_SUPPORTED_FOR_LL')
     s=c['service']; net='translacat-'+s+'-egress'
@@ -309,7 +447,10 @@ def base_args(c, cfg, name, image, *, migration=False, validation=False):
     else:
         args+=['--restart','unless-stopped','--log-opt','max-size=10m','--log-opt','max-file=3',
             '-p','127.0.0.1:8081:8081' if s=='ll' else '127.0.0.1:5085:8080']
-        if s=='ll': args+=['--mount','type=volume,src=translacat-ll-data,dst=/app/data']
+        if s == 'll':
+            args += ['--mount', 'type=volume,src=translacat-ll-data,dst=/app/data']
+            if private_tts_cutover is not None:
+                args += ['--label', LL_PRIVATE_TTS_CUTOVER_LABEL + '=' + private_tts_cutover]
         args+=[image]
     return args
 
@@ -450,19 +591,24 @@ def validation_schema(name):
 
     # 로그 명령 성공 이후에만 DB 검증기의 구조화된 결과와 실행 수를 대조한다.
     lines=(p.stdout or '').splitlines()
-    versions=[re.fullmatch(r'LL_DATABASE_SCHEMA_VERSION: ([0-9]{1,9})',line) for line in lines]
-    versions=[m.group(1) for m in versions if m]
+    prefix = 'LL_DATABASE_SCHEMA_VERSION:'
+    version_lines = [line for line in lines if line.startswith(prefix)]
+    execution_lines = [line for line in lines if line.startswith('LL_DATABASE_MIGRATIONS_EXECUTED:')]
+    version = version_lines[0].removeprefix(prefix + ' ') if len(version_lines) == 1 else ''
     need(
-        lines.count('LL_DATABASE_VALIDATION_COMPLETE')==1
-        and lines.count('LL_DATABASE_MIGRATIONS_EXECUTED: 0')==1
-        and len(versions)==1 and int(versions[0])>0,
+        lines.count('LL_DATABASE_VALIDATION_COMPLETE') == 1
+        and execution_lines == ['LL_DATABASE_MIGRATIONS_EXECUTED: 0']
+        and len(version) <= 50
+        and re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,9})*', version) is not None
+        and any('1' <= char <= '9' for char in version),
         'RECOVERY_STRICT_VALIDATION_PROOF_MISSING'
     )
-    return str(int(versions[0]))
+    # 이전 정수 영수증의 표기를 유지하고 복합 Flyway 버전은 원문 전체를 반환한다.
+    return version if '.' in version else str(int(version))
 
 
 # 선택한 LL 이미지가 현재 스키마에 맞는지 확인해 복구 API를 열고 검사한 버전을 반환한다. 실패 증빙과 명령 오류를 호출자에 남긴다.
-def recover_application(c, cfg, current, image, validation_name, suffix):
+def recover_application(c, cfg, current, image, validation_name, suffix, *, private_tts_cutover=None):
     # 실제 현재 스키마에서 읽기 전용 검증이 성공하기 전에는 복구 API를 시작하지 않는다.
     created=False;validation_id=None
     try:
@@ -475,7 +621,7 @@ def recover_application(c, cfg, current, image, validation_name, suffix):
         run(['docker','rm',validation_id])
 
         # DB 전용 검사 자원을 회수한 뒤에만 앱 컨테이너를 생성하고 공개 준비 상태를 확인한다.
-        run(base_args(c,cfg,current,image));created=True
+        run(base_args(c, cfg, current, image, private_tts_cutover=private_tts_cutover));created=True
         run(['docker','start',current])
         need(wait_ready(c['service'],seconds=120),'RECOVERY_APPLICATION_NOT_READY')
         public_ready(c,cfg)
@@ -526,7 +672,10 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
                 'recovery_image':recovery_image,'recovery_sha':recovery_sha,
                 'recovery_status':'SELECTED_NOT_ACTIVATED' if recovery_image else 'NOT_SELECTED'}
         try:
-            materialize(c,release);materialize(c,release,True)
+            private_tts = ll_private_tts_env() if c['service'] == 'll' else {}
+            private_tts_cutover = private_tts_cutover_digest(private_tts)
+            materialize(c, release, private_tts=private_tts)
+            materialize(c, release, True)
             docker_config.mkdir(mode=0o700)
             assert_vm_role(c)
             # LL의 외부 사전 검사는 AI 연동을 명시적으로 해제했을 때만 생략한다.
@@ -548,13 +697,22 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
                 need(labels.get('org.opencontainers.image.revision')==recovery_sha,'RECOVERY_IMAGE_SHA_LABEL_MISMATCH')
                 need(labels.get('io.translacat.ll.database-validation')=='strict-v1','RECOVERY_VALIDATION_ENTRYPOINT_REQUIRED')
                 need(actual.get('Id') and recovered.get('Id') and actual['Id']!=recovered['Id'],'RECOVERY_IMAGE_CONTENT_MUST_DIFFER')
+            # 새 앱이나 복구 이미지가 개인 설정을 읽지 못하면 DB 작업과 기존 앱 중지 전에 차단한다.
+            if private_tts:
+                require_private_tts_image_config(image)
+                if recovery_image:
+                    require_private_tts_image_config(recovery_image)
             network('translacat-'+c['service']+'-egress')
             if c['service']=='chat': ensure_redis(c,base)
             else: volume('translacat-ll-data',image)
 
             # 현재 앱과 이름 점유를 확인한 후에만 새 DB 작업을 시작해 기존 자원의 소유권을 혼동하지 않는다.
             previous=inspect('container',current)
-            if previous: need(previous['Config'].get('Labels',{}).get('tc.owner')==OWNER,'EXISTING_APPLICATION_REQUIRES_EXPLICIT_ADOPTION')
+            if previous:
+                labels = previous['Config'].get('Labels') or {}
+                need(labels.get('tc.owner') == OWNER, 'EXISTING_APPLICATION_REQUIRES_EXPLICIT_ADOPTION')
+                if c['service'] == 'll':
+                    require_same_private_tts_cutover(labels, private_tts_cutover)
             result['previous_container']=backup if previous else None
             need(not inspect('container',migration_name),'MIGRATION_CONTAINER_NAME_OCCUPIED')
             migration_id=run(base_args(c,mig,migration_name,image,migration=True)).strip()
@@ -577,7 +735,7 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
             # DB 적용이 성공하고 임시 자원을 정리한 뒤에만 기존 앱을 중지해 새 버전으로 교체한다.
             if previous:
                 run(['docker','stop','-t','30',current]);run(['docker','rename',current,backup])
-            run(base_args(c,cfg,current,image));created_new=True
+            run(base_args(c, cfg, current, image, private_tts_cutover=private_tts_cutover));created_new=True
             if c['service']=='chat': run(['docker','network','connect',c['redis']['network'],current])
             run(['docker','start',current])
             need(wait_ready(c['service']),'APPLICATION_READINESS_FAILED')
@@ -603,7 +761,10 @@ def deploy(c, image, sha, release_id, token_path, *, recovery_image=None, recove
                     if original_stopped:
                         run(['docker','rename',current,backup])
                     need(not inspect('container',current),'RECOVERY_APPLICATION_NAME_OCCUPIED')
-                    result['recovery_schema_version']=recover_application(c,cfg,current,recovery_image,validation_name,suffix)
+                    result['recovery_schema_version'] = recover_application(
+                        c, cfg, current, recovery_image, validation_name, suffix,
+                        private_tts_cutover=private_tts_cutover,
+                    )
                     result['recovery_status']='RECOVERY_READY'
                     print('COMPATIBLE_RECOVERY_READY; ORIGINAL_RELEASE_FAILED; DATABASE_NOT_ROLLED_BACK',file=sys.stderr)
                 except Exception as recovery_failure:

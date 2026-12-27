@@ -127,7 +127,12 @@ internal fun runDatabaseCommand(
     // 복구 호환성은 실제 strict 검증의 결과만 고정 코드로 보고한다. 주소·SQL·자격증명은 출력하지 않는다.
     if (settings.migrationMode == MigrationMode.VALIDATE) {
         check(report.migrationsExecuted == 0) { "Validation must not apply migrations." }
-        check(report.schemaVersion.matches(Regex("[0-9]{1,9}")) && report.schemaVersion.toInt() > 0) {
+        val version = report.schemaVersion
+        check(
+            version.length <= 50 &&
+                version.matches(Regex("[0-9]{1,9}(?:\\.[0-9]{1,9})*")) &&
+                version.any { it in '1'..'9' },
+        ) {
             "Invalid database schema version."
         }
         output("LL_DATABASE_VALIDATION_COMPLETE")

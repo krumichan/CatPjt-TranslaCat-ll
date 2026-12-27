@@ -462,15 +462,44 @@ class RecoveryTests(unittest.TestCase):
                 self.assertFalse((root/'ll/releases'/RID/'registry').exists())
 
     def test_validation_requires_unique_success_schema_and_zero_executed_proof(self):
-        valid='LL_DATABASE_VALIDATION_COMPLETE\nLL_DATABASE_SCHEMA_VERSION: 41\nLL_DATABASE_MIGRATIONS_EXECUTED: 0\n'
-        for output in [valid,valid.replace('VERSION: 41','VERSION: 041'),valid+'LL_DATABASE_VALIDATION_COMPLETE\n',valid.replace('EXECUTED: 0','EXECUTED: 1'),
-                       valid.replace('VERSION: 41','VERSION: unknown'),'password=DO_NOT_PRINT']:
-            result=subprocess.CompletedProcess(['docker','logs'],0,output,'secret=DO_NOT_PRINT')
-            with patch.object(d.subprocess,'run',return_value=result):
-                if output in (valid,valid.replace('VERSION: 41','VERSION: 041')): self.assertEqual(d.validation_schema('owned-validation'),'41')
-                else:
-                    with self.assertRaises(d.DeployError) as error: d.validation_schema('owned-validation')
-                    self.assertNotIn('DO_NOT_PRINT',str(error.exception))
+        """분할 버전을 보존하고 완료·버전·이행 수 증거가 모호하면 거절한다."""
+        # 준비: 이전 정수 표기와 새 분할 표기의 호환성을 각각 명시한다.
+        complete = 'LL_DATABASE_VALIDATION_COMPLETE\n'
+        schema = 'LL_DATABASE_SCHEMA_VERSION: '
+        execution = 'LL_DATABASE_MIGRATIONS_EXECUTED: '
+        for version, expected in (('41', '41'), ('041', '41'), ('044.2', '044.2')):
+            with self.subTest(version=version):
+                proof = complete + schema + version + '\n' + execution + '0\n'
+                result = subprocess.CompletedProcess(['docker', 'logs'], 0, proof, '')
+                with patch.object(d.subprocess, 'run', return_value=result):
+                    self.assertEqual(d.validation_schema('owned-validation'), expected)
+
+        # 실행 및 검증: 모순된 증거나 비정상 로그에서 성공을 읽어내지 않는다.
+        valid = complete + schema + '044.2\n' + execution + '0\n'
+        invalid = {
+            'duplicate-completion': valid + complete,
+            'duplicate-version': valid + schema + '044.2\n',
+            'conflicting-versions': valid + schema + '044.3\n',
+            'malformed-second-version': valid + schema + '044..2\n',
+            'malformed-version': valid.replace('044.2', 'unknown'),
+            'empty-version-part': valid.replace('044.2', '044..2'),
+            'zero-version': valid.replace('044.2', '000.0'),
+            'long-version-component': valid.replace('044.2', '044.1234567890'),
+            'migration-applied': valid.replace(execution + '0', execution + '1'),
+            'duplicate-execution-count': valid + execution + '0\n',
+            'conflicting-execution-counts': valid + execution + '1\n',
+            'malformed-execution-count': valid + execution + 'unknown\n',
+            'missing-execution-count': valid.replace(execution + '0\n', ''),
+            'unstructured-log': 'password=DO_NOT_PRINT',
+        }
+        for label, output in invalid.items():
+            with self.subTest(label=label):
+                result = subprocess.CompletedProcess(['docker', 'logs'], 0, output, 'secret=DO_NOT_PRINT')
+                with patch.object(d.subprocess, 'run', return_value=result):
+                    with self.assertRaises(d.DeployError) as error:
+                        d.validation_schema('owned-validation')
+                self.assertEqual(str(error.exception), 'RECOVERY_STRICT_VALIDATION_PROOF_MISSING')
+                self.assertNotIn('DO_NOT_PRINT', str(error.exception))
 
 
 class SourceContracts(unittest.TestCase):

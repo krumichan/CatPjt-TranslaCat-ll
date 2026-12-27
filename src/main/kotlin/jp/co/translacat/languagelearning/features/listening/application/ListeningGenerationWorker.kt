@@ -7,6 +7,7 @@ import jp.co.translacat.languagelearning.features.listening.domain.policy.Listen
 import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningDurationDemand
 import jp.co.translacat.languagelearning.features.listening.domain.policy.ListeningProtocolFailure
 import jp.co.translacat.languagelearning.features.settings.application.SettingsServiceOperations
+import jp.co.translacat.languagelearning.shared.ai.ListeningTtsOwner
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
 import jp.co.translacat.languagelearning.shared.ai.QWEN_LISTENING_TIMEOUT_SECONDS
 import jp.co.translacat.languagelearning.shared.ai.SpeechExecutionPort
@@ -29,6 +30,7 @@ internal class ListeningGenerationWorker(
     private val clock: Clock = Clock.systemUTC(),
     private val budget: ListeningExecutionBudget = ListeningExecutionBudget(clock),
     private val publication: AutoPracticePublication? = null,
+    private val privateAudioCache: PrivateListeningAudioCache? = null,
 ) {
     /** 생성 또는 TTS 작업을 임대해 수행한다. 다른 작업자가 확보했으면 반환하며, 취소를 전달하고 실패는 저장 정책에 따라 기록한다. */
     suspend fun process(pending: ListeningJob) {
@@ -214,29 +216,37 @@ internal class ListeningGenerationWorker(
             }
             else -> error("Unknown listening voice version")
         }
-        var result: SpeechSynthesisResult? = null
+        val owner = claim.createdAt?.let {
+            ListeningTtsOwner(claim.userId, claim.id, it.toInstant(java.time.ZoneOffset.UTC))
+        }
+        val command = SpeechSynthesisCommand(
+            item.content.getValue("sourceText").jsonPrimitive.content, voiceId, snapshot.learningLanguage,
+            "NORMAL", deadline, "ll-listening-tts-${claim.id}", useListeningPreset, owner,
+        )
+        val cache = privateAudioCache
+        val key = cache?.identify(command)
+        val reservation = if (owner != null && key != null) cache?.reserve(claim, owner, key) else null
+        if (reservation == PrivateListeningCacheDecision.Wait) {
+            work.write(claim.userId) { defer(claim, 2) }
+            return
+        }
+        val lease = (reservation as? PrivateListeningCacheDecision.Synthesize)?.lease
+        val reuse = reservation as? PrivateListeningCacheDecision.Reuse
+        val saved = reuse?.let { decision -> work.read { audio(claim.userId, decision.audioId) } }
+        val wave = saved?.bytes
+        if (reuse != null && wave == null) {
+            work.write(claim.userId) { defer(claim, 2) }
+            return
+        }
 
-        // 공용 Qwen에는 콜드 스타트 시간을 포함한다. 단계 재시도는 같은 요청 키와 전체 기한을 유지한다.
-        val timeoutSeconds = if (useListeningPreset) QWEN_LISTENING_TIMEOUT_SECONDS else 30L
-        for (attempt in 0..policy.automaticRetryLimit) {
-            try {
-                result = budget.call(deadline, timeoutSeconds) { callDeadline ->
-                    speech.synthesize(
-                        SpeechSynthesisCommand(
-                            item.content.getValue("sourceText").jsonPrimitive.content,
-                            voiceId, snapshot.learningLanguage, "NORMAL", callDeadline, "ll-listening-tts-${claim.id}",
-                            useListeningPreset = useListeningPreset,
-                        ),
-                    )
-                }
-                break
-            } catch (failure: ModelExecutionFailure) {
-                if (!failure.retryable || attempt >= policy.automaticRetryLimit || clock.instant() >= deadline) throw failure
-            }
+        // 재사용할 WAV가 있으면 합성을 시작하지 않는다. 인수한 합성만 기존 원장의 난수 핸들을 되찾는다.
+        val audio = if (wave != null) {
+            SpeechSynthesisResult(wave, checkNotNull(saved).contentType, "common-tts", checkNotNull(key).profile, null)
+        } else {
+            synthesizeAudio(claim, policy, command, lease) ?: return
         }
 
         // 전송이 끝난 음원의 크기와 길이를 먼저 판정하고 저장 구역에서 실패 여부를 현재 문항에 적용한다.
-        val audio = checkNotNull(result)
         if (audio.audioBytes.size > policy.maxAudioFileBytes) throw ListeningProtocolFailure("AUDIO_TOO_LARGE")
         val seconds = ListeningDuration.measuredSeconds(audio.audioBytes, audio.contentType)
         val demandJson = item.content.getValue("durationDemand").jsonObject
@@ -250,8 +260,14 @@ internal class ListeningGenerationWorker(
             else -> null
         }
 
-        // 이미 채택된 소스나 audio는 늦은 결과로 교체하지 않는다. blob도 이 transaction에서만 추가한다.
+        // 현재 문항과 캐시 임대를 함께 대조한다. 늦은 결과는 기존 음성을 바꾸지 않는다.
+        val cacheable = lease != null && audio.provider == "common-tts" && audio.model == lease.key.profile
         work.write(claim.userId) {
+            if ((reuse != null && !checkNotNull(cache).canReuse(claim.userId, reuse, nowUtc)) ||
+                (lease != null && !checkNotNull(cache).canPublish(lease, nowUtc))) {
+                defer(claim, 2)
+                return@write
+            }
             if (!finish(claim)) return@write
             val current = checkNotNull(set(claim.userId, snapshot.id))
             val latest = current.items.single { it.id == item.id }
@@ -282,22 +298,60 @@ internal class ListeningGenerationWorker(
                 )
                 return@write
             }
-            val audioId = allocateId()
-            insertAudio(
-                ListeningAudioState(
-                    audioId, claim.userId, item.id, latest.ttsRetries.toLong(), audio.contentType,
-                    MessageDigest.getInstance("SHA-256")
-                        .digest(audio.audioBytes)
-                        .joinToString("") { "%02x".format(it) },
-                    audio.audioBytes, nowUtc.plusDays(policy.referenceAudioRetentionDays.toLong()), null,
-                ),
-            )
+            val retention = nowUtc.plusDays(policy.referenceAudioRetentionDays.toLong())
+            val audioId = if (reuse != null) {
+                val known = checkNotNull(saved)
+                if (known.retentionUntil < retention) extendAudio(claim.userId, known.id, retention)
+                checkNotNull(cache).retainReuse(claim.userId, reuse, retention)
+                known.id
+            } else {
+                val id = allocateId()
+                insertAudio(
+                    ListeningAudioState(
+                        id, claim.userId, item.id, latest.ttsRetries.toLong(), audio.contentType,
+                        MessageDigest.getInstance("SHA-256").digest(audio.audioBytes)
+                            .joinToString("") { "%02x".format(it) },
+                        audio.audioBytes, retention, null,
+                    ),
+                )
+                if (cacheable) checkNotNull(cache).publish(checkNotNull(lease), id, retention)
+                id
+            }
             val ready = latest.copy(
                 status = "READY", audioId = audioId, audioDurationMs = (seconds * 1000).roundToInt(), errorCode = null,
             )
             updateSet(refresh(current.copy(items = current.items.map { if (it.id == latest.id) ready else it })))
             current.request.autoPracticeReference()?.let { publication?.markPlayable(current.userId, it) }
         }
+        if (lease != null && (!cacheable || durationFailure != null)) checkNotNull(cache).releaseTerminal(lease)
+    }
+
+    /** 매 합성 전에 임대의 번호를 확인한다. 전송이 불명확한 경우 같은 핸들을 후속 작업에 남긴다. */
+    private suspend fun synthesizeAudio(
+        claim: ListeningJob, policy: ListeningPolicy, command: SpeechSynthesisCommand, lease: PrivateListeningAudioLease?,
+    ): SpeechSynthesisResult? {
+        val timeoutSeconds = if (command.useListeningPreset) QWEN_LISTENING_TIMEOUT_SECONDS else 30L
+        for (attempt in 0..policy.automaticRetryLimit) {
+            if (lease != null && !checkNotNull(privateAudioCache).renew(lease)) {
+                work.write(claim.userId) { defer(claim, 2) }
+                return null
+            }
+            try {
+                return budget.call(command.deadlineUtc, timeoutSeconds) { callDeadline ->
+                    speech.synthesize(command.copy(
+                        deadlineUtc = callDeadline, listeningTtsOwner = lease?.owner ?: command.listeningTtsOwner,
+                    ))
+                }
+            } catch (failure: ModelExecutionFailure) {
+                if (lease != null && failure.code in setOf(
+                        "SPEECH_PROVIDER_FAILED", "PRIVATE_TTS_RESOLVED_EXPIRED", "PRIVATE_TTS_RESOLVED_MISSING",
+                    )) {
+                    checkNotNull(privateAudioCache).releaseTerminal(lease)
+                }
+                if (!failure.retryable || attempt >= policy.automaticRetryLimit || clock.instant() >= command.deadlineUtc) throw failure
+            }
+        }
+        error("Listening synthesis loop ended without a result")
     }
 
     /** 확보한 작업의 실패를 저장한다. 자동 재시도가 소진되면 작업 유형과 실패 원인에 따라 집계·후속 생성 상태를 갱신한다. */

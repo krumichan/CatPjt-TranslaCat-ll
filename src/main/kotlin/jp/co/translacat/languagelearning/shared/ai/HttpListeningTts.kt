@@ -7,6 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -37,8 +38,12 @@ internal class HttpListeningTts(
     private val token: String,
     private val voices: Map<String, String>,
     private val clock: Clock = Clock.systemUTC(),
+    private val journal: PrivateListeningTtsJournal? = null,
+    private val privateCutoverAt: Instant? = null,
+    private val privatePublicationPaused: Boolean = false,
 ) : SpeechExecutionPort, AutoCloseable {
     private val jobs: URI
+    private val privateClient: PrivateListeningTtsClient?
     init {
         val base = URI.create(baseUrl)
         require(base.scheme in setOf("http", "https") && base.host != null && base.rawPath in setOf("", "/"))
@@ -46,12 +51,29 @@ internal class HttpListeningTts(
         require(token.length in 20..256 && token.all { it in '!'..'~' })
         require(voices.isNotEmpty() && voices.values.all { VOICE_NAME.matches(it) })
         jobs = base.resolve("/internal/v1/tts/jobs")
+        privateClient = journal?.let { PrivateListeningTtsClient(base, token, clock) }
     }
 
     private val http = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(3))
         .followRedirects(HttpClient.Redirect.NEVER)
         .build()
+
+    /** 합성에 실제로 전달할 구간과 음성으로 LL 내부 캐시 키만 계산한다. */
+    internal fun privateAudioDigest(command: SpeechSynthesisCommand, profile: String, generation: String): String? {
+        val owner = command.listeningTtsOwner ?: return null
+        val begin = privateCutoverAt ?: return null
+        if (owner.createdAt < begin || !command.useListeningPreset || journal == null) return null
+
+        val language = command.language.lowercase(Locale.ROOT).substringBefore('-')
+        val voice = voices[command.voice] ?: return null
+        val fields = listOf(
+            "ll-private-wav-v1", "common-tts", profile, generation, language, voice, "listening",
+            if (command.speed == "SLOW") "0.8" else "1.0", "wav/pcm16-mono",
+        ) + textSegments(command.text)
+        val framed = JsonArray(fields.map(::JsonPrimitive)).toString().toByteArray(Charsets.UTF_8)
+        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(framed))
+    }
 
     /**
      * 같은 요청 ID로 제출한 구간을 재사용하고 성공 PCM을 하나의 WAV로 반환한다.
@@ -69,9 +91,13 @@ internal class HttpListeningTts(
         // 한도를 넘는 원문은 코드포인트 경계에서 나눈다. 구간별 접수와 폴링도 기존 deadline에 포함한다.
         return try {
             withTimeout(remaining(deadline)) {
+                val segments = textSegments(command.text)
+                val privateSegments = command.listeningTtsOwner?.let {
+                    journal?.reserve(it, segments.size, deadline, privateCutoverAt, privatePublicationPaused)
+                }
                 var receivedBytes = 0
-                val parts = textSegments(command.text).mapIndexed { index, segment ->
-                    val part = synthesizeSegment(command, segment, index, voice, language, deadline)
+                val parts = segments.mapIndexed { index, segment ->
+                    val part = synthesizeSegment(command, segment, index, voice, language, deadline, privateSegments?.get(index))
                     receivedBytes += part.bytes.size
                     if (receivedBytes > MAX_WAVE_BYTES) {
                         throw ModelExecutionFailure("SPEECH_RESPONSE_TOO_LARGE", 502, false)
@@ -101,6 +127,7 @@ internal class HttpListeningTts(
         voice: String,
         language: String,
         deadline: Instant,
+        privateSegment: PrivateListeningSegment?,
     ): WavePart {
         val payload = buildJsonObject {
             put("text", text)
@@ -108,15 +135,18 @@ internal class HttpListeningTts(
             put("language", language)
             put("mode", "listening")
             put("speed", if (command.speed == "SLOW") 0.8 else 1.0)
-            put("deadline_ms", deadline.toEpochMilli())
+            put("deadline_ms", (privateSegment?.deadline ?: deadline).toEpochMilli())
         }
 
         // 구간마다 고정 키로 먼저 접수한다. 유효한 작업 ID를 확보한 뒤에만 조회와 오디오 URL을 만들어 같은 작업을 추적한다.
         val key = "${command.requestId}:segment:$index"
-        var status = readStatus(send(jobs, deadline, JSON_LIMIT, payload, key))
-        val id = field(status, "job_id")
+        val first = if (privateSegment == null) readStatus(send(jobs, deadline, JSON_LIMIT, payload, key)) else null
+        val id = if (privateSegment == null) field(checkNotNull(first), "job_id") else
+            openPrivateSegment(checkNotNull(command.listeningTtsOwner), privateSegment, payload, deadline)
         if (!JOB_ID.matches(id)) protocolFailure()
         val job = URI.create("$jobs/$id")
+        var status = first ?: readStatus(send(job, deadline, JSON_LIMIT))
+        if (field(status, "job_id") != id) protocolFailure()
 
         // 서버가 접수한 기한이 지나면 작업도 정리된다. 이 호출은 새 키로 재제출하지 않는다.
         while (field(status, "state") in setOf("queued", "running")) {
@@ -126,7 +156,9 @@ internal class HttpListeningTts(
         }
         when (field(status, "state")) {
             "succeeded" -> Unit
-            "expired" -> throw ModelExecutionFailure("SPEECH_DEADLINE_EXCEEDED", 504, false)
+            "expired" -> throw ModelExecutionFailure(
+                if (privateSegment == null) "SPEECH_DEADLINE_EXCEEDED" else "PRIVATE_TTS_RESOLVED_EXPIRED", 504, false,
+            )
             "failed", "cancelled" -> throw ModelExecutionFailure("SPEECH_PROVIDER_FAILED", 502, false)
             else -> protocolFailure()
         }
@@ -136,6 +168,19 @@ internal class HttpListeningTts(
         val response = send(URI.create("$job/audio"), deadline, MAX_WAVE_BYTES)
         if (response.type != "audio/wav") protocolFailure()
         return WavePart(response.bytes, field(status, "profile"))
+    }
+
+    /** 저장한 키로만 접수·복구하고 성공 ID를 소유자 활성 상태에서 다시 확정한다. */
+    private suspend fun openPrivateSegment(
+        owner: ListeningTtsOwner, segment: PrivateListeningSegment, payload: JsonObject, deadline: Instant,
+    ): String {
+        val ownerJournal = checkNotNull(journal)
+        ownerJournal.requireActive(owner, segment.handle)
+        val id = checkNotNull(privateClient).open(segment, payload, deadline, !privatePublicationPaused) {
+            ownerJournal.requireActive(owner, segment.handle)
+        }
+        ownerJournal.remember(owner, segment.handle, id)
+        return id
     }
 
     // 고정 주소로 남은 시간만큼 요청하고 제한된 본문을 돌려준다. JSON이 있을 때만 키를 포함한 POST를 사용하며 응답 스트림은 항상 닫는다.
@@ -257,7 +302,10 @@ internal class HttpListeningTts(
     private fun protocolFailure(): Nothing = throw ModelExecutionFailure("SPEECH_EXECUTION_PROTOCOL", 502, false)
 
     /** LL 애플리케이션을 내릴 때 이 어댑터가 소유한 HTTP 연결을 닫는다. */
-    override fun close() = http.shutdownNow()
+    override fun close() {
+        privateClient?.close()
+        http.shutdownNow()
+    }
 
     private data class Reply(val type: String, val bytes: ByteArray)
     private data class WavePart(val bytes: ByteArray, val profile: String)
