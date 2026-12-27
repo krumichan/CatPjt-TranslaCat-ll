@@ -342,6 +342,33 @@ class MigrationMainTest {
         }
     }
 
+    /** 복구 계약은 Flyway에서 받은 정수·분할 버전과 적용 0건을 그대로 출력한다. */
+    @Test
+    fun `validation emits the exact integer and dotted schema version`() {
+        val environment = mapOf(
+            "DB_JDBC_URL" to "jdbc:mysql://127.0.0.1:3306/translacat_ll?useSSL=false",
+            "DB_USERNAME" to "synthetic_runtime",
+            "DB_PASSWORD" to "synthetic_password",
+        )
+
+        // 읽기 전용 검증의 완료 증거와 버전 표기를 정수·분할 양쪽에서 확인한다.
+        listOf("041", "044.2").forEach { version ->
+            val output = mutableListOf<String>()
+            runDatabaseCommand(arrayOf("--validate-database"), environment::get, { settings ->
+                assertEquals(MigrationMode.VALIDATE, settings.migrationMode)
+                DatabaseMigrationReport(MigrationMode.VALIDATE, version, 0)
+            }, output::add)
+            assertEquals(
+                listOf(
+                    "LL_DATABASE_VALIDATION_COMPLETE",
+                    "LL_DATABASE_SCHEMA_VERSION: $version",
+                    "LL_DATABASE_MIGRATIONS_EXECUTED: 0",
+                ),
+                output,
+            )
+        }
+    }
+
     /** 검증 전용 보고에 적용된 변경이나 파싱할 수 없는 버전이 있으면 완료 표시가 나오지 않는지 검증한다. */
     @Test
     fun `validation never publishes success for an applied migration wrong mode or unsafe report`() {
@@ -357,6 +384,13 @@ class MigrationMainTest {
             DatabaseMigrationReport(MigrationMode.VALIDATE, "041", 1),
             DatabaseMigrationReport(MigrationMode.VALIDATE, "DO_NOT_LEAK", 0),
             DatabaseMigrationReport(MigrationMode.VALIDATE, "0", 0),
+            DatabaseMigrationReport(MigrationMode.MIGRATE, "044.2", 0),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "044.2", 1),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "044.2", -1),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "000.0", 0),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "044..2", 0),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "044.1234567890", 0),
+            DatabaseMigrationReport(MigrationMode.VALIDATE, "044.2\nLL_DATABASE_SCHEMA_VERSION: 044.3", 0),
         )
 
         // 실행 및 검증
