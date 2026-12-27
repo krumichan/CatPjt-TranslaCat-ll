@@ -1,12 +1,13 @@
 package jp.co.translacat.languagelearning.features.accountdeletion.infrastructure
 
-import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
+import jp.co.translacat.languagelearning.features.learner.domain.repository.LearnerRepository
 import jp.co.translacat.languagelearning.shared.ai.ListeningTtsOwner
 import jp.co.translacat.languagelearning.shared.ai.ModelExecutionFailure
 import jp.co.translacat.languagelearning.shared.ai.PrivateListeningDeletion
 import jp.co.translacat.languagelearning.shared.ai.PrivateListeningSegment
 import jp.co.translacat.languagelearning.shared.ai.PrivateListeningTtsJournal
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
+import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionSql
 import kotlinx.coroutines.CancellationException
 import java.security.SecureRandom
 import java.time.Clock
@@ -18,12 +19,13 @@ import java.util.HexFormat
 /** 듣기 합성 구간과 삭제 키를 기존 계정 상태 전이와 같은 learner 행 아래 고정한다. */
 internal class ExposedPrivateListeningTtsJournal(
     private val runner: JdbcTransactionRunner,
+    private val learners: LearnerRepository,
     private val clock: Clock = Clock.systemUTC(),
 ) : PrivateListeningTtsJournal {
-    private val sql = AccountDeletionSql
+    private val sql = JdbcTransactionSql
     private val random = SecureRandom()
 
-    private fun lock(userId: Long) = ExposedLearnerRepository {}.ensureAndLock(
+    private fun lock(userId: Long) = learners.ensureAndLock(
         userId, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC),
     )
 

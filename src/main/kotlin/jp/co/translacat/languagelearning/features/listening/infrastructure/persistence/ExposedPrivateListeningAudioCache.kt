@@ -1,7 +1,6 @@
 package jp.co.translacat.languagelearning.features.listening.infrastructure.persistence
 
-import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.AccountDeletionSql
-import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
+import jp.co.translacat.languagelearning.features.learner.domain.repository.LearnerRepository
 import jp.co.translacat.languagelearning.features.listening.application.PrivateListeningAudioCache
 import jp.co.translacat.languagelearning.features.listening.application.PrivateListeningAudioKey
 import jp.co.translacat.languagelearning.features.listening.application.PrivateListeningAudioLease
@@ -10,6 +9,7 @@ import jp.co.translacat.languagelearning.features.listening.domain.model.Listeni
 import jp.co.translacat.languagelearning.shared.ai.ListeningTtsOwner
 import jp.co.translacat.languagelearning.shared.ai.SpeechSynthesisCommand
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
+import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionSql
 import java.time.Clock
 import java.time.LocalDateTime
 import java.time.ZoneOffset
@@ -18,11 +18,12 @@ import java.time.temporal.ChronoUnit
 /** 동일 계정의 짧은 임대를 발행하고, 성공하면 기존 WAV 한 행만 가리킨다. */
 internal class ExposedPrivateListeningAudioCache(
     private val runner: JdbcTransactionRunner,
+    private val learners: LearnerRepository,
     private val fingerprint: (SpeechSynthesisCommand) -> PrivateListeningAudioKey?,
     private val paused: Boolean,
     private val clock: Clock = Clock.systemUTC(),
 ) : PrivateListeningAudioCache {
-    private val sql = AccountDeletionSql
+    private val sql = JdbcTransactionSql
 
     override fun identify(command: SpeechSynthesisCommand): PrivateListeningAudioKey? = fingerprint(command)
 
@@ -149,7 +150,7 @@ internal class ExposedPrivateListeningAudioCache(
     )
 
     private fun lock(userId: Long, now: LocalDateTime): Long =
-        ExposedLearnerRepository {}.ensureAndLock(userId, now).also { it.requireActive() }.identityVersion
+        learners.ensureAndLock(userId, now).also { it.requireActive() }.identityVersion
 
     private fun now(): LocalDateTime =
         LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS)

@@ -3,6 +3,7 @@ package jp.co.translacat.languagelearning.features.accountdeletion.infrastructur
 import jp.co.translacat.languagelearning.features.accountdeletion.application.*
 import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
+import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionSql
 import java.sql.Timestamp
 import java.time.Clock
 import java.time.Instant
@@ -13,7 +14,7 @@ internal class ExposedAccountDeletionStore(
     private val transactions: JdbcTransactionRunner,
     private val clock: Clock = Clock.systemUTC(),
 ) : AccountDeletionStore {
-    private val sql = AccountDeletionSql
+    private val sql = JdbcTransactionSql
     private fun now() = Timestamp.from(clock.instant())
     private fun lock(user: Long) = ExposedLearnerRepository {}.ensureAndLock(
         user, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC),

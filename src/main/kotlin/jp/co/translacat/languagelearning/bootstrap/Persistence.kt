@@ -8,6 +8,8 @@ import jp.co.translacat.languagelearning.features.accountdeletion.application.Ac
 import jp.co.translacat.languagelearning.features.accountdeletion.application.AccountDeletionStore
 import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedAccountDeletionStore
 import jp.co.translacat.languagelearning.features.accountdeletion.infrastructure.ExposedPrivateListeningTtsJournal
+import jp.co.translacat.languagelearning.features.learner.domain.repository.LearnerRepository
+import jp.co.translacat.languagelearning.features.learner.infrastructure.persistence.repository.ExposedLearnerRepository
 import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionRunner
 
 /** DB가 활성화된 환경에서 연결 풀과 마이그레이션을 초기화하고 공용 저장소를 등록한다. 스키마를 준비하지 못하면 요청을 받기 전에 기동을 중단한다. */
@@ -33,10 +35,12 @@ suspend fun Application.configurePersistence() {
     // 설정과 키워드 저장 의존성을 등록한 뒤 같은 트랜잭션 실행기로 계정 삭제와 음성 쓰기 보호를 연결한다.
     val transactions = dependencies.resolve<JdbcTransactionRunner>()
     val deletionStore = ExposedAccountDeletionStore(transactions)
+    val learnerRepository: LearnerRepository = ExposedLearnerRepository {}
     dependencies {
         provide<AccountDeletionStore> { deletionStore }
         provide<AccountAudioWrites> { AccountAudioWrites(deletionStore) }
-        provide<ExposedPrivateListeningTtsJournal> { ExposedPrivateListeningTtsJournal(transactions) }
+        provide<LearnerRepository> { learnerRepository }
+        provide<ExposedPrivateListeningTtsJournal> { ExposedPrivateListeningTtsJournal(transactions, learnerRepository) }
     }
 
     environment.log.info(

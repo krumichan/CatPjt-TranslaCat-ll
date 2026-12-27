@@ -1,11 +1,11 @@
-package jp.co.translacat.languagelearning.features.accountdeletion.infrastructure
+package jp.co.translacat.languagelearning.shared.persistence.transaction
 
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.sql.Connection
 import java.sql.ResultSet
 
 /** 호출자는 JdbcTransactionRunner의 소유 블록 안에서만 사용한다. 모든 외부 값은 bind한다. */
-internal object AccountDeletionSql {
+internal object JdbcTransactionSql {
     private fun connection(): Connection = TransactionManager.current().connection.connection as Connection
 
     fun update(sql: String, vararg values: Any?): Int = connection().prepareStatement(sql).use { statement ->

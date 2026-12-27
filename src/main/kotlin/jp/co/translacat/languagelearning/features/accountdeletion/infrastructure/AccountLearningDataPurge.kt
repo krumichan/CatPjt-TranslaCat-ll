@@ -1,8 +1,10 @@
 package jp.co.translacat.languagelearning.features.accountdeletion.infrastructure
 
+import jp.co.translacat.languagelearning.shared.persistence.transaction.JdbcTransactionSql
+
 /** 학습자 잠금을 소유한 삭제 트랜잭션에서 개인 레코드를 정리하고 공용 감사 기록의 사용자 참조를 익명화한다. SQL이 실패하면 호출자의 트랜잭션에서 함께 롤백한다. */
 internal fun purgeAccountLearningData(user: Long) {
-    val sql = AccountDeletionSql
+    val sql = JdbcTransactionSql
 
     // 개인 생성 catalog는 자식 FK가 다른 사용자에게도 연결될 수 있다. 타인의 고정 문항 본문은 보존한다.
     val generated = sql.query("SELECT catalog_id FROM language_learning_curated_writing_generation WHERE user_id=?", user) { it.getString(1) }

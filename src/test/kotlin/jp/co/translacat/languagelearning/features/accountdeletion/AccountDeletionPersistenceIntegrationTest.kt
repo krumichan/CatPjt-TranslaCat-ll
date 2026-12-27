@@ -32,6 +32,8 @@ import kotlin.test.*
 
 /** 운영 catalog를 입력받지 않는 기존 LocalScratchMysql의 무작위 신규 DB만 사용한다. */
 class AccountDeletionPersistenceIntegrationTest {
+    private val learnerRepository = ExposedLearnerRepository {}
+
     private val now = Instant.parse("2026-10-23T03:00:00Z")
     private val clock = Clock.fixed(now, ZoneOffset.UTC)
 
@@ -87,7 +89,7 @@ class AccountDeletionPersistenceIntegrationTest {
     fun privateListeningJournalBlocksCompletionAndPreservesOtherOwner() = LocalScratchMysql.use { scratch ->
         DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
             val transactions = JdbcTransactionRunner(factory.database, 2)
-            val firstJournal = ExposedPrivateListeningTtsJournal(transactions, clock)
+            val firstJournal = ExposedPrivateListeningTtsJournal(transactions, learnerRepository, clock)
             val owner = ListeningTtsOwner(77401, 91, now)
             val other = ListeningTtsOwner(77402, 92, now)
             val deadline = now.plusSeconds(40)
@@ -104,7 +106,7 @@ class AccountDeletionPersistenceIntegrationTest {
             firstJournal.remember(owner, reserved.first().handle, "a".repeat(32))
 
             // 새 원장에서 동일 핸들과 기한을 되찾는다. 타인과 길이 불일치를 거부한다.
-            val restarted = ExposedPrivateListeningTtsJournal(transactions, clock)
+            val restarted = ExposedPrivateListeningTtsJournal(transactions, learnerRepository, clock)
             val restored = assertNotNull(restarted.reserve(owner, 2, deadline.plusSeconds(20), null, true))
             assertEquals(reserved.map { it.handle }, restored.map { it.handle })
             assertEquals(reserved.map { it.deadline }, restored.map { it.deadline })
@@ -156,8 +158,8 @@ class AccountDeletionPersistenceIntegrationTest {
             }
             val runner = JdbcTransactionRunner(factory.database, 4)
             val work = ExposedListeningUnitOfWork(runner, ticker)
-            val cache = ExposedPrivateListeningAudioCache(runner, { null }, false, ticker)
-            val journal = ExposedPrivateListeningTtsJournal(runner, ticker)
+            val cache = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, ticker)
             val key = PrivateListeningAudioKey("a".repeat(64), "profile-a")
             val first = ListeningTtsOwner(77701, 121, now)
             val second = first.copy(jobId = 122)
@@ -179,7 +181,7 @@ class AccountDeletionPersistenceIntegrationTest {
             val original = choices.filterIsInstance<PrivateListeningCacheDecision.Synthesize>().single().lease
             val firstHandles = assertNotNull(journal.reserve(original.owner, 1, now.plusSeconds(40), now, false))
             instant.set(now.plusSeconds(66))
-            val restarted = ExposedPrivateListeningAudioCache(runner, { null }, false, ticker)
+            val restarted = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
             val retryJob = if (original.token == firstJob.token) secondJob else firstJob
             val retryOwner = if (retryJob.id == secondJob.id) second else first
             val retried = assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(retryJob, retryOwner, key))
@@ -218,7 +220,7 @@ class AccountDeletionPersistenceIntegrationTest {
             instant.set(now.plusSeconds(140))
             val replacement = assertIs<PrivateListeningCacheDecision.Synthesize>(restarted.reserve(firstJob, first, key))
             assertNotEquals(original.entryId, replacement.lease.entryId)
-            val paused = ExposedPrivateListeningAudioCache(runner, { null }, true, ticker)
+            val paused = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, true, ticker)
             assertEquals(PrivateListeningCacheDecision.Uncached, paused.reserve(firstJob, first, key.copy(digest = "c".repeat(64))))
             val store = ExposedAccountDeletionStore(runner, ticker)
             val operation = UUID.randomUUID().toString()
@@ -245,8 +247,8 @@ class AccountDeletionPersistenceIntegrationTest {
                 override fun withZone(zone: ZoneId): Clock = Clock.fixed(instant(), zone)
             }
             val runner = JdbcTransactionRunner(factory.database, 4)
-            val cache = ExposedPrivateListeningAudioCache(runner, { null }, false, ticker)
-            val journal = ExposedPrivateListeningTtsJournal(runner, ticker)
+            val cache = ExposedPrivateListeningAudioCache(runner, learnerRepository, { null }, false, ticker)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, ticker)
             val owner = ListeningTtsOwner(77711, 171, now)
             val key = PrivateListeningAudioKey("b".repeat(64), "profile-a")
             val job = ListeningJob(owner.jobId, owner.userId, 1, "TTS", "expired-cache", buildJsonObject {},
@@ -298,7 +300,7 @@ class AccountDeletionPersistenceIntegrationTest {
         DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
             val runner = JdbcTransactionRunner(factory.database, 2)
             val store = ExposedAccountDeletionStore(runner, clock)
-            val journal = ExposedPrivateListeningTtsJournal(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
             val owner = ListeningTtsOwner(77501, 101, now)
             val other = ListeningTtsOwner(77502, 102, now)
             val segments = assertNotNull(journal.reserve(owner, 21, now.plusSeconds(40), now, false))
@@ -352,7 +354,7 @@ class AccountDeletionPersistenceIntegrationTest {
         DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
             val runner = JdbcTransactionRunner(factory.database, 2)
             val store = ExposedAccountDeletionStore(runner, clock)
-            val journal = ExposedPrivateListeningTtsJournal(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
             expected += assertNotNull(journal.reserve(owner, 3, now.plusSeconds(40), now, false)).map { it.handle }
             store.prepare(owner.userId, operation, now)
 
@@ -370,7 +372,7 @@ class AccountDeletionPersistenceIntegrationTest {
         DatabaseFactory(scratch.settings()).use { factory -> runBlocking {
             val runner = JdbcTransactionRunner(factory.database, 2)
             val store = ExposedAccountDeletionStore(runner, clock)
-            val journal = ExposedPrivateListeningTtsJournal(runner, clock)
+            val journal = ExposedPrivateListeningTtsJournal(runner, learnerRepository, clock)
 
             // 재시작 뒤 미시도 구간을 처리하고, 중단된 구간은 동일 삭제 키를 사용해 다시 확인한다.
             journal.clearPending(owner.userId, operation) {

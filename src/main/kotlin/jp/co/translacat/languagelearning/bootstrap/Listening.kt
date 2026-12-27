@@ -11,6 +11,7 @@ import jp.co.translacat.languagelearning.features.keyword.application.KeywordLea
 import jp.co.translacat.languagelearning.features.keyword.application.KeywordOperations
 import jp.co.translacat.languagelearning.features.listening.api.listeningRoutes
 import jp.co.translacat.languagelearning.features.listening.application.*
+import jp.co.translacat.languagelearning.features.learner.domain.repository.LearnerRepository
 import jp.co.translacat.languagelearning.features.listening.domain.model.ListeningVoice
 import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedListeningUnitOfWork
 import jp.co.translacat.languagelearning.features.listening.infrastructure.persistence.ExposedPrivateListeningAudioCache
@@ -48,7 +49,7 @@ internal suspend fun Application.configureListening() {
     val transcription = connection?.let { HttpSpeechTranscription(it.url, it.key) }
     val dedicated = loadListeningTts(environment.config, dependencies.resolve<ExposedPrivateListeningTtsJournal>())
     val speech = listeningSpeechExecution(aiSpeech ?: unconfiguredSpeech(), dedicated)
-    val privateCache = privateListeningCache(environment.config, runner, dedicated)
+    val privateCache = privateListeningCache(environment.config, runner, dependencies.resolve<LearnerRepository>(), dedicated)
     monitor.subscribe(ApplicationStopped) {
         (dedicated as? AutoCloseable)?.close()
         aiSpeech?.close()
@@ -154,7 +155,10 @@ internal suspend fun Application.configureListening() {
 
 /** 개인 모드에서 모델 프로필과 캐시 세대를 함께 지정한 경우에만 캐시를 조립한다. */
 private fun privateListeningCache(
-    config: ApplicationConfig, runner: JdbcTransactionRunner, dedicated: SpeechExecutionPort?,
+    config: ApplicationConfig,
+    runner: JdbcTransactionRunner,
+    learners: LearnerRepository,
+    dedicated: SpeechExecutionPort?,
 ): PrivateListeningAudioCache? {
     if (dedicated !is HttpListeningTts) return null
     val profile = config.propertyOrNull("listening.tts.privateCacheProfile")?.getString()?.takeIf(String::isNotBlank)
@@ -163,7 +167,7 @@ private fun privateListeningCache(
         ?: return null
     val pauseSetting = config.propertyOrNull("listening.tts.privateCachePaused")?.getString()
     val paused = pauseSetting?.toBooleanStrictOrNull() ?: (pauseSetting != null)
-    return ExposedPrivateListeningAudioCache(runner, { command ->
+    return ExposedPrivateListeningAudioCache(runner, learners, { command ->
         dedicated.privateAudioDigest(command, profile, generation)?.let { PrivateListeningAudioKey(it, profile) }
     }, paused)
 }
