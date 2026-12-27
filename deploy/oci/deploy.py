@@ -591,15 +591,20 @@ def validation_schema(name):
 
     # 로그 명령 성공 이후에만 DB 검증기의 구조화된 결과와 실행 수를 대조한다.
     lines=(p.stdout or '').splitlines()
-    versions=[re.fullmatch(r'LL_DATABASE_SCHEMA_VERSION: ([0-9]{1,9})',line) for line in lines]
-    versions=[m.group(1) for m in versions if m]
+    prefix = 'LL_DATABASE_SCHEMA_VERSION:'
+    version_lines = [line for line in lines if line.startswith(prefix)]
+    execution_lines = [line for line in lines if line.startswith('LL_DATABASE_MIGRATIONS_EXECUTED:')]
+    version = version_lines[0].removeprefix(prefix + ' ') if len(version_lines) == 1 else ''
     need(
-        lines.count('LL_DATABASE_VALIDATION_COMPLETE')==1
-        and lines.count('LL_DATABASE_MIGRATIONS_EXECUTED: 0')==1
-        and len(versions)==1 and int(versions[0])>0,
+        lines.count('LL_DATABASE_VALIDATION_COMPLETE') == 1
+        and execution_lines == ['LL_DATABASE_MIGRATIONS_EXECUTED: 0']
+        and len(version) <= 50
+        and re.fullmatch(r'[0-9]{1,9}(?:\.[0-9]{1,9})*', version) is not None
+        and any('1' <= char <= '9' for char in version),
         'RECOVERY_STRICT_VALIDATION_PROOF_MISSING'
     )
-    return str(int(versions[0]))
+    # 이전 정수 영수증의 표기를 유지하고 복합 Flyway 버전은 원문 전체를 반환한다.
+    return version if '.' in version else str(int(version))
 
 
 # 선택한 LL 이미지가 현재 스키마에 맞는지 확인해 복구 API를 열고 검사한 버전을 반환한다. 실패 증빙과 명령 오류를 호출자에 남긴다.
