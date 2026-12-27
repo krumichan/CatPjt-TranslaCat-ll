@@ -339,7 +339,9 @@ private class ListeningJdbcScope(
         } == 1
     }
 
-    override fun release(claim: ListeningJob) {
+    override fun release(claim: ListeningJob) = defer(claim, 0)
+
+    override fun defer(claim: ListeningJob, seconds: Long) {
         write(claim.userId)
         require(claim.token != null)
         ListeningJobs.update(
@@ -351,7 +353,7 @@ private class ListeningJdbcScope(
             it[status] = "PENDING"
             it[token] = null
             it[leaseUntil] = null
-            it[availableAt] = nowUtc
+            it[availableAt] = nowUtc.plusSeconds(seconds)
             it[updatedAt] = nowUtc
         }
     }
@@ -434,6 +436,7 @@ private class ListeningJdbcScope(
         row[ListeningJobs.id], row[ListeningJobs.userId], row[ListeningJobs.aggregateId],
         row[ListeningJobs.type], row[ListeningJobs.key], Json.parseToJsonElement(row[ListeningJobs.payload]).jsonObject,
         row[ListeningJobs.token], row[ListeningJobs.attemptCount], row[ListeningJobs.status],
+        row[ListeningJobs.createdAt],
     )
 
     override fun metricHistory(userId: Long, language: String): List<ListeningMetricHistoryState> {

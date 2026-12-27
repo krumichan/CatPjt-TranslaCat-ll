@@ -45,6 +45,8 @@ internal interface ListeningTransaction {
     fun finish(claim: ListeningJob, errorCode: String? = null): Boolean
     fun renew(claim: ListeningJob): Boolean
     fun release(claim: ListeningJob)
+    /** 다른 작업이 개인 음성을 준비할 때 실패 횟수를 올리지 않고 잠시 작업을 미룬다. */
+    fun defer(claim: ListeningJob, seconds: Long) = release(claim)
     fun audioUsersToExpire(limit: Int): List<Long>
     fun fail(
         claim: ListeningJob, errorCode: String, retryable: Boolean, retryLimit: Int,

@@ -113,6 +113,7 @@ internal data class ListeningJob(
     val id: Long, val userId: Long, val aggregateId: Long, val type: String,
     val key: String, val payload: JsonObject, val token: String?, val attemptCount: Int = 0,
     val status: String = "PENDING",
+    val createdAt: java.time.LocalDateTime? = null,
 )
 
 internal enum class ListeningJobFailure { STALE, RETRY, EXHAUSTED }
